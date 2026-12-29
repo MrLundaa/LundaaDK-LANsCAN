@@ -228,6 +228,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             sb.appendLine()
         }
+        val hostsWithFindings = st.hosts.filter { it.securityFindings.isNotEmpty() }
+        if (hostsWithFindings.isNotEmpty()) {
+            sb.appendLine("## Security Findings & Explanations")
+            sb.appendLine()
+            for (h in hostsWithFindings) {
+                for (f in h.securityFindings) {
+                    val portStr = f.port?.let { " (port $it)" }.orEmpty()
+                    sb.appendLine("- **[${f.severity.label.uppercase()}] `${h.ip}` (${h.displayName()}) — ${f.title}$portStr**")
+                    if (f.explanation.isNotBlank()) sb.appendLine("  - *What is going on:* ${f.explanation}")
+                    else if (f.detail.isNotBlank()) sb.appendLine("  - *Observed:* ${f.detail}")
+                    if (f.impact.isNotBlank()) sb.appendLine("  - *Why it matters:* ${f.impact}")
+                    if (f.recommendation.isNotBlank()) sb.appendLine("  - *What to do:* ${f.recommendation}")
+                }
+            }
+            sb.appendLine()
+        }
         return sb.toString()
     }
 

@@ -111,6 +111,24 @@ def export_markdown(hosts: list[HostRecord], path: str, target_range: str = "", 
             lines.append(f"| `{h.ip}` | {h.display_name().replace('|', '\\|')} | `{h.mac or '—'}` | {h.vendor or '—'} |")
         lines.append("")
 
+    sec_hosts = [h for h in online if h.security_findings]
+    if sec_hosts:
+        lines.append("## Security Findings & Explanations")
+        lines.append("")
+        for h in sec_hosts:
+            for f in h.security_findings:
+                port_s = f" (port {f['port']})" if f.get("port") else ""
+                lines.append(f"- **[{f['severity'].upper()}] `{h.ip}` ({h.display_name()}) — {f['title']}{port_s}**")
+                if f.get("explanation"):
+                    lines.append(f"  - *What is going on:* {f['explanation']}")
+                elif f.get("detail"):
+                    lines.append(f"  - *Observed:* {f['detail']}")
+                if f.get("impact"):
+                    lines.append(f"  - *Why it matters:* {f['impact']}")
+                if f.get("recommendation"):
+                    lines.append(f"  - *What to do:* {f['recommendation']}")
+        lines.append("")
+
     if dns_mismatches:
         lines.append(f"## Observations: Reverse DNS Discrepancies ({len(dns_mismatches)} hosts)")
         lines.append("")

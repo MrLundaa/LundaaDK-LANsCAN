@@ -114,6 +114,9 @@ APP_SIGNATURES: list[tuple[str, str]] = [
     (r"AdGuard Home", "AdGuard Home"),
     (r"Pi-hole", "Pi-hole"),
     (r"Home Assistant", "Home Assistant"),
+    (r"\bDenon\b|AVR-[XS]\d+|AVC-[XS]\d+", "Denon AVR"),
+    (r"\bMarantz\b", "Marantz AVR"),
+    (r"\bHEOS\b", "HEOS Audio"),
     (r"Navidrome", "Navidrome"),
     (r"Immich", "Immich"),
     (r"Jellyfin", "Jellyfin"),
@@ -1230,6 +1233,7 @@ class NetworkScanner:
         # Unauthenticated high-risk service checks (Redis, Docker, VNC, MQTT, FTP)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
         host.firewall_status = classify_firewall_posture(host)
+        self.enrich_host_classification(host)
         evaluate_host_security(host, extra_findings=extra_findings)
 
     # ------------------------------------------------------------------
@@ -1564,6 +1568,20 @@ class NetworkScanner:
             or "xbox" in name_l
             or "apple tv" in name_l
             or "roku" in name_l
+            or "denon" in vendor_l
+            or "denon" in name_l
+            or "marantz" in vendor_l
+            or "marantz" in name_l
+            or "d&m holdings" in vendor_l
+            or "sound united" in vendor_l
+            or "heos" in name_l
+            or "onkyo" in vendor_l
+            or "onkyo" in name_l
+            or "yamaha" in vendor_l
+            or "yamaha" in name_l
+            or "pioneer" in vendor_l
+            or "avr-" in name_l
+            or "avc-" in name_l
         ):
             host.category = "smarthome"
         elif (
@@ -2104,8 +2122,8 @@ class NetworkScanner:
 
         host.audited = True
         host.firewall_status = classify_firewall_posture(host)
+        self.enrich_host_classification(host)
         extra = check_unauth_services(host.ip, set(ports))
         evaluate_host_security(host, extra_findings=extra)
-        self.enrich_host_classification(host)
         emit(100, f"Security audit of {host.ip} complete — Risk: {host.risk_level.upper()} ({len(host.security_findings)} finding(s)).")
         return host

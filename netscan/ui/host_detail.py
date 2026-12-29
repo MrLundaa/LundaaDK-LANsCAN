@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import sys
 
 from PySide6.QtCore import Qt, Signal
@@ -23,11 +24,13 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, HostRecord
+from ..security import RISK_LEVEL_GUIDE
 from .color_utils import contrast_text, pill_stylesheet
 
 
@@ -165,7 +168,11 @@ class HostDetailPanel(QWidget):
         self.name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title_row.addWidget(self.name_label, 1)
 
-        self.risk_pill = QLabel()
+        self.risk_pill = QPushButton()
+        self.risk_pill.setFlat(True)
+        self.risk_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.risk_pill.setToolTip("Click to view security findings & explanations")
+        self.risk_pill.clicked.connect(self.focus_security_tab)
         title_row.addWidget(self.risk_pill, 0, Qt.AlignmentFlag.AlignTop)
 
         self.status_pill = QLabel()
@@ -287,22 +294,37 @@ class HostDetailPanel(QWidget):
         pt_lay.addWidget(QLabel("<small style='opacity:0.7'>Tip: Double-click an HTTP/HTTPS port to open it in your browser.</small>"))
         self.tabs.addTab(ports_tab, "Ports")
 
-        # Tab B: Security Findings & NSE Audit
+        # Tab B: Security Findings & Plain-English Explanations
         sec_tab = QWidget()
         sec_lay = QVBoxLayout(sec_tab)
         sec_lay.setContentsMargins(4, 6, 4, 4)
+        sec_lay.setSpacing(6)
+
+        self.sec_summary_lbl = QLabel()
+        self.sec_summary_lbl.setWordWrap(True)
+        sec_lay.addWidget(self.sec_summary_lbl)
+
         self.sec_table = QTableWidget(0, 3)
-        self.sec_table.setHorizontalHeaderLabels(["Severity", "Port", "Finding & Detail"])
+        self.sec_table.setHorizontalHeaderLabels(["Severity", "Port", "Finding"])
         self.sec_table.verticalHeader().setVisible(False)
         self.sec_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.sec_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.sec_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.sec_table.setAlternatingRowColors(True)
-        self.sec_table.setMinimumHeight(180)
+        self.sec_table.setMinimumHeight(110)
+        self.sec_table.setMaximumHeight(175)
         sh = self.sec_table.horizontalHeader()
         sh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         sh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         sh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.sec_table.itemSelectionChanged.connect(self._on_security_finding_selected)
         sec_lay.addWidget(self.sec_table)
+
+        self.sec_explain_box = QTextBrowser()
+        self.sec_explain_box.setOpenExternalLinks(False)
+        self.sec_explain_box.setMinimumHeight(165)
+        self.sec_explain_box.setFrameShape(QFrame.Shape.StyledPanel)
+        sec_lay.addWidget(self.sec_explain_box, 1)
         self.tabs.addTab(sec_tab, "Security")
 
         # Tab C: Protocol Details
@@ -371,6 +393,9 @@ class HostDetailPanel(QWidget):
         self.tabs.setCurrentIndex(3)
         self.label_edit.setFocus()
 
+    def focus_security_tab(self) -> None:
+        self.tabs.setCurrentIndex(1)
+
     def set_host(self, host: HostRecord | None) -> None:
         if host is None:
             self.clear()
@@ -395,7 +420,11 @@ class HostDetailPanel(QWidget):
         # Risk pill
         rk_hex = risk_colors.get(host.risk_level, "#22c55e")
         self.risk_pill.setText(f"RISK: {host.risk_level.upper()}" if host.risk_level != "clean" else "CLEAN")
-        self.risk_pill.setStyleSheet(pill_stylesheet(rk_hex, subtle=(host.risk_level == "clean")))
+        self.risk_pill.setStyleSheet(
+            pill_stylesheet(rk_hex, subtle=(host.risk_level == "clean")).replace("QLabel", "QPushButton")
+        )
+        rk_guide = RISK_LEVEL_GUIDE.get(host.risk_level, "")
+        self.risk_pill.setToolTip(f"{rk_guide}\n\nClick to view detailed explanations in the Security tab." if rk_guide else "Click to view Security tab")
 
         rtt_part = f"   ({host.rtt_ms:.1f} ms" + (f", TTL {host.ttl})" if host.ttl else ")") if host.rtt_ms is not None else ""
         self.ip_val.setText(f"<code>{host.ip}</code>{rtt_part}")
@@ -522,8 +551,20 @@ class HostDetailPanel(QWidget):
 
         self.tabs.setTabText(0, f"Ports ({len(all_svcs)})")
 
-        # Security Findings Table
+        # Security Findings Table + Plain-English Explanation Inspector
         findings = host.security_findings or []
+        self._current_findings = findings
+        rk_guide = RISK_LEVEL_GUIDE.get(host.risk_level, "")
+        if findings:
+            self.sec_summary_lbl.setText(
+                f"<small><b>Host Risk: {host.risk_level.upper()}</b> — {html.escape(rk_guide)} "
+                f"<i>Select a finding below for details.</i></small>"
+            )
+        else:
+            self.sec_summary_lbl.setText(
+                f"<small><b>Host Risk: CLEAN</b> — {html.escape(RISK_LEVEL_GUIDE['clean'])}</small>"
+            )
+
         self.sec_table.setRowCount(len(findings))
         for r, f_item in enumerate(findings):
             sev = f_item.get("severity", "info")
@@ -533,14 +574,22 @@ class HostDetailPanel(QWidget):
             sev_it.setBackground(QColor(s_hex))
             sev_it.setForeground(QColor(contrast_text(s_hex)))
             port_s = str(f_item["port"]) if f_item.get("port") else "—"
-            desc_s = f"{f_item.get('title', '')}\n{f_item.get('detail', '')}".strip()
-            d_it = QTableWidgetItem(desc_s)
-            d_it.setToolTip(desc_s)
+            title_s = f_item.get("title", "")
+            d_it = QTableWidgetItem(title_s)
+            d_it.setToolTip(f"{title_s}\n{f_item.get('explanation') or f_item.get('detail', '')}")
             self.sec_table.setItem(r, 0, sev_it)
             self.sec_table.setItem(r, 1, QTableWidgetItem(port_s))
             self.sec_table.setItem(r, 2, d_it)
         self.sec_table.resizeRowsToContents()
         self.tabs.setTabText(1, f"Security ({len(findings)})")
+        if findings:
+            self.sec_table.selectRow(0)
+            self._render_finding_explanation(findings[0])
+        else:
+            self.sec_explain_box.setHtml(
+                "<p style='opacity:0.8'>No security warnings were detected on the scanned ports of this device.</p>"
+                "<p style='opacity:0.7'><small>Tip: Run <b>Security Audit (NSE)</b> or <b>Deep Scan (1–65535)</b> for deeper inspection.</small></p>"
+            )
 
         # Protocol Details
         self.proto_text.setPlainText(self._format_protocol_details(host))
@@ -549,6 +598,46 @@ class HostDetailPanel(QWidget):
         self.label_edit.setText(host.custom_label)
         self.notes_edit.setPlainText(host.notes)
         self.cat_combo.setCurrentIndex(0)
+
+    def _on_security_finding_selected(self) -> None:
+        findings = getattr(self, "_current_findings", [])
+        rows = self.sec_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        idx = rows[0].row()
+        if 0 <= idx < len(findings):
+            self._render_finding_explanation(findings[idx])
+
+    def _render_finding_explanation(self, f_item: dict) -> None:
+        colors = self._get_colors()
+        risk_colors = colors.get("risk", {})
+        sev = f_item.get("severity", "info")
+        s_hex = risk_colors.get(sev, "#6b7280")
+        fg = contrast_text(s_hex)
+        port_txt = f" · Port {f_item['port']}" if f_item.get("port") else ""
+        cat_txt = html.escape(f_item.get("category", "Security"))
+        title_txt = html.escape(f_item.get("title", ""))
+        detail_txt = html.escape(f_item.get("detail", ""))
+        explain_txt = html.escape(f_item.get("explanation") or f_item.get("detail", ""))
+        impact_txt = html.escape(f_item.get("impact", ""))
+        rec_txt = html.escape(f_item.get("recommendation", ""))
+
+        parts = [
+            f"<div style='margin-bottom:6px;'>"
+            f"<span style='background:{s_hex}; color:{fg}; padding:2px 7px; border-radius:4px; font-weight:bold;'>{sev.upper()}</span> "
+            f"<b>{title_txt}</b><br>"
+            f"<span style='opacity:0.75; font-size:9pt;'>{cat_txt}{port_txt}</span>"
+            f"</div>",
+        ]
+        if detail_txt:
+            parts.append(f"<p style='margin:4px 0;'><b>Observed:</b> {detail_txt}</p>")
+        if explain_txt and explain_txt != detail_txt:
+            parts.append(f"<p style='margin:6px 0;'><b>What is going on:</b><br>{explain_txt}</p>")
+        if impact_txt:
+            parts.append(f"<p style='margin:6px 0;'><b>Why it matters:</b><br>{impact_txt}</p>")
+        if rec_txt:
+            parts.append(f"<p style='margin:6px 0;'><b>What to do:</b><br>{rec_txt}</p>")
+        self.sec_explain_box.setHtml("".join(parts))
 
     def _on_web_clicked(self) -> None:
         if not self._host:

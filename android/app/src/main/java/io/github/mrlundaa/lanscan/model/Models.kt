@@ -36,12 +36,37 @@ enum class DiscoveryTag(val key: String, val shortLabel: String, val fullLabel: 
     DNS_MISMATCH("dns_mismatch", "DNS!", "DNS Mismatch");
 }
 
-enum class RiskLevel(val key: String, val label: String, val order: Int) {
-    CLEAN("clean", "Clean", 0),
-    LOW("low", "Low", 1),
-    MEDIUM("medium", "Medium", 2),
-    HIGH("high", "High", 3),
-    CRITICAL("critical", "Critical", 4);
+enum class RiskLevel(val key: String, val label: String, val order: Int, val guide: String) {
+    CLEAN(
+        "clean",
+        "Clean",
+        0,
+        "No known security issues were detected on the scanned ports."
+    ),
+    LOW(
+        "low",
+        "Low",
+        1,
+        "Informational / low LAN risk — often expected on home or local devices (such as AV receiver control ports, local RDP, or factory certs), as long as it is not exposed to the internet."
+    ),
+    MEDIUM(
+        "medium",
+        "Medium",
+        2,
+        "Worth reviewing — legacy protocols, expiring certificates, or open services that may be unsafe on shared networks."
+    ),
+    HIGH(
+        "high",
+        "High",
+        3,
+        "Serious security weakness — plaintext admin protocols, broken CA encryption, or exposed sensitive services that should be secured."
+    ),
+    CRITICAL(
+        "critical",
+        "Critical",
+        4,
+        "Immediate attention recommended — unauthenticated admin/control access or passwordless remote desktop."
+    );
 }
 
 enum class DiffStatus(val key: String, val label: String) {
@@ -122,7 +147,10 @@ data class SecurityFinding(
     val category: String,
     val title: String,
     val detail: String,
-    val port: Int? = null
+    val port: Int? = null,
+    val explanation: String = "",
+    val impact: String = "",
+    val recommendation: String = ""
 )
 
 data class HostRecord(

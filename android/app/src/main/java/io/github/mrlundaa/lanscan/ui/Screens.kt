@@ -36,7 +36,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -108,6 +111,7 @@ import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
+import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.ThemeMode
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
 import io.github.mrlundaa.lanscan.ui.theme.contrastOn
@@ -124,6 +128,7 @@ fun LanScanApp(vm: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Settings
+    var preferredDetailTab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(state.toastMessage, state.errorMessage) {
         val msg = state.errorMessage ?: state.toastMessage
@@ -153,6 +158,7 @@ fun LanScanApp(vm: MainViewModel) {
             Box(Modifier.padding(pad).fillMaxSize()) {
                 HostDetailInspector(
                     host = state.selectedHost()!!,
+                    initialDetailTab = preferredDetailTab,
                     deepScanning = state.deepScanningIp == state.selectedHost()!!.ip,
                     onOpenUrl = { openUrl(context, it) },
                     onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) },
@@ -261,11 +267,22 @@ fun LanScanApp(vm: MainViewModel) {
 
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (activeTab) {
-                    0 -> HostsWorkspace(state, vm, isTablet, context)
+                    0 -> HostsWorkspace(
+                        state = state,
+                        vm = vm,
+                        isTablet = isTablet,
+                        context = context,
+                        preferredDetailTab = preferredDetailTab,
+                        onSelectHostFromList = { ip ->
+                            preferredDetailTab = 0
+                            vm.selectHost(ip)
+                        }
+                    )
                     1 -> HealthDashboardScreen(
                         state = state,
                         vm = vm,
-                        onJumpToHost = { ip ->
+                        onJumpToHost = { ip, focusSecurity ->
+                            preferredDetailTab = if (focusSecurity) 1 else 0
                             vm.selectHost(ip)
                             activeTab = 0
                         },
@@ -288,7 +305,9 @@ private fun HostsWorkspace(
     state: MainUiState,
     vm: MainViewModel,
     isTablet: Boolean,
-    context: Context
+    context: Context,
+    preferredDetailTab: Int,
+    onSelectHostFromList: (String) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         // ---- Top Scan Command Bar (mirrors Desktop LANsCAN) ----
@@ -433,7 +452,7 @@ private fun HostsWorkspace(
                             host = host,
                             selected = host.ip == state.selectedIp,
                             subtleTint = state.subtleRowTint,
-                            onClick = { vm.selectHost(host.ip) }
+                            onClick = { onSelectHostFromList(host.ip) }
                         )
                     }
                 }
@@ -459,6 +478,7 @@ private fun HostsWorkspace(
                     } else {
                         HostDetailInspector(
                             host = sel,
+                            initialDetailTab = preferredDetailTab,
                             deepScanning = state.deepScanningIp == sel.ip,
                             onOpenUrl = { openUrl(context, it) },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) },
@@ -595,6 +615,7 @@ private fun BadgePill(text: String, bg: Color) {
 @Composable
 private fun HostDetailInspector(
     host: HostRecord,
+    initialDetailTab: Int = 0,
     deepScanning: Boolean,
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
@@ -604,7 +625,7 @@ private fun HostDetailInspector(
 ) {
     val palette = LocalLanScanPalette.current
     val accent = palette.categoryColor(host.category)
-    var detailTab by remember { mutableIntStateOf(0) }
+    var detailTab by remember(host.ip, initialDetailTab) { mutableIntStateOf(initialDetailTab) }
     var labelEdit by remember(host.ip) { mutableStateOf(host.customLabel) }
     var notesEdit by remember(host.ip) { mutableStateOf(host.notes) }
 
@@ -619,13 +640,48 @@ private fun HostDetailInspector(
                 Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(host.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        RiskPill(host.riskLevel)
+                        Box(Modifier.clickable { detailTab = 1 }) {
+                            RiskPill(host.riskLevel)
+                        }
                     }
                     Text("IP: ${host.ip}${host.rttMs?.let { "  (%.2f ms)".format(it) }.orEmpty()}", fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
                     if (host.mac.isNotBlank()) Text("MAC: ${host.mac}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                     if (host.osGuess.isNotBlank()) Text("OS: ${host.osGuess}", fontSize = 12.sp)
                     if (host.firewallStatus.isNotBlank()) Text("Firewall: ${host.firewallStatus}", fontSize = 12.sp)
                     CategoryPill(host.category)
+                }
+            }
+        }
+
+        // Quick Risk Summary Callout (one tap jumps directly to Security explanations)
+        if (host.securityFindings.isNotEmpty() && detailTab != 1) {
+            val riskColor = palette.riskColor(host.riskLevel)
+            val topFinding = host.securityFindings.first()
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { detailTab = 1 },
+                colors = CardDefaults.cardColors(containerColor = riskColor.copy(alpha = 0.13f)),
+                border = BorderStroke(1.dp, riskColor.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = riskColor, modifier = Modifier.size(18.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${host.riskLevel.label} Risk: ${topFinding.title}" +
+                                if (host.securityFindings.size > 1) " (+${host.securityFindings.size - 1} more)" else "",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp
+                        )
+                        Text(
+                            "Tap to read what is going on and what to do.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -715,19 +771,41 @@ private fun HostDetailInspector(
                 }
             }
             1 -> {
+                // Host Risk Level Explanation Banner
+                val rkColor = palette.riskColor(host.riskLevel)
+                Surface(
+                    color = rkColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, rkColor.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            "Host Risk Level: ${host.riskLevel.label.uppercase()}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                        Text(
+                            host.riskLevel.guide,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (host.securityFindings.isEmpty()) {
-                    Text("No security issues detected on this host.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text(
+                        "No security issues detected on the scanned ports of this device.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
                 } else {
                     host.securityFindings.forEach { f ->
-                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp)) {
-                            Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                                RiskPill(f.severity)
-                                Column {
-                                    Text(f.title + (f.port?.let { " (:$it)" } ?: ""), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Text(f.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
+                        SecurityFindingCard(
+                            finding = f,
+                            hostHeader = null,
+                            initiallyExpanded = host.securityFindings.size <= 3,
+                            onInspectHost = null
+                        )
                     }
                 }
             }
@@ -778,14 +856,109 @@ private fun HostDetailInspector(
 }
 
 @Composable
+private fun SecurityFindingCard(
+    finding: SecurityFinding,
+    hostHeader: String?,
+    initiallyExpanded: Boolean,
+    onInspectHost: (() -> Unit)?
+) {
+    val palette = LocalLanScanPalette.current
+    val sevColor = palette.riskColor(finding.severity)
+    var expanded by remember(finding.title, finding.port, hostHeader) { mutableStateOf(initiallyExpanded) }
+    val hasRichHelp = finding.explanation.isNotBlank() || finding.impact.isNotBlank() || finding.recommendation.isNotBlank()
+
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable { if (hasRichHelp) expanded = !expanded },
+        border = BorderStroke(0.8.dp, sevColor.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                RiskPill(finding.severity)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (!hostHeader.isNullOrBlank()) {
+                        Text(
+                            hostHeader,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        finding.title + (finding.port?.let { " (:$it)" } ?: ""),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "${finding.category} · ${finding.detail}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (hasRichHelp) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Hide explanation" else "Show explanation",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (expanded && hasRichHelp) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                if (finding.explanation.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("What is going on", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(finding.explanation, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (finding.impact.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Why it matters", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(finding.impact, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (finding.recommendation.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("What to do", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        Text(finding.recommendation, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (onInspectHost != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        OutlinedButton(
+                            onClick = onInspectHost,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Inspect Host", fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else if (!expanded && hasRichHelp) {
+                Text(
+                    "Tap to read what is going on & how to fix",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun HealthDashboardScreen(
     state: MainUiState,
     vm: MainViewModel,
-    onJumpToHost: (String) -> Unit,
+    onJumpToHost: (String, Boolean) -> Unit,
     onCopy: (String, String) -> Unit
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     var dnsFmt by remember { mutableStateOf("adguard") }
+    var showRiskLegend by remember { mutableStateOf(false) }
 
     val allFindings = remember(state.hosts) {
         state.hosts.flatMap { h -> h.securityFindings.map { Triple(h.ip, h.displayName(), it) } }
@@ -815,22 +988,67 @@ private fun HealthDashboardScreen(
         }
 
         when (subTab) {
-            0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(allFindings) { (ip, name, f) ->
-                    Card(Modifier.fillMaxWidth().clickable { onJumpToHost(ip) }) {
-                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RiskPill(f.severity)
-                            Column {
-                                Text("$ip · $name — ${f.title}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text(f.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { showRiskLegend = !showRiskLegend },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    "What do risk warnings mean?",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    if (showRiskLegend) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null
+                                )
+                            }
+                            if (showRiskLegend) {
+                                HorizontalDivider()
+                                listOf(RiskLevel.CRITICAL, RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.LOW).forEach { lvl ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                        RiskPill(lvl)
+                                        Text(lvl.guide, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    "Tap any finding below to see what is going on, why it matters, and what to do.",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
+                    }
+                }
+                if (allFindings.isEmpty()) {
+                    item {
+                        Text(
+                            "No security findings detected across active hosts.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                } else {
+                    items(allFindings) { (ip, name, f) ->
+                        SecurityFindingCard(
+                            finding = f,
+                            hostHeader = "$ip · $name",
+                            initiallyExpanded = allFindings.size <= 3,
+                            onInspectHost = { onJumpToHost(ip, true) }
+                        )
                     }
                 }
             }
             1 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(allCerts) { (ip, port, c) ->
-                    Card(Modifier.fillMaxWidth().clickable { onJumpToHost(ip) }) {
+                    Card(Modifier.fillMaxWidth().clickable { onJumpToHost(ip, false) }) {
                         Column(Modifier.padding(10.dp)) {
                             Text("$ip:$port  ·  CN=${c.cn.ifBlank { "—" }}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             val dStr = c.daysLeft?.let { if (it < 0) "EXPIRED ${-it}d ago" else "${it}d left" } ?: ""
@@ -841,7 +1059,7 @@ private fun HealthDashboardScreen(
             }
             2 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(state.hosts) { h ->
-                    Card(Modifier.fillMaxWidth().clickable { onJumpToHost(h.ip) }) {
+                    Card(Modifier.fillMaxWidth().clickable { onJumpToHost(h.ip, false) }) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text("${h.ip} · ${h.displayName()}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)

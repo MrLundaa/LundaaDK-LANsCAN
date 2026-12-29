@@ -663,6 +663,9 @@ def check_unauth_services(ip: str, open_ports: set[int]) -> list[dict[str, Any]]
                         "title": "Unauthenticated Redis instance",
                         "detail": "Redis on TCP 6379 responded +PONG without requiring AUTH.",
                         "port": 6379,
+                        "explanation": "A Redis in-memory database is listening on the network and accepts commands without a password.",
+                        "impact": "Anyone on the LAN can read or delete cached data, and misconfigured Redis instances can even be abused to write files or execute code on the host.",
+                        "recommendation": "Bind Redis to 127.0.0.1 in redis.conf, set a strong 'requirepass' / ACL password, and block port 6379 at the host firewall.",
                     })
         except Exception:
             pass
@@ -679,6 +682,9 @@ def check_unauth_services(ip: str, open_ports: set[int]) -> list[dict[str, Any]]
                         "title": "Unauthenticated Docker API exposed",
                         "detail": "Docker daemon on TCP 2375 answered /version without TLS/auth (full host root equivalent).",
                         "port": 2375,
+                        "explanation": "The Docker Engine API is exposed over unencrypted TCP port 2375 with no authentication.",
+                        "impact": "Anyone who can reach port 2375 can launch privileged containers and immediately gain full root control over the host machine.",
+                        "recommendation": "Disable TCP 2375 immediately (use the local Unix socket, SSH context, or TLS client-certificate auth on port 2376).",
                     })
         except Exception:
             pass
@@ -702,6 +708,9 @@ def check_unauth_services(ip: str, open_ports: set[int]) -> list[dict[str, Any]]
                                 "title": "VNC allows passwordless login",
                                 "detail": "VNC on TCP 5900 advertises RFB security type 'None' (no authentication).",
                                 "port": 5900,
+                                "explanation": "This VNC remote-desktop server accepts connections with no password at all.",
+                                "impact": "Anyone on the network can view the screen and control the mouse and keyboard instantly.",
+                                "recommendation": "Enable a strong VNC password (and TLS/SSH tunneling), or disable VNC if not needed.",
                             })
         except Exception:
             pass
@@ -730,6 +739,9 @@ def check_unauth_services(ip: str, open_ports: set[int]) -> list[dict[str, Any]]
                         "title": "MQTT broker accepts anonymous connections",
                         "detail": "MQTT on TCP 1883 accepted a CONNECT without username/password.",
                         "port": 1883,
+                        "explanation": "This smart-home/IoT MQTT message broker allows clients to connect without credentials.",
+                        "impact": "Any device on the LAN can subscribe to smart-home sensor topics or publish commands to control connected IoT devices.",
+                        "recommendation": "Set 'allow_anonymous false' in your MQTT broker (e.g., Mosquitto) and configure username/password authentication.",
                     })
         except Exception:
             pass
@@ -755,6 +767,9 @@ def check_unauth_services(ip: str, open_ports: set[int]) -> list[dict[str, Any]]
                             "title": "Anonymous FTP login enabled",
                             "detail": "FTP on TCP 21 allowed login with user 'anonymous'.",
                             "port": 21,
+                            "explanation": "The FTP server on port 21 accepted a login with the built-in 'anonymous' account without a real password.",
+                            "impact": "Anyone on the network can browse (and potentially upload to) the exposed FTP directory without authenticating.",
+                            "recommendation": "Disable anonymous FTP access in the device/server settings, or switch to authenticated SFTP.",
                         })
         except Exception:
             pass

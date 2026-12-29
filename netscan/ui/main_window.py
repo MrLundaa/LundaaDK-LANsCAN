@@ -178,7 +178,15 @@ class HostTableModel(QAbstractTableModel):
                 ports_s = ", ".join(str(p) for p in h.open_ports_list()) or "None"
                 return f"Open ports: {ports_s}\nVendor: {h.vendor or '—'}\nOS: {h.os_guess or '—'}\nFirewall: {h.firewall_status or '—'}\n{h.summary}"
             if col == 5 and h.security_findings:
-                return "\n".join(f"[{f['severity'].upper()}] {f['title']}" for f in h.security_findings[:8])
+                lines = []
+                for f in h.security_findings[:6]:
+                    line = f"[{f['severity'].upper()}] {f['title']}"
+                    exp = f.get("explanation") or f.get("detail", "")
+                    if exp:
+                        line += f"\n   {exp[:140]}{'…' if len(exp) > 140 else ''}"
+                    lines.append(line)
+                lines.append("\nSelect host → Security tab for full explanation & recommendations.")
+                return "\n".join(lines)
             if col == 6 and h.diff_details:
                 return h.diff_details
             return None
@@ -573,6 +581,7 @@ class MainWindow(QMainWindow):
         # Tab 2: Health & Security Dashboard
         self.health_dashboard = HealthDashboardWidget(self.storage.get_colors, self)
         self.health_dashboard.jump_to_host_requested.connect(self._jump_to_host)
+        self.health_dashboard.jump_to_host_security_requested.connect(lambda ip: self._jump_to_host(ip, focus_security=True))
         self.main_tabs.addTab(self.health_dashboard, "Health && Security")
 
         root.addWidget(self.main_tabs, 1)
@@ -1009,7 +1018,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Selection, Jump, Context Menu & Quick Actions
     # ------------------------------------------------------------------
-    def _jump_to_host(self, ip: str) -> None:
+    def _jump_to_host(self, ip: str, focus_security: bool = False) -> None:
         self.main_tabs.setCurrentIndex(0)
         self._select_category("all")
         self.search_edit.clear()
@@ -1019,6 +1028,8 @@ class MainWindow(QMainWindow):
         self.chk_dns_warn.setChecked(False)
         self.chk_changes.setChecked(False)
         self._reselect_ip(ip)
+        if focus_security:
+            self.detail_panel.focus_security_tab()
 
     def _selected_host(self) -> HostRecord | None:
         idx = self.table.currentIndex()

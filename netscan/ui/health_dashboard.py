@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
@@ -17,12 +19,13 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from ..models import HostRecord
-from ..security import analyze_network_health
+from ..security import RISK_LEVEL_GUIDE, analyze_network_health
 from .color_utils import contrast_text
 
 
@@ -30,6 +33,7 @@ class HealthDashboardWidget(QWidget):
     """Unified Network Health & Security dashboard for the scanned subnet."""
 
     jump_to_host_requested = Signal(str)  # ip
+    jump_to_host_security_requested = Signal(str)  # ip -> jump directly to Security tab
 
     def __init__(self, get_colors_fn, parent=None) -> None:
         super().__init__(parent)
@@ -57,23 +61,61 @@ class HealthDashboardWidget(QWidget):
         # ---- Sub-tabs ----
         self.tabs = QTabWidget()
 
-        # Tab 1: Security Findings
+        # Tab 1: Security Findings + Plain-English Explanation Panel
         f_tab = QWidget()
         f_lay = QVBoxLayout(f_tab)
         f_lay.setContentsMargins(4, 6, 4, 4)
+        f_lay.setSpacing(6)
+
+        legend_lbl = QLabel(
+            "<small><b>Risk Guide:</b> "
+            "<b>CRITICAL/HIGH</b> = exposed admin/unauth access or broken CA encryption · "
+            "<b>MEDIUM</b> = legacy protocols or expiring certs worth reviewing · "
+            "<b>LOW</b> = common/expected LAN services (e.g., AV receiver control, local RDP) — safe on private LAN, never expose to internet.</small>"
+        )
+        legend_lbl.setWordWrap(True)
+        legend_lbl.setStyleSheet("opacity: 0.85;")
+        f_lay.addWidget(legend_lbl)
+
+        f_split = QSplitter(Qt.Orientation.Vertical)
+
         self.findings_table = QTableWidget(0, 6)
-        self.findings_table.setHorizontalHeaderLabels(["Severity", "IP", "Host", "Port", "Category", "Finding & Details"])
+        self.findings_table.setHorizontalHeaderLabels(["Severity", "IP", "Host", "Port", "Category", "Finding & Summary"])
         self.findings_table.verticalHeader().setVisible(False)
         self.findings_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.findings_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.findings_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.findings_table.setAlternatingRowColors(True)
         fh = self.findings_table.horizontalHeader()
         for c in range(5):
             fh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         fh.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.findings_table.itemSelectionChanged.connect(self._on_finding_selected)
         self.findings_table.doubleClicked.connect(self._on_finding_double_click)
-        f_lay.addWidget(self.findings_table)
-        f_lay.addWidget(QLabel("<small style='opacity:0.7'>Tip: Double-click any finding to jump to that host in the Hosts tab.</small>"))
+        f_split.addWidget(self.findings_table)
+
+        explain_wrap = QWidget()
+        ew_lay = QVBoxLayout(explain_wrap)
+        ew_lay.setContentsMargins(0, 4, 0, 0)
+        ew_lay.setSpacing(4)
+        ew_hdr = QHBoxLayout()
+        ew_hdr.addWidget(QLabel("<b>What Is Going On & Recommended Action</b>"))
+        ew_hdr.addStretch()
+        self.jump_finding_btn = QPushButton("Inspect Host →")
+        self.jump_finding_btn.setEnabled(False)
+        self.jump_finding_btn.clicked.connect(self._on_jump_selected_finding)
+        ew_hdr.addWidget(self.jump_finding_btn)
+        ew_lay.addLayout(ew_hdr)
+
+        self.finding_explain_box = QTextBrowser()
+        self.finding_explain_box.setMinimumHeight(130)
+        self.finding_explain_box.setFrameShape(QFrame.Shape.StyledPanel)
+        ew_lay.addWidget(self.finding_explain_box, 1)
+        f_split.addWidget(explain_wrap)
+        f_split.setSizes([320, 210])
+
+        f_lay.addWidget(f_split, 1)
+        f_lay.addWidget(QLabel("<small style='opacity:0.7'>Tip: Click a finding to read what it means and how to fix it; double-click to inspect that host.</small>"))
         self.tabs.addTab(f_tab, "Security Findings")
 
         # Tab 2: TLS Certificates
@@ -216,6 +258,15 @@ class HealthDashboardWidget(QWidget):
             self.findings_table.setItem(r, 4, QTableWidgetItem(f["category"]))
             self.findings_table.setItem(r, 5, QTableWidgetItem(f"{f['title']} — {f['detail']}"))
         self.tabs.setTabText(0, f"Security Findings ({len(findings)})")
+        if findings:
+            self.findings_table.selectRow(0)
+            self._render_selected_finding(findings[0])
+            self.jump_finding_btn.setEnabled(True)
+        else:
+            self.jump_finding_btn.setEnabled(False)
+            self.finding_explain_box.setHtml(
+                "<p style='opacity:0.8'>No security findings detected across the active hosts on your network.</p>"
+            )
 
         # 2) Populate TLS Certs
         self.certs_table.setRowCount(len(certs))
@@ -330,10 +381,62 @@ class HealthDashboardWidget(QWidget):
     def _copy_dns_fix(self) -> None:
         QApplication.clipboard().setText(self.dns_fix_text.toPlainText())
 
+    def _on_finding_selected(self) -> None:
+        findings = self._health_data.get("findings", [])
+        rows = self.findings_table.selectionModel().selectedRows()
+        if not rows:
+            self.jump_finding_btn.setEnabled(False)
+            return
+        idx = rows[0].row()
+        if 0 <= idx < len(findings):
+            self._render_selected_finding(findings[idx])
+            self.jump_finding_btn.setEnabled(True)
+
+    def _render_selected_finding(self, f: dict) -> None:
+        colors = self._get_colors()
+        risk_colors = colors.get("risk", {})
+        sev = f.get("severity", "info")
+        s_hex = risk_colors.get(sev, "#6b7280")
+        fg = contrast_text(s_hex)
+        port_txt = f" · Port {f['port']}" if f.get("port") else ""
+        host_txt = f"{html.escape(f.get('ip', ''))} ({html.escape(f.get('name', ''))})"
+        title_txt = html.escape(f.get("title", ""))
+        detail_txt = html.escape(f.get("detail", ""))
+        explain_txt = html.escape(f.get("explanation") or f.get("detail", ""))
+        impact_txt = html.escape(f.get("impact", ""))
+        rec_txt = html.escape(f.get("recommendation", ""))
+        guide_txt = html.escape(RISK_LEVEL_GUIDE.get(sev, ""))
+
+        parts = [
+            f"<div style='margin-bottom:6px;'>"
+            f"<span style='background:{s_hex}; color:{fg}; padding:2px 7px; border-radius:4px; font-weight:bold;'>{sev.upper()}</span> "
+            f"<b>{title_txt}</b> — <code>{host_txt}</code>{port_txt}"
+            f"</div>",
+        ]
+        if detail_txt:
+            parts.append(f"<p style='margin:4px 0;'><b>Observed:</b> {detail_txt}</p>")
+        if explain_txt and explain_txt != detail_txt:
+            parts.append(f"<p style='margin:5px 0;'><b>What is going on:</b> {explain_txt}</p>")
+        if impact_txt:
+            parts.append(f"<p style='margin:5px 0;'><b>Why it matters:</b> {impact_txt}</p>")
+        if rec_txt:
+            parts.append(f"<p style='margin:5px 0;'><b>What to do:</b> {rec_txt}</p>")
+        if guide_txt:
+            parts.append(f"<p style='margin:6px 0; opacity:0.7;'><small><b>{sev.upper()} level meaning:</b> {guide_txt}</small></p>")
+        self.finding_explain_box.setHtml("".join(parts))
+
+    def _on_jump_selected_finding(self) -> None:
+        rows = self.findings_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        it = self.findings_table.item(rows[0].row(), 0)
+        if it and it.data(Qt.ItemDataRole.UserRole):
+            self.jump_to_host_security_requested.emit(it.data(Qt.ItemDataRole.UserRole))
+
     def _on_finding_double_click(self, idx) -> None:
         it = self.findings_table.item(idx.row(), 0)
         if it and it.data(Qt.ItemDataRole.UserRole):
-            self.jump_to_host_requested.emit(it.data(Qt.ItemDataRole.UserRole))
+            self.jump_to_host_security_requested.emit(it.data(Qt.ItemDataRole.UserRole))
 
     def _on_cert_double_click(self, idx) -> None:
         it = self.certs_table.item(idx.row(), 0)

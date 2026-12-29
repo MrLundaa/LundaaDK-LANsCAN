@@ -483,14 +483,45 @@ class LanScanner(private val context: Context) {
         ).firstOrNull().orEmpty()
 
         val openPorts = h.openPorts().toSet()
-        val blob = "$bestName ${httpHints.joinToString(" ")} ${httpTitles.joinToString(" ")} ${h.wsddInfo}".lowercase()
+        val blob = listOf(
+            bestName,
+            h.customLabel,
+            h.vendor,
+            httpHints.joinToString(" "),
+            httpTitles.joinToString(" "),
+            h.services.mapNotNull { it.http?.server }.joinToString(" "),
+            h.services.mapNotNull { it.tls?.cn }.joinToString(" "),
+            h.ssdpFriendly.joinToString(" "),
+            h.mdnsHosts.joinToString(" "),
+            h.mdnsServices.joinToString(" "),
+            allPtrs.joinToString(" "),
+            h.netbiosNames.joinToString(" "),
+            h.smartDevice,
+            h.wsddInfo
+        ).joinToString(" ").lowercase()
+
+        val avrKeywords = listOf(
+            "denon", "marantz", "d&m holdings", "d&m ", "sound united", "heos",
+            "avr-", "avc-", "onkyo", "pioneer", "integra", "yamaha", "rx-v", "rx-a",
+            "anthem", "arcam", "nad electronics", "harman kardon", "av receiver", "surround receiver"
+        )
+        val isAvr = avrKeywords.any { it in blob }
+        val avrBrand = when {
+            "denon" in blob || "heos" in blob || "d&m" in blob -> "Denon / Marantz"
+            "marantz" in blob -> "Marantz"
+            "yamaha" in blob -> "Yamaha"
+            "onkyo" in blob || "integra" in blob -> "Onkyo / Integra"
+            "pioneer" in blob -> "Pioneer"
+            isAvr -> "AV Receiver"
+            else -> ""
+        }
 
         val category = when {
             h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() || h.mndpInfo.isNotBlank() ||
                 "unifi" in blob || "adguard" in blob || "pi-hole" in blob || "onvif" in blob ||
                 8291 in openPorts || (53 in openPorts && (80 in openPorts || 443 in openPorts)) -> DeviceCategory.NETWORK
             "qnap" in blob || "synology" in blob || "truenas" in blob || "proxmox backup" in blob -> DeviceCategory.STORAGE
-            h.castName.isNotBlank() || "hue" in blob || "sonos" in blob || "samsung tv" in blob ||
+            isAvr || h.castName.isNotBlank() || "hue" in blob || "sonos" in blob || "samsung tv" in blob ||
                 "nest" in blob || "chromecast" in blob || "home assistant" in blob -> DeviceCategory.SMARTHOME
             h.ippModel.isNotBlank() || h.klipperInfo.isNotBlank() || "printer" in blob ||
                 631 in openPorts || 6053 in openPorts || 502 in openPorts -> DeviceCategory.IOT_PRINTER
@@ -499,6 +530,7 @@ class LanScanner(private val context: Context) {
             3389 in openPorts || 62078 in openPorts || h.probeMethod == "local" -> DeviceCategory.WORKSTATION
             else -> h.category
         }
+        val isConsumerIot = isAvr || category == DeviceCategory.SMARTHOME || category == DeviceCategory.IOT_PRINTER
 
         val osGuess = h.osGuess.ifBlank {
             val sshB = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()
@@ -531,30 +563,217 @@ class LanScanner(private val context: Context) {
             if (h.ssdpFriendly.isNotEmpty() && isEmpty()) add(h.ssdpFriendly.first().take(45))
         }.distinct().take(3)
 
-        // Security Risk Evaluation
+        // Context-Aware Security Risk Evaluation with Plain-English Explanations
         val findings = extraFindings.toMutableList()
-        if (23 in openPorts) findings.add(SecurityFinding(RiskLevel.HIGH, "Plaintext Protocol", "Telnet open (unencrypted)", "Port 23 transmits credentials in plaintext.", 23))
-        if (21 in openPorts) findings.add(SecurityFinding(RiskLevel.MEDIUM, "Plaintext Protocol", "FTP open (unencrypted)", "Prefer SFTP/SSH over FTP.", 21))
-        if (3389 in openPorts) findings.add(SecurityFinding(RiskLevel.LOW, "Remote Access", "RDP exposed on LAN", "Port 3389 is open.", 3389))
-        if (10250 in openPorts) findings.add(SecurityFinding(RiskLevel.MEDIUM, "Container Security", "Kubernetes Kubelet API exposed", "Verify anonymous-auth is disabled on 10250.", 10250))
+        if (23 in openPorts) {
+            if (isAvr) {
+                val brand = avrBrand.ifBlank { "AV Receiver" }
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.LOW,
+                        category = "Local Control Protocol",
+                        title = "AV Receiver control port open (Telnet :23)",
+                        detail = "TCP port 23 is open on this $brand receiver for LAN remote control.",
+                        port = 23,
+                        explanation = "$brand and many home-theater receivers intentionally keep TCP port 23 open for their built-in AVR Control Protocol (used by mobile remote apps, Home Assistant, Harmony Hub, and home automation). This is normal factory behavior — it is NOT an exposed Linux admin login shell.",
+                        impact = "Commands on port 23 are unencrypted and unauthenticated. On a trusted private home LAN this is low risk (someone on your Wi-Fi could change volume or inputs), but it must NEVER be exposed to the internet.",
+                        recommendation = "No urgent action needed on a private home network. Verify your router has NO port forwarding to this device. If you don't use network remote apps, you can disable 'Network Control' in the receiver's settings, or place AV/IoT gear on a separate IoT VLAN."
+                    )
+                )
+            } else {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.HIGH,
+                        category = "Plaintext Protocol",
+                        title = "Telnet open (unencrypted)",
+                        detail = "TCP port 23 (Telnet) is reachable on this host.",
+                        port = 23,
+                        explanation = "Telnet is an unencrypted legacy remote-terminal protocol. Unlike SSH, Telnet sends usernames, passwords, and commands in plain readable text across the network. Note: some consumer appliances (such as Denon/Marantz AV receivers or older printers) also reuse port 23 for local remote-control APIs.",
+                        impact = "Anyone on the same network segment could sniff login credentials or hijack an active Telnet session. Many compromised IoT devices and routers are targeted via default Telnet logins.",
+                        recommendation = "Disable Telnet in this device's management settings and use SSH (port 22) instead. If this is a consumer appliance whose control protocol requires port 23, ensure it is never port-forwarded to the internet and consider isolating it on an IoT VLAN."
+                    )
+                )
+            }
+        }
+        if (21 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.MEDIUM,
+                    category = "Plaintext Protocol",
+                    title = "FTP service open (unencrypted)",
+                    detail = "TCP port 21 (FTP) is accepting connections.",
+                    port = 21,
+                    explanation = "Standard FTP transfers usernames, passwords, and file contents without encryption. It is commonly enabled by default on older NAS devices, routers, or IP cameras.",
+                    impact = "Credentials and transferred files can be intercepted by other devices on the local network.",
+                    recommendation = "Disable plain FTP if unused, or switch to SFTP (over SSH port 22) or FTPS (FTP over TLS)."
+                )
+            )
+        }
+        if (3389 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Remote Access",
+                    title = "RDP (Remote Desktop) exposed on LAN",
+                    detail = "TCP port 3389 (Microsoft Remote Desktop) is open.",
+                    port = 3389,
+                    explanation = "Remote Desktop Protocol (RDP) allows graphical remote login to this Windows/Linux workstation over your local network.",
+                    impact = "Normal on a private LAN if you use Remote Desktop, but RDP is heavily targeted if weak passwords are used or if port 3389 is forwarded from the internet.",
+                    recommendation = "Keep Network Level Authentication (NLA) enabled, use strong passwords, never port-forward TCP 3389 to the internet (use a VPN instead), or disable Remote Desktop if unused."
+                )
+            )
+        }
+        if (5900 in openPorts && findings.none { it.port == 5900 }) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Remote Access",
+                    title = "VNC remote desktop exposed on LAN",
+                    detail = "TCP port 5900 (VNC) is open.",
+                    port = 5900,
+                    explanation = "VNC provides remote screen sharing over your local network. Many VNC servers use weak password limits or unencrypted screen streams by default.",
+                    impact = "Other devices on the LAN could attempt to connect or sniff unencrypted VNC sessions if TLS/SSH tunneling is not enabled.",
+                    recommendation = "Verify VNC requires a strong password and encryption (or tunnel over SSH), and never expose port 5900 to the internet."
+                )
+            )
+        }
+        if (10250 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.MEDIUM,
+                    category = "Container Security",
+                    title = "Kubernetes Kubelet API exposed",
+                    detail = "TCP port 10250 (Kubelet API) is reachable on the LAN.",
+                    port = 10250,
+                    explanation = "Port 10250 is the Kubernetes node agent (Kubelet) HTTPS API used by the cluster control plane to manage pods and containers.",
+                    impact = "If anonymous authentication is misconfigured, anyone able to reach port 10250 could execute commands inside containers on this node.",
+                    recommendation = "Verify Kubelet has '--anonymous-auth=false' and '--authorization-mode=Webhook', and restrict port 10250 to control-plane nodes only."
+                )
+            )
+        }
         if (h.snmpCommunity.isNotBlank()) {
             val sev = if (h.snmpCommunity == "private") RiskLevel.HIGH else RiskLevel.LOW
-            findings.add(SecurityFinding(sev, "SNMP Exposure", "SNMP default community '${h.snmpCommunity}'", h.snmpSysDescr.take(90), 161))
+            findings.add(
+                SecurityFinding(
+                    severity = sev,
+                    category = "SNMP Exposure",
+                    title = "SNMP responds to default community '${h.snmpCommunity}'",
+                    detail = h.snmpSysDescr.take(90).ifBlank { "UDP 161 answered SNMPv2c '${h.snmpCommunity}'." },
+                    port = 161,
+                    explanation = "This device answered an SNMP query using the well-known factory default community string '${h.snmpCommunity}'. SNMPv1/v2c sends community strings in plaintext.",
+                    impact = if (h.snmpCommunity == "private") {
+                        "The 'private' community string often grants read/write access to modify device configuration."
+                    } else {
+                        "Read-only 'public' SNMP reveals system details, interfaces, and uptime to anyone on the LAN."
+                    },
+                    recommendation = "Disable SNMP if you do not use network monitoring, or upgrade to SNMPv3 with authentication and encryption (or replace default community strings and restrict allowed manager IPs)."
+                )
+            )
         }
         for (s in h.services) {
             s.tls?.let { tl ->
                 val d = tl.daysLeft
-                if (d != null && d < 0) findings.add(SecurityFinding(RiskLevel.HIGH, "TLS Certificate", "Expired TLS cert (${-d}d ago)", "CN=${tl.cn} expired ${tl.notAfter}", s.port))
-                else if (d != null && d <= 30) findings.add(SecurityFinding(RiskLevel.MEDIUM, "TLS Certificate", "TLS cert expiring soon (${d}d left)", "CN=${tl.cn} expires ${tl.notAfter}", s.port))
+                if (d != null && d < 0) {
+                    if (tl.selfSigned && isConsumerIot) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.LOW,
+                                category = "TLS Certificate",
+                                title = "Expired self-signed device certificate (${-d}d ago)",
+                                detail = "Self-signed cert CN=${tl.cn.ifBlank { "(none)" }} expired ${tl.notAfter} on port ${s.port}.",
+                                port = s.port,
+                                explanation = "This consumer/IoT device uses a factory self-signed HTTPS certificate whose validity date has passed. Manufacturers often bake fixed-date certificates into appliance firmware and rarely renew them.",
+                                impact = "Traffic is still encrypted on your LAN, but browsers and strict apps cannot verify the device's identity and will display a certificate warning if you open its web interface.",
+                                recommendation = "Usually benign on a private home network. Check if a newer firmware update is available from the manufacturer, and keep the device off the public internet."
+                            )
+                        )
+                    } else if (tl.selfSigned) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.MEDIUM,
+                                category = "TLS Certificate",
+                                title = "Expired self-signed TLS certificate (${-d}d ago)",
+                                detail = "Self-signed cert CN=${tl.cn.ifBlank { "(none)" }} expired ${tl.notAfter} on port ${s.port}.",
+                                port = s.port,
+                                explanation = "The self-signed TLS certificate served on this port has passed its expiration date. Self-signed certs are common on local servers and admin UIs, but expired certs break trust validation.",
+                                impact = "Clients will display security warnings and automated tools/APIs may refuse to connect.",
+                                recommendation = "Regenerate the self-signed certificate on this host, or replace it with an auto-renewing certificate (e.g., Let's Encrypt / internal CA)."
+                            )
+                        )
+                    } else {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.HIGH,
+                                category = "TLS Certificate",
+                                title = "Expired TLS certificate (${-d}d ago)",
+                                detail = "CN=${tl.cn.ifBlank { "(none)" }} expired ${tl.notAfter} on port ${s.port}.",
+                                port = s.port,
+                                explanation = "The CA-signed TLS certificate on this service has expired, which usually means automatic certificate renewal (such as Certbot/ACME) failed.",
+                                impact = "Browsers, apps, and API clients will block or warn on connections.",
+                                recommendation = "Renew the certificate immediately and check your ACME / Let's Encrypt renewal job or reverse proxy logs."
+                            )
+                        )
+                    }
+                } else if (d != null && d <= 30) {
+                    findings.add(
+                        SecurityFinding(
+                            severity = RiskLevel.MEDIUM,
+                            category = "TLS Certificate",
+                            title = "TLS certificate expiring soon (${d}d left)",
+                            detail = "CN=${tl.cn.ifBlank { "(none)" }} expires ${tl.notAfter} on port ${s.port}.",
+                            port = s.port,
+                            explanation = "The HTTPS/TLS certificate on port ${s.port} will expire in $d day(s).",
+                            impact = "Once expired, browsers and clients will show security errors or refuse to connect.",
+                            recommendation = "Verify automatic certificate renewal is working (e.g., Let's Encrypt / reverse proxy), or schedule a manual renewal before expiry."
+                        )
+                    )
+                }
                 if (tl.tlsVersion in setOf("TLSv1", "TLSv1.0", "TLSv1.1", "SSLv3")) {
-                    findings.add(SecurityFinding(RiskLevel.HIGH, "Weak Crypto", "Deprecated ${tl.tlsVersion}", "Port ${s.port} negotiated weak TLS.", s.port))
+                    if (isConsumerIot) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.MEDIUM,
+                                category = "Weak Crypto",
+                                title = "Deprecated TLS version on appliance (${tl.tlsVersion})",
+                                detail = "Port ${s.port} negotiated legacy ${tl.tlsVersion}.",
+                                port = s.port,
+                                explanation = "This device negotiated ${tl.tlsVersion}, an older encryption protocol retired in 2021 due to cryptographic weaknesses. Many older smart-home appliances, printers, and AV receivers still ship with legacy TLS in firmware.",
+                                impact = "On a trusted private LAN the practical risk is moderate, but legacy TLS is vulnerable to downgrade attacks and is rejected by modern browsers.",
+                                recommendation = "Check for a firmware update from the manufacturer. Do NOT expose this device to the internet; consider placing older IoT/AV gear on a segmented IoT VLAN."
+                            )
+                        )
+                    } else {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.HIGH,
+                                category = "Weak Crypto",
+                                title = "Deprecated TLS version (${tl.tlsVersion})",
+                                detail = "Port ${s.port} negotiated insecure ${tl.tlsVersion}.",
+                                port = s.port,
+                                explanation = "This service still supports ${tl.tlsVersion}, an outdated cryptographic protocol with known vulnerabilities that was formally deprecated.",
+                                impact = "An attacker on the network could downgrade or weaken encrypted traffic to intercept sensitive data or session cookies.",
+                                recommendation = "Update the server/proxy TLS configuration to require TLS 1.2 and TLS 1.3 only, and disable SSLv3, TLS 1.0, and TLS 1.1."
+                            )
+                        )
+                    }
                 }
             }
             s.http?.let { ht ->
                 if (ht.scheme == "http" && !ht.location.startsWith("https://", true)) {
                     val tl = "${ht.title} ${ht.location}".lowercase()
                     if ("basic" in ht.authHeader.lowercase() || "login" in tl || "signin" in tl) {
-                        findings.add(SecurityFinding(RiskLevel.LOW, "Web Security", "Unencrypted HTTP login", "Port ${s.port} serves login/auth over plain HTTP.", s.port))
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.LOW,
+                                category = "Web Security",
+                                title = "Unencrypted HTTP login / auth endpoint",
+                                detail = "Port ${s.port} serves a login page or Basic Auth over plain HTTP.",
+                                port = s.port,
+                                explanation = "The web interface on port ${s.port} asks for a login over plain HTTP instead of HTTPS. This is common on local homelab tools, routers, and embedded devices.",
+                                impact = "When you sign in over plain HTTP, your username and password travel unencrypted across the LAN.",
+                                recommendation = "Use the device's HTTPS port if available, enable HTTPS redirect in settings, or place a reverse proxy with TLS in front of it."
+                            )
+                        )
                     }
                 }
             }

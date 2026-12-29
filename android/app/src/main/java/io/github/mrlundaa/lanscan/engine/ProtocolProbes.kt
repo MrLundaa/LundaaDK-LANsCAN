@@ -41,6 +41,9 @@ object ProtocolProbes {
         Regex("AdGuard Home", RegexOption.IGNORE_CASE) to "AdGuard Home",
         Regex("Pi-hole", RegexOption.IGNORE_CASE) to "Pi-hole",
         Regex("Home Assistant", RegexOption.IGNORE_CASE) to "Home Assistant",
+        Regex("\\bDenon\\b|AVR-[XS]\\d+|AVC-[XS]\\d+", RegexOption.IGNORE_CASE) to "Denon AVR",
+        Regex("\\bMarantz\\b", RegexOption.IGNORE_CASE) to "Marantz AVR",
+        Regex("\\bHEOS\\b", RegexOption.IGNORE_CASE) to "HEOS Audio",
         Regex("Navidrome", RegexOption.IGNORE_CASE) to "Navidrome",
         Regex("Immich", RegexOption.IGNORE_CASE) to "Immich",
         Regex("Jellyfin", RegexOption.IGNORE_CASE) to "Jellyfin",
@@ -141,8 +144,13 @@ object ProtocolProbes {
             try {
                 val body = fetchUrlText(loc, 1500) ?: continue
                 val fn = Regex("<friendlyName>([^<]+)</friendlyName>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
+                val mfg = Regex("<manufacturer>([^<]+)</manufacturer>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
                 val model = Regex("<modelName>([^<]+)</modelName>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
-                val desc = listOfNotNull(fn?.takeIf { it.isNotBlank() }, model?.takeIf { it.isNotBlank() }).distinct().joinToString(" / ")
+                val parts = mutableListOf<String>()
+                if (!fn.isNullOrBlank()) parts.add(fn)
+                if (!mfg.isNullOrBlank() && parts.none { mfg.lowercase() in it.lowercase() }) parts.add(mfg)
+                if (!model.isNullOrBlank() && parts.none { model.lowercase() in it.lowercase() }) parts.add(model)
+                val desc = parts.joinToString(" / ")
                 if (desc.isNotBlank()) results.getOrPut(ip) { mutableSetOf() }.add(desc)
             } catch (_: Exception) {
             }
@@ -735,14 +743,38 @@ object ProtocolProbes {
                     s.connect(InetSocketAddress(ip, 6379), 1000); s.soTimeout = 1000
                     s.getOutputStream().write("PING\r\n".toByteArray())
                     val r = s.getInputStream().bufferedReader().readLine().orEmpty()
-                    if ("+PONG" in r) findings.add(SecurityFinding(RiskLevel.CRITICAL, "Unauthenticated Service", "Unauthenticated Redis instance", "Redis on TCP 6379 answered +PONG without AUTH.", 6379))
+                    if ("+PONG" in r) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.CRITICAL,
+                                category = "Unauthenticated Service",
+                                title = "Unauthenticated Redis instance",
+                                detail = "Redis on TCP 6379 answered +PONG without AUTH.",
+                                port = 6379,
+                                explanation = "A Redis in-memory database is listening on the network and accepts commands without requiring a password.",
+                                impact = "Anyone on the LAN can read or wipe cached data, and misconfigured Redis instances can sometimes be abused to write files or execute commands on the host.",
+                                recommendation = "Bind Redis to 127.0.0.1 in redis.conf, configure a strong 'requirepass' / ACL password, and block port 6379 at the host firewall."
+                            )
+                        )
+                    }
                 }
             } catch (_: Exception) {}
         }
         if (2375 in openPorts) {
             val v = fetchUrlText("http://$ip:2375/version", 1200)
             if (v != null && ("ApiVersion" in v || "Docker" in v)) {
-                findings.add(SecurityFinding(RiskLevel.CRITICAL, "Unauthenticated Service", "Unauthenticated Docker API exposed", "Docker daemon on TCP 2375 answered /version without TLS/auth.", 2375))
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.CRITICAL,
+                        category = "Unauthenticated Service",
+                        title = "Unauthenticated Docker API exposed",
+                        detail = "Docker daemon on TCP 2375 answered /version without TLS/auth.",
+                        port = 2375,
+                        explanation = "The Docker Engine API is exposed over unencrypted TCP port 2375 with no authentication.",
+                        impact = "Anyone able to reach port 2375 can start a privileged container and immediately gain full root control over the host machine.",
+                        recommendation = "Disable TCP 2375 immediately (use the local Unix socket, SSH context, or TLS client-certificate authentication on port 2376)."
+                    )
+                )
             }
         }
         if (5900 in openPorts) {
@@ -756,7 +788,18 @@ object ProtocolProbes {
                         val sec = ByteArray(32)
                         val sn = s.getInputStream().read(sec)
                         if (sn >= 2 && sec[0] > 0 && (1 until minOf(sn, 1 + (sec[0].toInt() and 0xFF))).any { sec[it].toInt() == 1 }) {
-                            findings.add(SecurityFinding(RiskLevel.CRITICAL, "Unauthenticated Service", "VNC allows passwordless login", "VNC on TCP 5900 advertises RFB security type None.", 5900))
+                            findings.add(
+                                SecurityFinding(
+                                    severity = RiskLevel.CRITICAL,
+                                    category = "Unauthenticated Service",
+                                    title = "VNC allows passwordless login",
+                                    detail = "VNC on TCP 5900 advertises RFB security type None.",
+                                    port = 5900,
+                                    explanation = "This VNC remote-desktop server accepts connections with no password at all.",
+                                    impact = "Anyone on the network can immediately view the screen and control the mouse and keyboard.",
+                                    recommendation = "Enable a strong VNC password (and TLS/SSH tunneling), or disable VNC if you do not need remote screen sharing."
+                                )
+                            )
                         }
                     }
                 }
@@ -771,7 +814,18 @@ object ProtocolProbes {
                     val r = ByteArray(8)
                     val n = s.getInputStream().read(r)
                     if (n >= 4 && r[0].toInt() == 0x20 && r[3].toInt() == 0x00) {
-                        findings.add(SecurityFinding(RiskLevel.HIGH, "Unauthenticated Service", "MQTT broker allows anonymous login", "MQTT on TCP 1883 accepted CONNECT without credentials.", 1883))
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.HIGH,
+                                category = "Unauthenticated Service",
+                                title = "MQTT broker allows anonymous login",
+                                detail = "MQTT on TCP 1883 accepted CONNECT without credentials.",
+                                port = 1883,
+                                explanation = "This smart-home/IoT MQTT message broker allows clients to connect without a username or password.",
+                                impact = "Any device on the LAN can subscribe to smart-home sensor topics or publish commands to control connected IoT devices.",
+                                recommendation = "Set 'allow_anonymous false' in your MQTT broker (e.g., Mosquitto) and configure username/password authentication."
+                            )
+                        )
                     }
                 }
             } catch (_: Exception) {}
@@ -779,7 +833,18 @@ object ProtocolProbes {
         if (9200 in openPorts) {
             val es = fetchUrlText("http://$ip:9200/", 1200)
             if (es != null && "cluster_name" in es) {
-                findings.add(SecurityFinding(RiskLevel.HIGH, "Unauthenticated Service", "Unauthenticated Elasticsearch exposed", "Elasticsearch on TCP 9200 answered / without authentication.", 9200))
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.HIGH,
+                        category = "Unauthenticated Service",
+                        title = "Unauthenticated Elasticsearch exposed",
+                        detail = "Elasticsearch on TCP 9200 answered / without authentication.",
+                        port = 9200,
+                        explanation = "This Elasticsearch search/analytics node is reachable over the LAN without authentication enabled.",
+                        impact = "Anyone on the network can read, modify, or delete indexed logs and application data.",
+                        recommendation = "Enable Elasticsearch security/authentication and TLS, or bind it to 127.0.0.1 behind a firewall."
+                    )
+                )
             }
         }
         return findings

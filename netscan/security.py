@@ -25,12 +25,113 @@ def _find_nmap() -> str:
     return ""
 
 
+RISK_LEVEL_GUIDE: dict[str, str] = {
+    "critical": "Immediate attention recommended — unauthenticated admin/control access, passwordless remote desktop, or confirmed vulnerability.",
+    "high": "Serious security weakness — plaintext admin protocols, weak/expired CA encryption, or exposed sensitive services that should be secured.",
+    "medium": "Worth reviewing — legacy protocols, expiring certificates, or open shares that may be unsafe on shared networks.",
+    "low": "Informational / low LAN risk — often expected on home or local devices (such as AV receiver control ports, local RDP, or factory certs), as long as it is NOT exposed to the internet.",
+    "info": "General network hygiene note — not a direct security vulnerability.",
+    "clean": "No known security issues were detected on the scanned ports.",
+}
+
+_AVR_KEYWORDS = (
+    "denon",
+    "marantz",
+    "d&m holdings",
+    "d&m ",
+    "sound united",
+    "heos",
+    "avr-",
+    "avc-",
+    "onkyo",
+    "pioneer",
+    "integra",
+    "yamaha",
+    "rx-v",
+    "rx-a",
+    "anthem",
+    "arcam",
+    "nad electronics",
+    "harman kardon",
+    "av receiver",
+    "surround receiver",
+)
+
+
+def _detect_device_context(host: HostRecord) -> dict[str, Any]:
+    """Inspect host metadata to identify consumer AV receivers and IoT/Smart Home appliances."""
+    parts: list[str] = [
+        host.best_name or "",
+        host.custom_label or "",
+        host.vendor or "",
+        host.summary or "",
+        host.avahi or "",
+        host.os_guess or "",
+    ]
+    for vals in (host.ptr or {}).values():
+        parts.extend(vals)
+    parts.extend(host.netbios or [])
+    if host.ssdp:
+        parts.extend(host.ssdp.get("friendly", []) or [])
+        parts.extend(host.ssdp.get("servers", []) or [])
+    if host.mdns:
+        parts.extend(host.mdns.get("hostnames", []) or [])
+        for svc in host.mdns.get("services", []) or []:
+            parts.append(str(svc.get("name", "")))
+            parts.append(str(svc.get("type", "")))
+            parts.append(str(svc.get("txt", "")))
+    if host.smart_device:
+        parts.extend(str(v) for v in host.smart_device.values() if v)
+    for s in host.services:
+        if s.http:
+            parts.append(s.http.get("title", "") or "")
+            parts.append(s.http.get("server", "") or "")
+            parts.extend(s.http.get("hints", []) or [])
+        if s.tls:
+            parts.append(s.tls.get("cn", "") or "")
+            parts.append(s.tls.get("issuer", "") or "")
+        if s.banner:
+            parts.append(s.banner)
+
+    blob = " ".join(parts).lower()
+    is_avr = any(k in blob for k in _AVR_KEYWORDS)
+    avr_brand = ""
+    if "denon" in blob or "heos" in blob or "d&m" in blob:
+        avr_brand = "Denon / Marantz"
+    elif "marantz" in blob:
+        avr_brand = "Marantz"
+    elif "yamaha" in blob:
+        avr_brand = "Yamaha"
+    elif "onkyo" in blob or "integra" in blob:
+        avr_brand = "Onkyo / Integra"
+    elif "pioneer" in blob:
+        avr_brand = "Pioneer"
+    elif is_avr:
+        avr_brand = "AV Receiver"
+
+    is_consumer_iot = is_avr or host.category in ("smarthome", "iot_printer")
+    return {
+        "is_avr": is_avr,
+        "avr_brand": avr_brand,
+        "is_consumer_iot": is_consumer_iot,
+    }
+
+
 def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]] | None = None) -> None:
     """Evaluate all security findings, firewall posture, risk score & risk level for a host."""
-    findings: list[dict[str, Any]] = list(extra_findings or [])
-    seen_keys: set[tuple[str, int | None]] = {(f["title"], f.get("port")) for f in findings}
+    findings: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, int | None]] = set()
 
-    def add(severity: str, category: str, title: str, detail: str, port: int | None = None) -> None:
+    def add(
+        severity: str,
+        category: str,
+        title: str,
+        detail: str,
+        port: int | None = None,
+        explanation: str = "",
+        impact: str = "",
+        recommendation: str = "",
+    ) -> None:
         key = (title, port)
         if key not in seen_keys:
             seen_keys.add(key)
@@ -40,19 +141,126 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
                 "title": title,
                 "detail": detail,
                 "port": port,
+                "explanation": explanation or detail,
+                "impact": impact,
+                "recommendation": recommendation,
             })
 
+    for ef in (extra_findings or []):
+        add(
+            ef.get("severity", "info"),
+            ef.get("category", "Security"),
+            ef.get("title", "Security finding"),
+            ef.get("detail", ""),
+            ef.get("port"),
+            explanation=ef.get("explanation", ""),
+            impact=ef.get("impact", ""),
+            recommendation=ef.get("recommendation", ""),
+        )
+
     open_ports = {s.port for s in host.services}
+    ctx = _detect_device_context(host)
 
     # 1) Plaintext / legacy risky ports
     if 23 in open_ports:
-        add("high", "Plaintext Protocol", "Telnet open (unencrypted)", "Port 23 transmits credentials and traffic in plaintext.", 23)
+        if ctx["is_avr"]:
+            brand = ctx["avr_brand"] or "AV Receiver"
+            add(
+                "low",
+                "Local Control Protocol",
+                "AV Receiver control port open (Telnet :23)",
+                f"TCP port 23 is open on this {brand} receiver for LAN remote control.",
+                23,
+                explanation=(
+                    f"{brand} and many home-theater receivers intentionally keep TCP port 23 open for their "
+                    "built-in AVR Control Protocol (used by mobile remote apps, Home Assistant, Harmony Hub, and home automation). "
+                    "This is normal factory behavior — it is NOT an exposed Linux admin login shell."
+                ),
+                impact=(
+                    "Commands on port 23 are unencrypted and unauthenticated. On a trusted private home LAN this is low risk "
+                    "(someone on your Wi-Fi could change volume or inputs), but it must NEVER be exposed to the internet."
+                ),
+                recommendation=(
+                    "No urgent action needed on a private home network. Verify your router has NO port forwarding to this device. "
+                    "If you don't use network remote apps, you can disable 'Network Control' in the receiver's settings, or place AV/IoT gear on a separate IoT VLAN."
+                ),
+            )
+        else:
+            add(
+                "high",
+                "Plaintext Protocol",
+                "Telnet open (unencrypted)",
+                "TCP port 23 (Telnet) is reachable on this host.",
+                23,
+                explanation=(
+                    "Telnet is an unencrypted legacy remote-terminal protocol. Unlike SSH, Telnet sends usernames, "
+                    "passwords, and commands in plain readable text across the network. Note: some consumer appliances "
+                    "(such as Denon/Marantz AV receivers or older printers) also reuse port 23 for local remote-control APIs."
+                ),
+                impact=(
+                    "Anyone on the same network segment could sniff login credentials or hijack an active Telnet session. "
+                    "Many compromised IoT devices and routers are targeted via default Telnet logins."
+                ),
+                recommendation=(
+                    "Disable Telnet in this device's management settings and use SSH (port 22) instead. "
+                    "If this is a consumer appliance whose control protocol requires port 23, ensure it is never port-forwarded to the internet and consider isolating it on an IoT VLAN."
+                ),
+            )
+
     if 21 in open_ports:
-        add("medium", "Plaintext Protocol", "FTP service open", "Port 21 is unencrypted FTP; prefer SFTP/SSH.", 21)
+        add(
+            "medium",
+            "Plaintext Protocol",
+            "FTP service open (unencrypted)",
+            "TCP port 21 (FTP) is accepting connections.",
+            21,
+            explanation=(
+                "Standard FTP transfers usernames, passwords, and file contents without encryption. "
+                "It is commonly enabled by default on older NAS boxes, routers, or IP cameras."
+            ),
+            impact=(
+                "Credentials and transferred files can be intercepted by other devices on the local network."
+            ),
+            recommendation=(
+                "Disable plain FTP if unused, or switch to SFTP (over SSH port 22) or FTPS (FTP over TLS)."
+            ),
+        )
+
     if 3389 in open_ports:
-        add("low", "Remote Access", "RDP exposed on LAN", "Remote Desktop Protocol (3389) is open.", 3389)
+        add(
+            "low",
+            "Remote Access",
+            "RDP (Remote Desktop) exposed on LAN",
+            "TCP port 3389 (Microsoft Remote Desktop) is open.",
+            3389,
+            explanation=(
+                "Remote Desktop Protocol (RDP) allows graphical remote login to this Windows/Linux workstation over your local network."
+            ),
+            impact=(
+                "Normal on a private LAN if you use Remote Desktop, but RDP is a top target for brute-force attacks if weak passwords are used or if port 3389 is forwarded from the internet."
+            ),
+            recommendation=(
+                "Keep Network Level Authentication (NLA) enabled, use strong account passwords, never port-forward TCP 3389 to the internet (use a VPN like WireGuard instead), or disable Remote Desktop if you don't use it."
+            ),
+        )
+
     if 5900 in open_ports and not any(f.get("port") == 5900 for f in findings):
-        add("low", "Remote Access", "VNC service exposed", "VNC (5900) is open; verify strong password & encryption.", 5900)
+        add(
+            "low",
+            "Remote Access",
+            "VNC remote desktop exposed on LAN",
+            "TCP port 5900 (VNC) is open.",
+            5900,
+            explanation=(
+                "VNC provides remote screen sharing over your local network. Many VNC servers use weak password limits or unencrypted screen streams by default."
+            ),
+            impact=(
+                "Other devices on the LAN could attempt to connect or sniff unencrypted VNC sessions if TLS/SSH tunneling is not enabled."
+            ),
+            recommendation=(
+                "Verify VNC requires a strong password and encryption (or tunnel VNC over SSH), and never expose port 5900 to the internet."
+            ),
+        )
 
     # 2) HTTP / TLS checks on every service
     for s in host.services:
@@ -61,13 +269,117 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
             days = s.tls.get("days_left")
             cn = s.tls.get("cn", "")
             ver = s.tls.get("tls_version", "")
+            self_signed = bool(s.tls.get("self_signed", False))
             if isinstance(days, int):
                 if days < 0:
-                    add("high", "TLS Certificate", f"Expired TLS certificate ({abs(days)}d ago)", f"CN={cn or '(none)'}, expired {s.tls.get('not_after', '')}", s.port)
+                    if self_signed and ctx["is_consumer_iot"]:
+                        add(
+                            "low",
+                            "TLS Certificate",
+                            f"Expired self-signed device certificate ({abs(days)}d ago)",
+                            f"Self-signed cert CN={cn or '(none)'} expired {s.tls.get('not_after', '')} on port {s.port}.",
+                            s.port,
+                            explanation=(
+                                "This consumer/IoT device uses a factory self-signed HTTPS certificate whose validity date has passed. "
+                                "Manufacturers often bake fixed-date certificates into appliance firmware and rarely renew them."
+                            ),
+                            impact=(
+                                "Traffic is still encrypted on your LAN, but browsers and strict apps cannot verify the device's identity "
+                                "and will show a certificate warning if you open its web interface."
+                            ),
+                            recommendation=(
+                                "Usually benign on a private home network. Check if a newer firmware update is available from the manufacturer, "
+                                "and keep the device off the public internet."
+                            ),
+                        )
+                    elif self_signed:
+                        add(
+                            "medium",
+                            "TLS Certificate",
+                            f"Expired self-signed TLS certificate ({abs(days)}d ago)",
+                            f"Self-signed cert CN={cn or '(none)'} expired {s.tls.get('not_after', '')} on port {s.port}.",
+                            s.port,
+                            explanation=(
+                                "The self-signed TLS certificate served on this port has passed its expiration date. "
+                                "Self-signed certs are common on local servers and admin UIs, but expired certs prevent proper trust validation."
+                            ),
+                            impact=(
+                                "Clients will display security warnings and automated tools/APIs may refuse to connect."
+                            ),
+                            recommendation=(
+                                "Regenerate the self-signed certificate on this host, or replace it with an auto-renewing certificate (e.g., Let's Encrypt / internal CA)."
+                            ),
+                        )
+                    else:
+                        add(
+                            "high",
+                            "TLS Certificate",
+                            f"Expired TLS certificate ({abs(days)}d ago)",
+                            f"CN={cn or '(none)'}, expired {s.tls.get('not_after', '')} on port {s.port}.",
+                            s.port,
+                            explanation=(
+                                "The CA-signed TLS certificate on this service has expired, which usually means automatic certificate renewal (such as Certbot/ACME) failed."
+                            ),
+                            impact=(
+                                "Browsers, apps, and API clients will block or warn on connections, and users trained to click past warnings are exposed to man-in-the-middle attacks."
+                            ),
+                            recommendation=(
+                                "Renew the certificate immediately and check your ACME / Let's Encrypt renewal timer or reverse proxy logs."
+                            ),
+                        )
                 elif days <= 30:
-                    add("medium", "TLS Certificate", f"TLS certificate expiring soon ({days}d left)", f"CN={cn or '(none)'}, expires {s.tls.get('not_after', '')}", s.port)
+                    add(
+                        "medium",
+                        "TLS Certificate",
+                        f"TLS certificate expiring soon ({days}d left)",
+                        f"CN={cn or '(none)'}, expires {s.tls.get('not_after', '')} on port {s.port}.",
+                        s.port,
+                        explanation=(
+                            f"The HTTPS/TLS certificate on port {s.port} will expire in {days} day(s)."
+                        ),
+                        impact=(
+                            "Once expired, browsers and clients will show security errors or refuse to connect."
+                        ),
+                        recommendation=(
+                            "Verify automatic certificate renewal is working (e.g., Let's Encrypt / reverse proxy), or schedule a manual renewal before expiry."
+                        ),
+                    )
             if ver in ("TLSv1", "TLSv1.0", "TLSv1.1", "SSLv3"):
-                add("high", "Weak Crypto", f"Deprecated TLS version ({ver})", f"Port {s.port} negotiated insecure {ver}.", s.port)
+                if ctx["is_consumer_iot"]:
+                    add(
+                        "medium",
+                        "Weak Crypto",
+                        f"Deprecated TLS version on appliance ({ver})",
+                        f"Port {s.port} negotiated legacy {ver}.",
+                        s.port,
+                        explanation=(
+                            f"This device negotiated {ver}, an older encryption protocol retired in 2021 due to cryptographic weaknesses. "
+                            "Many older smart-home appliances, printers, and AV receivers still ship with legacy TLS in firmware."
+                        ),
+                        impact=(
+                            "On a trusted private LAN the practical risk is moderate, but legacy TLS is vulnerable to downgrade attacks and is rejected by modern browsers."
+                        ),
+                        recommendation=(
+                            "Check for a firmware update from the manufacturer. Do NOT expose this device to the internet; consider placing older IoT/AV gear on a segmented IoT VLAN."
+                        ),
+                    )
+                else:
+                    add(
+                        "high",
+                        "Weak Crypto",
+                        f"Deprecated TLS version ({ver})",
+                        f"Port {s.port} negotiated insecure {ver}.",
+                        s.port,
+                        explanation=(
+                            f"This service still supports {ver}, an outdated cryptographic protocol with known vulnerabilities (such as POODLE/BEAST) that was formally deprecated."
+                        ),
+                        impact=(
+                            "An attacker on the network could downgrade or weaken encrypted traffic to intercept sensitive data or session cookies."
+                        ),
+                        recommendation=(
+                            "Update the server/proxy TLS configuration to require TLS 1.2 and TLS 1.3 only, and disable SSLv3, TLS 1.0, and TLS 1.1."
+                        ),
+                    )
 
         # Unencrypted HTTP admin / login portals
         if s.http and s.http.get("scheme") == "http":
@@ -81,67 +393,294 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
                         "low",
                         "Web Security",
                         "Unencrypted HTTP login / auth endpoint",
-                        f"HTTP on port {s.port} exposes login or Basic Auth without HTTPS.",
+                        f"HTTP on port {s.port} serves a login page or Basic Auth without redirecting to HTTPS.",
                         s.port,
+                        explanation=(
+                            f"The web interface on port {s.port} asks for a login over plain HTTP instead of HTTPS. "
+                            "This is common on local homelab tools, routers, and embedded devices."
+                        ),
+                        impact=(
+                            "When you sign in over plain HTTP, your username and password travel unencrypted across the LAN."
+                        ),
+                        recommendation=(
+                            "Use the device's HTTPS port if available, enable HTTPS redirect in settings, or place a reverse proxy with TLS in front of it."
+                        ),
                     )
 
     # 3) SMB / NFS exposure
     if host.smb:
         if host.smb.get("guest_disk_shares"):
             shares_s = ", ".join(host.smb["guest_disk_shares"][:5])
-            add("medium", "File Sharing", "SMB guest / anonymous disk shares", f"Accessible without password: {shares_s}", 445)
+            add(
+                "medium",
+                "File Sharing",
+                "SMB guest / anonymous disk shares",
+                f"Accessible without password: {shares_s}",
+                445,
+                explanation=(
+                    "One or more Windows/Samba shared folders on this host allow guest (passwordless) access over SMB."
+                ),
+                impact=(
+                    "Any device or guest connected to your network can browse — and potentially modify or infect — files in these shares without authenticating."
+                ),
+                recommendation=(
+                    "Require a username and password on sensitive SMB shares, or restrict guest shares to read-only if intentionally public on your LAN."
+                ),
+            )
         if host.smb.get("smbv1"):
-            add("high", "Legacy Protocol", "SMBv1 enabled", "Legacy SMBv1 is vulnerable to EternalBlue and lacks modern security.", 445)
+            add(
+                "high",
+                "Legacy Protocol",
+                "SMBv1 file sharing enabled",
+                "Legacy SMBv1 is enabled on port 445.",
+                445,
+                explanation=(
+                    "SMBv1 is a 30-year-old file-sharing protocol that lacks modern encryption and integrity checks and is notoriously vulnerable to worms like WannaCry / EternalBlue."
+                ),
+                impact=(
+                    "If any malware enters your network, SMBv1 makes lateral movement and ransomware spread dramatically easier."
+                ),
+                recommendation=(
+                    "Disable SMBv1 in your NAS/Windows/Samba configuration and set minimum SMB protocol to SMBv2 or SMBv3."
+                ),
+            )
 
     if host.nfs_exports:
         world = [e for e in host.nfs_exports if re.search(r"(\s\*|\s0\.0\.0\.0/0|\(everyone\))", e)]
         if world:
-            add("high", "File Sharing", "World-mountable NFS export", f"Exports open to all hosts: {'; '.join(world[:3])}", 2049)
+            add(
+                "high",
+                "File Sharing",
+                "World-mountable NFS export",
+                f"Exports open to all hosts: {'; '.join(world[:3])}",
+                2049,
+                explanation=(
+                    "This NFS server exports shared directories with a wildcard (* or 0.0.0.0/0), allowing any IP address on the network to mount them without credentials."
+                ),
+                impact=(
+                    "Any machine on the LAN can mount these shares and read (or modify, if rw is set) files using spoofed UIDs."
+                ),
+                recommendation=(
+                    "Restrict /etc/exports (or NAS NFS permissions) to specific trusted client IP addresses or subnets instead of '*'."
+                ),
+            )
         else:
-            add("info", "File Sharing", f"NFS exports present ({len(host.nfs_exports)})", "; ".join(host.nfs_exports[:3]), 2049)
+            add(
+                "info",
+                "File Sharing",
+                f"NFS exports present ({len(host.nfs_exports)})",
+                "; ".join(host.nfs_exports[:3]),
+                2049,
+                explanation="This host advertises NFS file shares restricted to specific clients/subnets.",
+                impact="Informational — verify the allowed client list only includes trusted machines.",
+                recommendation="Periodically review your NFS export list and keep root_squash enabled where possible.",
+            )
 
     # 4) SNMP default community string
     if host.snmp:
         comm = host.snmp.get("community", "public")
         sev = "high" if comm == "private" else "low"
-        add(sev, "SNMP Exposure", f"SNMP responds to default community '{comm}'", host.snmp.get("sysDescr", "")[:100], 161)
+        add(
+            sev,
+            "SNMP Exposure",
+            f"SNMP responds to default community '{comm}'",
+            host.snmp.get("sysDescr", "")[:100] or f"UDP 161 answered SNMPv2c '{comm}'.",
+            161,
+            explanation=(
+                f"This device answered an SNMP query using the well-known factory default community string '{comm}'. "
+                "SNMPv1/v2c sends community strings in plaintext."
+            ),
+            impact=(
+                "The 'private' community string often grants read/write access to change device configuration. "
+                "Even read-only 'public' reveals system details, network interfaces, and uptime to anyone on the LAN."
+            ),
+            recommendation=(
+                "Disable SNMP if you do not use network monitoring, or upgrade to SNMPv3 with authentication and encryption (or at minimum replace default community strings and restrict allowed manager IPs)."
+            ),
+        )
 
     # 4b) Unauthenticated DBs / Caches / rsync / Kubelet / Rogue DHCP
     for db in host.db_info:
         if db.get("unauth"):
             eng = db.get("engine", "Database")
             sev = "critical" if eng == "etcd" else "high"
-            add(sev, "Unauthenticated Service", f"Unauthenticated {eng} exposed", f"{eng} {db.get('version','')} responded without auth on port {db.get('port')}.", db.get("port"))
+            add(
+                sev,
+                "Unauthenticated Service",
+                f"Unauthenticated {eng} exposed",
+                f"{eng} {db.get('version','')} responded without authentication on port {db.get('port')}.",
+                db.get("port"),
+                explanation=(
+                    f"The {eng} service on port {db.get('port')} is listening on the LAN and accepted a query without requiring a password or token."
+                ),
+                impact=(
+                    f"Any device on the network can read, modify, or wipe data stored in {eng}"
+                    + (" (including cluster secrets and configuration)." if eng == "etcd" else ".")
+                ),
+                recommendation=(
+                    f"Bind {eng} to 127.0.0.1 if only local apps need it, enable authentication/TLS, and firewall port {db.get('port')} to authorized hosts only."
+                ),
+            )
     if host.rsync_modules:
-        add("medium", "File Sharing", f"Anonymous rsync modules ({len(host.rsync_modules)})", ", ".join(host.rsync_modules[:5]), 873)
+        add(
+            "medium",
+            "File Sharing",
+            f"Anonymous rsync modules ({len(host.rsync_modules)})",
+            ", ".join(host.rsync_modules[:5]),
+            873,
+            explanation=(
+                "The rsync daemon on port 873 lists shared modules without requiring authentication."
+            ),
+            impact=(
+                "Other hosts on the LAN may be able to download (or upload, if writeable) files from exposed rsync modules."
+            ),
+            recommendation=(
+                "Configure 'auth users' and 'secrets file' in rsyncd.conf, set 'hosts allow' to trusted IPs, or use rsync over SSH instead."
+            ),
+        )
     if 10250 in open_ports:
-        add("medium", "Container Security", "Kubernetes Kubelet API exposed", "Port 10250 (Kubelet) is reachable on LAN; verify anonymous-auth is disabled.", 10250)
+        add(
+            "medium",
+            "Container Security",
+            "Kubernetes Kubelet API exposed",
+            "TCP port 10250 (Kubelet API) is reachable on the LAN.",
+            10250,
+            explanation=(
+                "Port 10250 is the Kubernetes node agent (Kubelet) HTTPS API used by the cluster control plane to manage pods and containers."
+            ),
+            impact=(
+                "If anonymous authentication is misconfigured, anyone able to reach port 10250 could execute commands inside containers on this node."
+            ),
+            recommendation=(
+                "Verify Kubelet has '--anonymous-auth=false' and '--authorization-mode=Webhook', and restrict port 10250 with firewall rules to control-plane nodes only."
+            ),
+        )
     if host.dhcp_server_info and int(host.dhcp_server_info.get("total_dhcp_servers", 1)) > 1:
         add(
             "critical",
             "Rogue DHCP Alert",
             f"Multiple DHCP servers detected ({host.dhcp_server_info['total_dhcp_servers']})",
-            f"Server {host.ip} offered IP {host.dhcp_server_info.get('offered_ip','')} (router {host.dhcp_server_info.get('router','')}). Verify no rogue DHCP server is active!",
+            f"Server {host.ip} offered IP {host.dhcp_server_info.get('offered_ip','')} (router {host.dhcp_server_info.get('router','')}).",
             67,
+            explanation=(
+                "More than one device on your LAN answered a DHCP Discover broadcast. A home or office subnet should normally have only one authoritative DHCP server (or an intentional failover pair)."
+            ),
+            impact=(
+                "A misconfigured router/repeater or a rogue DHCP server can hand out wrong IP addresses, break internet access, or redirect all your traffic through a malicious gateway/DNS server."
+            ),
+            recommendation=(
+                "Identify every DHCP server listed in the Health dashboard and disable DHCP on any secondary router, AP, or unexpected device."
+            ),
         )
 
     # 5) NSE script findings (SSH password auth, SMBv1, weak ciphers, CVEs)
     for script_id, out in host.nse_scripts.items():
         low_out = out.lower()
         if script_id == "ssh-auth-methods" and "password" in low_out:
-            add("low", "SSH Hardening", "SSH password authentication enabled", "Consider enforcing SSH key-only authentication.", 22)
+            add(
+                "low",
+                "SSH Hardening",
+                "SSH password authentication enabled",
+                "SSH server on port 22 accepts password logins.",
+                22,
+                explanation=(
+                    "The SSH server allows signing in with a password instead of requiring SSH cryptographic keys only."
+                ),
+                impact=(
+                    "Passwords are more susceptible to guessing/brute-force attacks than public-key authentication, especially if SSH is ever exposed outside the LAN."
+                ),
+                recommendation=(
+                    "Set up SSH key login and set 'PasswordAuthentication no' in /etc/ssh/sshd_config on servers you manage."
+                ),
+            )
         elif script_id == "smb-protocols" and "nt lm 0.12" in low_out:
-            add("high", "Legacy Protocol", "SMBv1 protocol enabled (NSE)", "Disable SMBv1 and require SMBv2/v3.", 445)
+            add(
+                "high",
+                "Legacy Protocol",
+                "SMBv1 protocol enabled (NSE)",
+                "Nmap NSE detected SMBv1 (NT LM 0.12) on port 445.",
+                445,
+                explanation=(
+                    "Nmap confirmed this host still negotiates the obsolete SMBv1 (NT LM 0.12) file-sharing protocol."
+                ),
+                impact=(
+                    "SMBv1 lacks modern security protections and is associated with critical remote code execution flaws such as EternalBlue."
+                ),
+                recommendation=(
+                    "Disable SMBv1 and enforce SMBv2/SMBv3 in the device's file-sharing settings."
+                ),
+            )
         elif script_id == "smb-security-mode" and "message_signing: disabled" in low_out:
-            add("low", "SMB Hardening", "SMB message signing disabled", "SMB signing is not required on port 445.", 445)
+            add(
+                "low",
+                "SMB Hardening",
+                "SMB message signing disabled",
+                "SMB packet signing is not required on port 445.",
+                445,
+                explanation=(
+                    "SMB message signing verifies that file-sharing packets haven't been tampered with in transit; it is currently disabled or optional."
+                ),
+                impact=(
+                    "On untrusted networks, unsigned SMB allows NTLM relay attacks. On a small home network it is low risk."
+                ),
+                recommendation=(
+                    "Enable SMB signing ('server signing = mandatory' in Samba or Group Policy on Windows servers) in security-sensitive environments."
+                ),
+            )
         elif script_id == "ssl-enum-ciphers" and any(k in low_out for k in ("tlsv1.0:", "tlsv1.1:", "sslv3:")):
-            add("high", "Weak Crypto", "Weak SSL/TLS protocol supported (NSE)", "Server supports deprecated SSLv3/TLS 1.0/1.1.", 443)
+            sev = "medium" if ctx["is_consumer_iot"] else "high"
+            add(
+                sev,
+                "Weak Crypto",
+                "Weak SSL/TLS protocol supported (NSE)",
+                "Nmap cipher audit found support for deprecated SSLv3 / TLS 1.0 / TLS 1.1.",
+                443,
+                explanation=(
+                    "The TLS cipher scan confirmed that this service still accepts deprecated SSLv3, TLS 1.0, or TLS 1.1 connections."
+                ),
+                impact=(
+                    "Deprecated TLS versions have known cryptographic weaknesses and are no longer considered safe for sensitive logins."
+                ),
+                recommendation=(
+                    "Disable SSLv3, TLS 1.0, and TLS 1.1 on the server/proxy and allow only TLS 1.2 and TLS 1.3 (or update appliance firmware)."
+                ),
+            )
         elif "vulnerable" in low_out and "not vulnerable" not in low_out:
-            add("critical", "Vulnerability (NSE)", f"NSE script flagged: {script_id}", out.strip()[:220], None)
+            add(
+                "critical",
+                "Vulnerability (NSE)",
+                f"NSE script flagged: {script_id}",
+                out.strip()[:220],
+                None,
+                explanation=(
+                    f"Nmap's vulnerability check script '{script_id}' reported that this host appears affected by a known security vulnerability."
+                ),
+                impact=(
+                    "Known vulnerabilities may allow unauthorized access, data exposure, or denial of service depending on the CVE reported."
+                ),
+                recommendation=(
+                    "Inspect the full NSE output in the Protocols tab, verify the affected software version, and apply vendor security patches immediately."
+                ),
+            )
 
     # 6) Reverse DNS mismatch warning (informational)
     if host.dns_mismatch:
-        add("info", "DNS Health", "Reverse DNS mismatch across resolvers", "Different local DNS servers returned conflicting PTR records.", 53)
+        add(
+            "info",
+            "DNS Health",
+            "Reverse DNS mismatch across resolvers",
+            "Different local DNS servers returned conflicting PTR records.",
+            53,
+            explanation=(
+                "Your router and local DNS server (e.g., AdGuard Home or Pi-hole) returned different hostnames for this IP address."
+            ),
+            impact=(
+                "Not a security breach, but can cause confusing hostnames in logs, dashboards, or local service discovery."
+            ),
+            recommendation=(
+                "Align static DHCP leases and local DNS rewrites so all resolvers agree. See the 'DNS Health & Fixes' tab for ready-to-paste entries."
+            ),
+        )
 
     # Sort findings by severity (critical -> high -> medium -> low -> info)
     sev_weight = {"critical": 40, "high": 22, "medium": 10, "low": 4, "info": 0}
@@ -278,6 +817,9 @@ def analyze_network_health(hosts: list[HostRecord], dns_domain: str = "") -> dic
                 "title": f["title"],
                 "detail": f["detail"],
                 "port": f.get("port"),
+                "explanation": f.get("explanation", "") or f.get("detail", ""),
+                "impact": f.get("impact", ""),
+                "recommendation": f.get("recommendation", ""),
             })
     sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     all_findings.sort(key=lambda x: (sev_rank.get(x["severity"], 5), int(ipaddress.IPv4Address(x["ip"]))))

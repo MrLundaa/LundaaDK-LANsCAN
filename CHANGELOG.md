@@ -7,6 +7,16 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.3.2] - 2026-12-29
+
+### Improved
+- **Plain-English Security Risk Explanations (Android & Desktop):** Every security finding now explains **What is going on**, **Why it matters**, and **What to do**, backed by a clear **Risk Level Guide** (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `CLEAN`) in both the Host Detail Security tab and the Health & Security Dashboard, as well as Markdown report exports.
+- **Device-Aware & Context-Aware Risk Scoring:**
+  - Added AV receiver & media-appliance recognition (Denon, Marantz, HEOS, D&M Holdings, Yamaha, Onkyo, Pioneer, Integra, Anthem, Arcam) with improved SSDP `<manufacturer>` parsing and automatic `Smart Home & Media` classification.
+  - **Port 23 (Telnet) on AV Receivers** is now flagged as **`LOW`** (`AV Receiver control port open (Telnet :23)`) explaining that Denon/Marantz and similar receivers intentionally use port 23 for local LAN remote control rather than an admin login shell. Generic/unknown hosts with Telnet remain **`HIGH`**.
+  - **Expired self-signed TLS certificates** on Smart Home/IoT/AV appliances are now **`LOW`** (self-signed server certs **`MEDIUM`**, expired CA-signed certs **`HIGH`**); deprecated TLS (1.0/1.1/SSLv3) on consumer IoT/AV appliances is **`MEDIUM`** instead of **`HIGH`**.
+- **Security UX Polish:** Clicking/tapping a host's Risk badge (or the new Android risk summary callout) jumps straight to that host's Security tab with full explanations; clicking a finding in the Health Dashboard shows inline guidance and opens directly to the host's Security tab.
+
 ## [0.3.1] - 2026-12-29
 
 ### Added
