@@ -561,16 +561,15 @@ class LanScanner(private val context: Context) {
         }
         val sortedFindings = findings.distinctBy { it.title to it.port }.sortedByDescending { it.severity.order }
         val maxRisk = sortedFindings.maxByOrNull { it.severity.order }?.severity ?: RiskLevel.CLEAN
-        val rawScore: Int = sortedFindings.sumOf {
-            when (it.severity) {
+        val score = sortedFindings.fold(0) { acc, finding ->
+            acc + when (finding.severity) {
                 RiskLevel.CRITICAL -> 40
                 RiskLevel.HIGH -> 22
                 RiskLevel.MEDIUM -> 10
                 RiskLevel.LOW -> 4
                 RiskLevel.CLEAN -> 0
             }
-        }
-        val score = rawScore.coerceAtMost(100)
+        }.coerceAtMost(100)
 
         return h.copy(
             bestName = bestName,
