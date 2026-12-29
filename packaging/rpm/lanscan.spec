@@ -1,5 +1,5 @@
 Name:           lanscan
-Version:        0.0.2
+Version:        0.0.3
 Release:        1%{?dist}
 Summary:        Multi-layer local network scanner, service fingerprinter, and security auditor
 License:        GPL-3.0-or-later
@@ -58,5 +58,5 @@ install -Dm644 packaging/polkit/org.lanscan.priv-helper.policy %{buildroot}%{_da
 %{_datadir}/polkit-1/actions/org.lanscan.priv-helper.policy
 
 %changelog
-* Tue Dec 29 2026 LANsCAN Contributors - 0.0.1-1
+* Tue Dec 29 2026 MrLundaa (LundaaDK) - 0.0.1-1
 - Initial 0.0.1 RPM package release

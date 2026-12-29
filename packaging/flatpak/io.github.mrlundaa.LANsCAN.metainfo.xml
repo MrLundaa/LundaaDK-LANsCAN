@@ -13,10 +13,13 @@
     </p>
   </description>
   <launchable type="desktop-id">lanscan.desktop</launchable>
+  <developer id="io.github.mrlundaa">
+    <name>MrLundaa (LundaaDK)</name>
+  </developer>
   <url type="homepage">https://github.com/MrLundaa/LundaaDK-LANsCAN</url>
   <url type="bugtracker">https://github.com/MrLundaa/LundaaDK-LANsCAN/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.0.2" date="2026-12-29"/>
+    <release version="0.0.3" date="2026-12-29"/>
   </releases>
 </component>

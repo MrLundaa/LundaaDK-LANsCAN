@@ -1,9 +1,9 @@
 Package: lanscan
-Version: 0.0.2
+Version: 0.0.3
 Section: net
 Priority: optional
 Architecture: all
-Maintainer: LANsCAN Contributors <noreply@github.com>
+Maintainer: MrLundaa (LundaaDK) <MrLundaa@users.noreply.github.com>
 Homepage: https://github.com/MrLundaa/LundaaDK-LANsCAN
 Depends: python3 (>= 3.10), python3-pyside6.qtwidgets | python3-pyside6
 Recommends: nmap, arp-scan, avahi-utils, dnsutils, samba-common-bin, smbclient, nfs-common, openssl, polkitd | policykit-1

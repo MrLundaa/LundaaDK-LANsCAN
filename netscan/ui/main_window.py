@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __app_name__, __license__, __repo_url__, __version__
+from .. import __app_name__, __author__, __author_url__, __copyright__, __license__, __repo_url__, __version__
 from ..exporters import export_csv, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import detect_interfaces
@@ -61,10 +61,7 @@ COLUMNS = [
     "IP Address",
     "Name / Label",
     "Category",
-    "Vendor",
-    "MAC Address",
     "RTT",
-    "Discoveries",
     "Ports & Services",
     "Risk",
     "Status",
@@ -122,11 +119,11 @@ class HostTableModel(QAbstractTableModel):
                     return int(ipaddress.IPv4Address(h.ip))
                 except ValueError:
                     return 0
-            if col == 5:
+            if col == 3:
                 return h.rtt_ms if h.rtt_ms is not None else 999999.0
-            if col == 7:
+            if col == 4:
                 return len(h.services) + len(h.udp_services)
-            if col == 8:
+            if col == 5:
                 return (RISK_ORDER.get(h.risk_level, 0), h.risk_score)
             return str(self.data(index, Qt.ItemDataRole.DisplayRole) or "").lower()
         if role == Qt.ItemDataRole.UserRole + 1:
@@ -152,33 +149,37 @@ class HostTableModel(QAbstractTableModel):
             return None
 
         if role == Qt.ItemDataRole.FontRole:
-            if col == 4:
-                f = QFont("Monospace")
-                f.setStyleHint(QFont.StyleHint.TypeWriter)
-                return f
             if col == 1 and h.custom_label:
                 f = QFont()
+                f.setPointSize(9)
                 f.setBold(True)
                 return f
 
         if role == Qt.ItemDataRole.ForegroundRole and h.diff_status == "offline":
             return QBrush(QColor(150, 150, 150, 170))
 
-        if role == Qt.ItemDataRole.TextAlignmentRole and col == 5:
+        if role == Qt.ItemDataRole.TextAlignmentRole and col == 3:
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 
         if role == Qt.ItemDataRole.ToolTipRole:
-            if col == 6:
-                return "Discovered via: " + ", ".join(DISCOVERY_LABELS.get(t, t) for t in h.discovery_tags)
-            if col == 7:
+            if col == 1:
+                parts = [h.display_name()]
+                if h.vendor:
+                    parts.append(f"Vendor: {h.vendor}")
+                if h.mac:
+                    parts.append(f"MAC: {h.mac}")
+                if h.discovery_tags:
+                    parts.append("Via: " + ", ".join(DISCOVERY_LABELS.get(t, t) for t in h.discovery_tags))
+                if h.notes:
+                    parts.append(f"Notes: {h.notes}")
+                return "\n".join(parts)
+            if col == 4:
                 ports_s = ", ".join(str(p) for p in h.open_ports_list()) or "None"
-                return f"Open ports: {ports_s}\nOS: {h.os_guess or '—'}\nFirewall: {h.firewall_status or '—'}\n{h.summary}"
-            if col == 8 and h.security_findings:
+                return f"Open ports: {ports_s}\nVendor: {h.vendor or '—'}\nOS: {h.os_guess or '—'}\nFirewall: {h.firewall_status or '—'}\n{h.summary}"
+            if col == 5 and h.security_findings:
                 return "\n".join(f"[{f['severity'].upper()}] {f['title']}" for f in h.security_findings[:8])
-            if col == 9 and h.diff_details:
+            if col == 6 and h.diff_details:
                 return h.diff_details
-            if h.notes:
-                return f"Notes: {h.notes}"
             return None
 
         if role == Qt.ItemDataRole.DisplayRole:
@@ -190,24 +191,22 @@ class HostTableModel(QAbstractTableModel):
             if col == 2:
                 return CATEGORY_LABELS.get(h.category, h.category)
             if col == 3:
-                return h.vendor or "—"
-            if col == 4:
-                return h.mac or "—"
-            if col == 5:
                 return f"{h.rtt_ms:.2f}ms" if h.rtt_ms is not None else "—"
-            if col == 6:
-                return ", ".join(h.discovery_tags)
-            if col == 7:
+            if col == 4:
                 ports = h.open_ports_list()
-                p_str = ", ".join(str(p) for p in ports[:6])
-                if len(ports) > 6:
-                    p_str += f" (+{len(ports) - 6})"
+                p_str = ", ".join(str(p) for p in ports[:5])
+                if len(ports) > 5:
+                    p_str += f" (+{len(ports) - 5})"
                 if p_str and h.summary:
                     return f"[{p_str}]  {h.summary}"
-                return h.summary or (f"[{p_str}]" if p_str else "—")
-            if col == 8:
+                if h.summary:
+                    return h.summary
+                if p_str:
+                    return f"[{p_str}]"
+                return h.vendor or "—"
+            if col == 5:
                 return h.risk_level
-            if col == 9:
+            if col == 6:
                 return h.diff_status
         return None
 
@@ -465,6 +464,13 @@ class MainWindow(QMainWindow):
 
         self.table = QTableView()
         self.table.setModel(self.proxy_model)
+        # Compact, high-readability table typography with ZERO horizontal scrollbar
+        tbl_font = QFont(self.table.font())
+        tbl_font.setPointSize(max(8, tbl_font.pointSize() - 1))
+        self.table.setFont(tbl_font)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
@@ -472,7 +478,7 @@ class MainWindow(QMainWindow):
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.table.verticalHeader().setDefaultSectionSize(27)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         self.table.doubleClicked.connect(self._on_table_double_click)
@@ -488,48 +494,51 @@ class MainWindow(QMainWindow):
             ),
         )
         self.table.setItemDelegateForColumn(2, CategoryPillDelegate(self.storage.get_colors, self.table))
-        self.table.setItemDelegateForColumn(6, DiscoveryBadgesDelegate(self.storage.get_colors, self.table))
-        self.table.setItemDelegateForColumn(8, RiskBadgeDelegate(self.storage.get_colors, self.table))
-        self.table.setItemDelegateForColumn(9, StatusBadgeDelegate(self.storage.get_colors, self.table))
+        self.table.setItemDelegateForColumn(5, RiskBadgeDelegate(self.storage.get_colors, self.table))
+        self.table.setItemDelegateForColumn(6, StatusBadgeDelegate(self.storage.get_colors, self.table))
 
         hdr = self.table.horizontalHeader()
+        hdr.setFont(tbl_font)
         hdr.setStretchLastSection(False)
         hdr.setSectionsMovable(False)
 
-        # Compute exact DPI/font-aware fixed widths for fixed-size columns:
-        # 0: IP (XXX.XXX.XXX.XXX), 4: MAC (XX:XX:XX:XX:XX:XX), 5: RTT (XXX.XXms),
-        # 8: Risk (CRITICAL), 9: Status (CHANGED / OFFLINE)
-        base_font = self.table.font()
-        mono_bold = QFont("Monospace", base_font.pointSize())
+        # Compute exact DPI/font-aware fixed widths for fixed columns:
+        # 0: IP (888.888.888.888), 2: Category (largest pill), 3: RTT (888.88ms),
+        # 5: Risk (CRITICAL, 2nd to last), 6: Status (CHANGED/OFFLINE, always last)
+        mono_bold = QFont("Monospace", tbl_font.pointSize())
         mono_bold.setStyleHint(QFont.StyleHint.TypeWriter)
         mono_bold.setBold(True)
-        mono_reg = QFont("Monospace", base_font.pointSize())
-        mono_reg.setStyleHint(QFont.StyleHint.TypeWriter)
-        badge_font = QFont(base_font)
-        badge_font.setPointSize(max(7, base_font.pointSize() - 1))
+        cat_font = QFont(tbl_font)
+        cat_font.setPointSize(max(7, tbl_font.pointSize() - 1))
+        cat_font.setBold(True)
+        badge_font = QFont(tbl_font)
+        badge_font.setPointSize(max(7, tbl_font.pointSize() - 1))
         badge_font.setBold(True)
 
         hdr_fm = QFontMetrics(hdr.font())
-        ip_w = max(QFontMetrics(mono_bold).horizontalAdvance("888.888.888.888") + 28, hdr_fm.horizontalAdvance("IP Address") + 28)
-        mac_w = max(QFontMetrics(mono_reg).horizontalAdvance("88:88:88:88:88:88") + 22, hdr_fm.horizontalAdvance("MAC Address") + 24)
-        rtt_w = max(QFontMetrics(base_font).horizontalAdvance("888.88ms") + 22, hdr_fm.horizontalAdvance("RTT") + 24)
-        risk_w = max(QFontMetrics(badge_font).horizontalAdvance("CRITICAL") + 26, hdr_fm.horizontalAdvance("Risk") + 24)
+        ip_w = max(QFontMetrics(mono_bold).horizontalAdvance("888.888.888.888") + 24, hdr_fm.horizontalAdvance("IP Address") + 24)
+        cat_w = max(
+            QFontMetrics(cat_font).horizontalAdvance(lbl) + 48
+            for lbl in ("Network", "Servers & VMs", "Storage & NAS", "Smart Home", "IoT & Printers", "Workstations")
+        )
+        rtt_w = max(QFontMetrics(tbl_font).horizontalAdvance("888.88ms") + 16, hdr_fm.horizontalAdvance("RTT") + 20)
+        risk_w = max(QFontMetrics(badge_font).horizontalAdvance("CRITICAL") + 22, hdr_fm.horizontalAdvance("Risk") + 20)
         status_w = max(
-            QFontMetrics(badge_font).horizontalAdvance("CHANGED") + 26,
-            QFontMetrics(badge_font).horizontalAdvance("OFFLINE") + 26,
-            hdr_fm.horizontalAdvance("Status") + 24,
+            QFontMetrics(badge_font).horizontalAdvance("CHANGED") + 22,
+            QFontMetrics(badge_font).horizontalAdvance("OFFLINE") + 22,
+            hdr_fm.horizontalAdvance("Status") + 20,
         )
 
-        # Fixed columns: IP (0), MAC (4), RTT (5), Risk (8, 2nd to last), Status (9, always last)
-        for col, width in ((0, ip_w), (4, mac_w), (5, rtt_w), (8, risk_w), (9, status_w)):
+        for col, width in ((0, ip_w), (2, cat_w), (3, rtt_w), (5, risk_w), (6, status_w)):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col, width)
 
-        # Expand-to-fit columns: Name/Label (1), Category (2), Vendor (3), Discoveries (6), Ports & Services (7)
-        for col in (1, 2, 3, 6):
-            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
-        self._fixed_cols_sum = ip_w + mac_w + rtt_w + risk_w + status_w
+        # Responsive expand-to-fit columns that never overflow viewport width:
+        # 1: Name / Label (smart width up to 34% of remaining space)
+        # 4: Ports & Services (Stretch fills all remaining space seamlessly)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self._fixed_cols_sum = ip_w + cat_w + rtt_w + risk_w + status_w
 
         splitter.addWidget(self.table)
 
@@ -563,8 +572,8 @@ class MainWindow(QMainWindow):
         self.status_left = QLabel("Ready.")
         self.status_right = QLabel("")
         self.status_bar.addWidget(self.status_left, 1)
-        self.status_ver = QLabel(f"v{__version__}")
-        self.status_ver.setStyleSheet("opacity: 0.7; padding-right: 6px;")
+        self.status_ver = QLabel(f"v{__version__}  ·  by {__author__}")
+        self.status_ver.setStyleSheet("opacity: 0.75; padding-right: 6px;")
         self.status_bar.addPermanentWidget(self.status_right)
         self.status_bar.addPermanentWidget(self.status_ver)
 
@@ -620,11 +629,16 @@ class MainWindow(QMainWindow):
         self.main_tabs.setTabText(1, f"Health && Security ({risk_cnt} alerts)" if risk_cnt else "Health && Security")
 
     def _fit_ports_column(self) -> None:
-        """Size Ports & Services (col 7) to fit its full content while filling any remaining viewport width."""
-        content_w = max(self.table.sizeHintForColumn(7) + 20, 160)
-        other_w = sum(self.table.columnWidth(c) for c in range(len(COLUMNS)) if c != 7)
-        avail_w = max(0, self.table.viewport().width() - other_w - 4)
-        self.table.setColumnWidth(7, max(content_w, avail_w))
+        """Fit Name/Label to its content while guaranteeing zero horizontal overflow."""
+        vw = self.table.viewport().width()
+        if vw <= 0:
+            return
+        remaining = max(240, vw - self._fixed_cols_sum)
+        # Let Name/Label expand to fit up to 42% of remaining width (min 140px), leaving 58%+ for Ports & Services (Stretch)
+        content_name_w = self.table.sizeHintForColumn(1) + 18
+        max_name_w = max(160, int(remaining * 0.42))
+        name_w = max(140, min(content_name_w, max_name_w))
+        self.table.setColumnWidth(1, name_w)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -886,8 +900,11 @@ class MainWindow(QMainWindow):
             self,
             f"About {__app_name__}",
             f"<h3>{__app_name__} v{__version__}</h3>"
+            f"<p><b>Developed by:</b> {__author__} — "
+            f"<a href='{__author_url__}'>{__author_url__}</a></p>"
             "<p>Multi-layer local network scanner, service fingerprinter, and security auditor.</p>"
-            f"<p><b>License:</b> GNU General Public License v3.0 or later (<code>{__license__}</code>)<br>"
+            f"<p>{__copyright__}<br>"
+            f"<b>License:</b> GNU General Public License v3.0 or later (<code>{__license__}</code>)<br>"
             "This program comes with <b>ABSOLUTELY NO WARRANTY</b>. You are welcome to redistribute "
             "it under the terms of the GNU GPLv3.</p>"
             "<p><b>Third-Party Notices:</b> Built with PySide6 / Qt for Python (LGPL-3.0-only). "
@@ -895,7 +912,7 @@ class MainWindow(QMainWindow):
             "invoked as separate OS processes and are not bundled.</p>"
             "<p><b>Authorized Use Only:</b> Only scan networks and hosts you own or have explicit "
             "permission to test.</p>"
-            f"<p><a href='{__repo_url__}'>{__repo_url__}</a></p>",
+            f"<p><b>Repository:</b> <a href='{__repo_url__}'>{__repo_url__}</a></p>",
         )
 
     def _on_open_colors(self) -> None:

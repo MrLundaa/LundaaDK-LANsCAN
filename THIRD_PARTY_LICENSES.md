@@ -1,6 +1,6 @@
 # Third-Party Licenses & Legal Notices
 
-**LANsCAN** itself (all Python source code, packaging files, and original SVG artwork in `assets/netscan.svg`) is original work licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE).
+**LANsCAN** itself (all Python source code, packaging files, and original SVG artwork in `assets/netscan.svg`) is original work by **MrLundaa (LundaaDK)** (`https://github.com/MrLundaa`), licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE).
 
 ## Runtime Library Dependencies (Dynamically Imported)
 

@@ -7,6 +7,12 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.0.3] - 2026-12-29
+
+### Changed
+- Added full developer attribution (MrLundaa / LundaaDK) in About dialog, CLI --version, status bar, and all Linux packages.
+- Redesigned main overview table for zero horizontal scrollbars: compact typography, streamlined 7-column layout (moving MAC, full Vendor, and Discovery badges cleanly to the Details panel), and pixel-exact fixed/stretch column sizing.
+
 ## [0.0.2] - 2026-12-29
 
 ### Changed

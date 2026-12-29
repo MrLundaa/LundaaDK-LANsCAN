@@ -2,7 +2,8 @@
 
 A native Linux Qt6 (PySide6) local network scanner, service fingerprinter, and security auditor — designed to be faster, smarter, and far more thorough than traditional IP scanners.
 
-> **Current Version:** `0.0.1` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
+> **Current Version:** `0.0.3` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -111,5 +112,5 @@ Tagging and pushing (`git tag v0.0.2 && git push origin main --tags`) automatica
 
 ## License & Legal
 
-Copyright © LANsCAN Contributors. Licensed under the **GNU General Public License v3.0 or later** ([LICENSE](LICENSE)).  
+Copyright © 2026 **MrLundaa (LundaaDK)** ([github.com/MrLundaa](https://github.com/MrLundaa)). Licensed under the **GNU General Public License v3.0 or later** ([LICENSE](LICENSE)).  
 See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full dependency & external tool notices, and [SECURITY.md](SECURITY.md) for responsible use guidelines.

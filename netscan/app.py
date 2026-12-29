@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from . import __app_name__, __license__, __version__
+from . import __app_name__, __author__, __license__, __version__
 
 
 def find_icon_path() -> str:
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "-V", "--version",
         action="version",
-        version=f"{__app_name__} {__version__} ({__license__})",
+        version=f"{__app_name__} {__version__} by {__author__} ({__license__})",
     )
     parser.parse_args(argv)
 

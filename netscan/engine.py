@@ -1368,7 +1368,7 @@ class NetworkScanner:
                 parts.append("Rust Server")
             if 7777 in open_ports:
                 parts.append("Game Server (:7777)")
-            if 10011 in open_ports or 30033 in open_ports:
+            if host.category == "server" and (10011 in open_ports or 30033 in open_ports):
                 parts.append("TeamSpeak")
         for s in host.services:
             if s.port == 22 and s.banner:
