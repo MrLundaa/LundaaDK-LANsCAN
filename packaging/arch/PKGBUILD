@@ -1,6 +1,6 @@
 # Maintainer: MrLundaa (LundaaDK) <https://github.com/MrLundaa>
 pkgname=lanscan
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Multi-layer local network scanner, service fingerprinter, and security auditor with a Qt6 GUI"
 arch=('any')

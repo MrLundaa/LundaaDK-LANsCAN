@@ -7,6 +7,11 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.2.1] - 2026-12-29
+
+### Changed
+- Added optional GitHub Sponsors support section (♥ Support button, Support dialog, About link, .github/FUNDING.yml, and README badge).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

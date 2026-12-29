@@ -3,6 +3,7 @@
 [![CI](https://github.com/MrLundaa/LundaaDK-LANsCAN/actions/workflows/ci.yml/badge.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/MrLundaa/LundaaDK-LANsCAN?color=2563eb)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-green.svg)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5%20GitHub%20Sponsors-ea4aaa.svg)](https://github.com/sponsors/MrLundaa)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![Qt6 / PySide6](https://img.shields.io/badge/GUI-Qt6%20%2F%20PySide6-41cd52.svg)](https://doc.qt.io/qtforpython-6/)
@@ -10,7 +11,7 @@
 A native Linux & Windows 11 Qt6 (PySide6) local network scanner, multi-protocol service fingerprinter, and security auditor — built to find **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `0.2.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `0.2.1` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -104,6 +105,13 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.gi
 ```
 
 ---
+
+## Support Development
+
+**LANsCAN** will always remain **100% free, open-source, ad-free, and unlimited**.  
+If it helps you map or secure your network, you can show your appreciation directly on GitHub:
+- **♥ [Sponsor MrLundaa on GitHub Sponsors](https://github.com/sponsors/MrLundaa)**
+- **★ Star this repository** to help others discover it!
 
 ## Contributing & Versioning
 

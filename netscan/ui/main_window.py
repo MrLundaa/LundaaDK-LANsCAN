@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __app_name__, __author__, __author_url__, __copyright__, __license__, __repo_url__, __version__
+from .. import __app_name__, __author__, __author_url__, __copyright__, __license__, __repo_url__, __sponsor_url__, __version__
 from ..exporters import export_csv, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import detect_interfaces
@@ -373,6 +373,14 @@ class MainWindow(QMainWindow):
         exp_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
         self.export_btn.setMenu(exp_menu)
         top_bar.addWidget(self.export_btn)
+
+        self.support_btn = QPushButton("♥ Support")
+        self.support_btn.setToolTip("Support LANsCAN development via GitHub Sponsors (100% optional — all features are always free)")
+        self.support_btn.setStyleSheet(
+            "QPushButton { color: #ec4899; font-weight: 600; padding: 4px 10px; }"
+        )
+        self.support_btn.clicked.connect(self._on_support)
+        top_bar.addWidget(self.support_btn)
 
         self.about_btn = QPushButton("About")
         self.about_btn.setToolTip(f"About {__app_name__} v{__version__}, License & Legal Notices")
@@ -898,6 +906,27 @@ class MainWindow(QMainWindow):
         self.proxy_model.invalidateFilter()
         self._update_status_summary()
 
+    def _on_support(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Support {__app_name__}")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"<h3>♥ Support {__app_name__}</h3>")
+        box.setInformativeText(
+            f"<p><b>{__app_name__}</b> is 100% free, open-source (GPLv3), ad-free, and telemetry-free — "
+            "with every feature unlocked forever.</p>"
+            f"<p>If {__app_name__} saved you time mapping or auditing your network, you can show your appreciation "
+            f"and support ongoing development by <b>{__author__}</b> directly on GitHub:</p>"
+        )
+        sponsor_btn = box.addButton("♥ Sponsor on GitHub", QMessageBox.ButtonRole.AcceptRole)
+        star_btn = box.addButton("★ Star on GitHub", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == sponsor_btn:
+            self._open_url(__sponsor_url__)
+        elif clicked == star_btn:
+            self._open_url(__repo_url__)
+
     def _on_about(self) -> None:
         QMessageBox.about(
             self,
@@ -915,7 +944,8 @@ class MainWindow(QMainWindow):
             "invoked as separate OS processes and are not bundled.</p>"
             "<p><b>Authorized Use Only:</b> Only scan networks and hosts you own or have explicit "
             "permission to test.</p>"
-            f"<p><b>Repository:</b> <a href='{__repo_url__}'>{__repo_url__}</a></p>",
+            f"<p><b>Repository:</b> <a href='{__repo_url__}'>{__repo_url__}</a><br>"
+            f"<b>Support Development:</b> <a href='{__sponsor_url__}'>{__sponsor_url__}</a></p>",
         )
 
     def _on_open_colors(self) -> None:
