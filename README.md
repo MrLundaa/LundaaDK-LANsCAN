@@ -122,6 +122,11 @@ If it helps you map or secure your network, you can show your appreciation direc
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).  
 LANsCAN uses **Semantic Versioning (`MAJOR.MINOR.PATCH`)** managed via `scripts/bump_version.py`.
 
+## Code Signing & Privacy
+
+- **Code Signing Policy:** See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) (Windows signing prepared for [SignPath Foundation](https://signpath.org/) free open-source EV signing; Android release signing via GitHub Secrets / Play App Signing).
+- **Privacy Policy:** Zero data collection — see [PRIVACY.md](PRIVACY.md).
+
 ## License & Legal
 
 Copyright © 2026 **MrLundaa (LundaaDK)** ([github.com/MrLundaa](https://github.com/MrLundaa)). Licensed under the **GNU General Public License v3.0 or later** ([LICENSE](LICENSE)).  

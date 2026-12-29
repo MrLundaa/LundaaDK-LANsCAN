@@ -5,11 +5,12 @@
 
 ## Zero Data Collection
 
-**LANsCAN** (Linux, Windows, and Android) operates **100% locally** on your device and local area network:
+**LANsCAN** (Linux, Windows, and Android) operates **100% locally** on your device and local area network. **This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.**
 
 - **No personal data is collected, stored externally, sold, or shared.**
 - **No analytics, crash reporting, ads, or telemetry SDKs** are included.
 - **No account or sign-in** is required.
+- Network packets are sent **only** to the local network range or target host explicitly scanned by the user.
 - All scan results, custom device labels, notes, and theme/color preferences are stored **exclusively on your own device** and can be cleared at any time by clearing app data or uninstalling the application.
 
 ## Permissions (Android)

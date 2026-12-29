@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 500" width="1024" height="500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="20%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.60"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1024" height="500" fill="url(#bg)"/>
+  <rect width="1024" height="500" fill="url(#halo)"/>
+
+  <!-- Subtle background grid accents -->
+  <circle cx="920" cy="70" r="190" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <circle cx="920" cy="70" r="130" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <rect x="0" y="0" width="1024" height="6" fill="url(#accent)"/>
+
+  <!-- Left Radar Emblem Card -->
+  <g transform="translate(64, 110)">
+    <rect x="0" y="0" width="280" height="280" rx="60" fill="#0f172a" stroke="#38bdf8" stroke-width="5"/>
+    <circle cx="140" cy="140" r="102" fill="none" stroke="#334155" stroke-width="5"/>
+    <circle cx="140" cy="140" r="68" fill="none" stroke="#334155" stroke-width="4.5"/>
+    <circle cx="140" cy="140" r="34" fill="none" stroke="#334155" stroke-width="4"/>
+    <line x1="38" y1="140" x2="242" y2="140" stroke="#334155" stroke-width="3.5"/>
+    <line x1="140" y1="38" x2="140" y2="242" stroke="#334155" stroke-width="3.5"/>
+    <path d="M140,140 L140,38 A102,102 0 0,1 230,93 Z" fill="url(#sweep)"/>
+    <line x1="140" y1="140" x2="230" y2="93" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="round"/>
+    <circle cx="140" cy="140" r="13" fill="#38bdf8"/>
+    <circle cx="187" cy="85" r="13" fill="#10b981" stroke="#0f172a" stroke-width="4.5"/>
+    <circle cx="95" cy="96" r="12" fill="#8b5cf6" stroke="#0f172a" stroke-width="4.5"/>
+    <circle cx="193" cy="176" r="12" fill="#f59e0b" stroke="#0f172a" stroke-width="4.5"/>
+    <circle cx="89" cy="185" r="11" fill="#ec4899" stroke="#0f172a" stroke-width="4.5"/>
+  </g>
+
+  <!-- Right Copy Block (x=392..960, generous 64px right margin) -->
+  <g transform="translate(392, 118)">
+    <!-- Title -->
+    <text x="0" y="64" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="76" font-weight="800" fill="#f8fafc" letter-spacing="-1">LANsCAN</text>
+    <!-- Subtitle -->
+    <text x="2" y="114" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="22.5" font-weight="700" fill="#38bdf8">Multi-Layer Network Discovery &amp; Security</text>
+    <text x="2" y="148" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="18.5" fill="#94a3b8">Find every host, service, TLS cert &amp; open port on your LAN</text>
+
+    <!-- Desktop-matched Category Pills -->
+    <g transform="translate(0, 178)">
+      <rect x="0" y="0" width="108" height="36" rx="18" fill="#064e3b" stroke="#10b981" stroke-width="1.5"/>
+      <circle cx="19" cy="18" r="5" fill="#10b981"/>
+      <text x="32" y="23" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="14" font-weight="700" fill="#a7f3d0">Servers</text>
+
+      <rect x="120" y="0" width="114" height="36" rx="18" fill="#2e1065" stroke="#8b5cf6" stroke-width="1.5"/>
+      <circle cx="139" cy="18" r="5" fill="#8b5cf6"/>
+      <text x="152" y="23" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="14" font-weight="700" fill="#ddd6fe">Routers</text>
+
+      <rect x="246" y="0" width="128" height="36" rx="18" fill="#451a03" stroke="#f59e0b" stroke-width="1.5"/>
+      <circle cx="265" cy="18" r="5" fill="#f59e0b"/>
+      <text x="278" y="23" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="14" font-weight="700" fill="#fde68a">TLS Audit</text>
+
+      <rect x="386" y="0" width="134" height="36" rx="18" fill="#500724" stroke="#ec4899" stroke-width="1.5"/>
+      <circle cx="405" cy="18" r="5" fill="#ec4899"/>
+      <text x="418" y="23" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="14" font-weight="700" fill="#fbcfe8">Smart IoT</text>
+    </g>
+
+    <!-- Footer badges -->
+    <text x="2" y="256" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="15.5" font-weight="700" fill="#cbd5e1">100% Free &amp; Open Source (GPLv3)  •  Zero Ads  •  Zero Telemetry</text>
+    <text x="2" y="284" font-family="DejaVu Sans, Noto Sans, sans-serif" font-size="14.5" fill="#64748b">by MrLundaa (LundaaDK)  •  Phones, Tablets &amp; Desktop</text>
+  </g>
+</svg>

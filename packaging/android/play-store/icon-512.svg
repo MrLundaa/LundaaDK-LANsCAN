@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed square canvas (Google Play applies its own rounded mask) -->
+  <rect x="0" y="0" width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="220" fill="url(#glow)"/>
+  <!-- Radar rings -->
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#334155" stroke-width="8"/>
+  <circle cx="256" cy="256" r="122" fill="none" stroke="#334155" stroke-width="7"/>
+  <circle cx="256" cy="256" r="60" fill="none" stroke="#334155" stroke-width="6"/>
+  <!-- Crosshairs -->
+  <line x1="72" y1="256" x2="440" y2="256" stroke="#334155" stroke-width="5"/>
+  <line x1="256" y1="72" x2="256" y2="440" stroke="#334155" stroke-width="5"/>
+  <!-- Sweep wedge -->
+  <path d="M256,256 L256,72 A184,184 0 0,1 419,172 Z" fill="url(#sweep)"/>
+  <line x1="256" y1="256" x2="419" y2="172" stroke="#38bdf8" stroke-width="10" stroke-linecap="round"/>
+  <!-- Center node -->
+  <circle cx="256" cy="256" r="24" fill="#38bdf8"/>
+  <circle cx="256" cy="256" r="10" fill="#e0f2fe"/>
+  <!-- Color-coded discovered host dots -->
+  <circle cx="338" cy="156" r="24" fill="#10b981" stroke="#0f172a" stroke-width="7"/>
+  <circle cx="174" cy="176" r="22" fill="#8b5cf6" stroke="#0f172a" stroke-width="7"/>
+  <circle cx="350" cy="318" r="22" fill="#f59e0b" stroke="#0f172a" stroke-width="7"/>
+  <circle cx="162" cy="338" r="20" fill="#ec4899" stroke="#0f172a" stroke-width="7"/>
+</svg>
