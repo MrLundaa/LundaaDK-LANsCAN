@@ -23,15 +23,20 @@ from typing import Any, Callable
 from .models import HostRecord, ScanConfig, ServiceInfo
 from .network_env import parse_target_ips
 
-# Curated homelab + enterprise + consumer ports (~135 ports, scanned in seconds)
+# Raw printer spooler ports (LPD + JetDirect/AppSocket) — NEVER send HTTP/TLS/banner
+# probes to these ports or network printers will print pages of raw protocol garbage!
+RAW_PRINTER_PORTS = {515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107}
+
+# Curated homelab + enterprise + consumer ports (~130 ports, scanned in seconds)
+# Note: 515 and 9100 are intentionally omitted to keep network printers safe.
 HOMELAB_PORTS = sorted(set([
-    21, 22, 23, 25, 53, 80, 81, 88, 111, 135, 139, 161, 389, 443, 445, 515, 548, 554, 631,
+    21, 22, 23, 25, 53, 80, 81, 88, 111, 135, 139, 161, 389, 443, 445, 548, 554, 631,
     1433, 1880, 1883, 1900, 2049, 2222, 2283, 2342, 2375, 2376, 3000, 3001, 3002, 3128, 3260,
     3306, 3389, 3478, 4000, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5432,
     5540, 5601, 5800, 5900, 6080, 6379, 6680, 6767, 6789, 7000, 7080, 7443, 7447, 7575, 7777,
     7878, 8000, 8001, 8006, 8007, 8008, 8009, 8010, 8080, 8081, 8082, 8083, 8086, 8088, 8090,
     8095, 8096, 8112, 8123, 8181, 8188, 8200, 8384, 8443, 8554, 8686, 8840, 8880, 8888, 8920,
-    8989, 9000, 9001, 9002, 9080, 9090, 9091, 9100, 9117, 9200, 9443, 9696, 9999, 10000,
+    8989, 9000, 9001, 9002, 9080, 9090, 9091, 9117, 9200, 9443, 9696, 9999, 10000,
     10001, 10011, 10022, 10080, 11434, 15672, 16000, 19999, 25565, 26000, 27015, 27016, 27017,
     27018, 27019, 28016, 28082, 30033, 32400, 32469, 49152, 62078,
 ]))
@@ -593,6 +598,7 @@ class NetworkScanner:
             cmd = [
                 "nmap", "-sT", "-Pn", "-n", "-T4", "--open",
                 "--min-rate", str(min_rate), "--max-retries", "1",
+                "--exclude-ports", "515,9100-9107",
                 "-p", port_spec,
                 "-oX", xml_path,
             ] + ips
@@ -841,6 +847,10 @@ class NetworkScanner:
         svc = ServiceInfo(port=port, nmap_svc=nmap_svc)
         if self.cancelled:
             return svc
+        if port in RAW_PRINTER_PORTS:
+            svc.nmap_svc = nmap_svc or ("jetdirect" if port >= 9100 else "lpd")
+            svc.banner = "Raw printer spooler (unprobed for safety)"
+            return svc
         if port in BANNER_PORTS:
             svc.banner = self._grab_banner(ip, port)
             return svc
@@ -1085,6 +1095,12 @@ class NetworkScanner:
 
         host.best_name = candidates[0] if candidates else ""
 
+        # Detect printer advertisements via mDNS (safe passive detection without touching port 9100/515)
+        mdns_types_l = " ".join(s.get("type", "") for s in (host.mdns.get("services", []) if host.mdns else [])).lower()
+        is_mdns_printer = any(
+            k in mdns_types_l for k in ("printer", "_ipp.", "_ipps.", "_pdl-datastream", "_print-caps")
+        )
+
         # --- Smart Categorization ---
         vendor_l = host.vendor.lower()
         effective_hints = [] if is_multi_app_dashboard else http_hints
@@ -1143,6 +1159,7 @@ class NetworkScanner:
             host.category = "smarthome"
         elif (
             host.klipper
+            or is_mdns_printer
             or "klipper" in name_l
             or "fluidd" in name_l
             or "mainsail" in name_l
@@ -1447,9 +1464,10 @@ class NetworkScanner:
         self._fingerprint_host_services(host, merged_ports)
 
         # Run lightweight nmap -sV on mystery ports (no HTTP/TLS/banner yet)
+        safe_skip = {53, 111, 135, 139, 445, 631, 2049} | RAW_PRINTER_PORTS
         mystery_ports = [
             s.port for s in host.services
-            if not s.http and not s.tls and not s.banner and s.port not in (53, 111, 135, 139, 445, 2049)
+            if not s.http and not s.tls and not s.banner and s.port not in safe_skip
         ]
         if mystery_ports and shutil.which("nmap") and not self.cancelled:
             emit(80, f"Running nmap service probe on {len(mystery_ports)} mystery port(s)...")
