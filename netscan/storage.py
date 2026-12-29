@@ -7,11 +7,15 @@ import datetime
 import ipaddress
 import json
 import os
+import sys
 from typing import Any
 
 from .models import DEFAULT_COLORS, HostRecord
 
-CONFIG_DIR = os.path.expanduser("~/.config/netscan")
+if sys.platform == "win32":
+    CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "LANsCAN")
+else:
+    CONFIG_DIR = os.path.expanduser("~/.config/netscan")
 SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
 ANNOTATIONS_PATH = os.path.join(CONFIG_DIR, "annotations.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")

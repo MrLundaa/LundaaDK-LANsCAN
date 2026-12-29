@@ -25,14 +25,39 @@ from .models import HostRecord, ScanConfig, ServiceInfo
 from .network_env import parse_target_ips
 from .probes import (
     check_unauth_services,
+    discover_mdns_zeroconf,
     get_ipv6_neighbors,
     probe_favicon_hash,
     probe_ipp_printer,
+    probe_netbios_udp,
     probe_nfs,
+    probe_ptr_dnspython,
     probe_smb,
     probe_snmp,
     probe_tls_detailed,
 )
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+def _subproc_kwargs() -> dict[str, Any]:
+    if IS_WINDOWS:
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def find_nmap_bin() -> str:
+    found = shutil.which("nmap")
+    if found:
+        return found
+    if IS_WINDOWS:
+        for candidate in (
+            r"C:\Program Files (x86)\Nmap\nmap.exe",
+            r"C:\Program Files\Nmap\nmap.exe",
+        ):
+            if os.path.exists(candidate):
+                return candidate
+    return ""
 from .probes_extra import (
     discover_mndp,
     discover_wsdd,
@@ -207,13 +232,17 @@ def decode_avahi_escapes(text: str) -> str:
 
 def load_oui_db() -> dict[str, str]:
     oui: dict[str, str] = {}
+    pkg_dir = os.path.dirname(os.path.abspath(__file__))
+    meipass = getattr(sys, "_MEIPASS", "")
     paths = [
+        os.path.join(meipass, "netscan", "assets", "oui.txt") if meipass else "",
+        os.path.join(pkg_dir, "assets", "oui.txt"),
         "/usr/share/arp-scan/ieee-oui.txt",
         "/usr/share/nmap/nmap-mac-prefixes",
         "/usr/share/ieee-data/oui.txt",
     ]
     for path in paths:
-        if not os.path.exists(path):
+        if not path or not os.path.exists(path):
             continue
         try:
             with open(path, "r", errors="ignore") as f:
@@ -285,6 +314,7 @@ class NetworkScanner:
             stderr=subprocess.PIPE,
             text=True,
             errors="ignore",
+            **_subproc_kwargs(),
         )
         with self._proc_lock:
             self._active_procs.append(proc)
@@ -358,20 +388,25 @@ class NetworkScanner:
         if ip == local_ip:
             return (ip, True, "local", 0.0, 64)
 
-        # 1) ICMP ping (also parses RTT in ms & TTL!)
+        # 1) ICMP ping (cross-platform Linux & Windows, parses RTT in ms & TTL!)
         try:
+            if IS_WINDOWS:
+                ping_cmd = ["ping", "-n", "1", "-w", str(ping_timeout * 1000), ip]
+            else:
+                ping_cmd = ["ping", "-c", "1", "-W", str(ping_timeout), ip]
             p = subprocess.run(
-                ["ping", "-c", "1", "-W", str(ping_timeout), ip],
+                ping_cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
                 errors="ignore",
-                timeout=ping_timeout + 1.5,
+                timeout=ping_timeout + 2.0,
+                **_subproc_kwargs(),
             )
-            if p.returncode == 0:
+            if p.returncode == 0 and ("ttl=" in p.stdout.lower()):
                 rtt = None
                 ttl = None
-                m_rtt = re.search(r"time[=<]\s*([\d.]+)\s*ms", p.stdout, re.I)
+                m_rtt = re.search(r"[=<]\s*([\d.]+)\s*ms", p.stdout, re.I)
                 if m_rtt:
                     rtt = round(float(m_rtt.group(1)), 2)
                 m_ttl = re.search(r"ttl[=]\s*(\d+)", p.stdout, re.I)
@@ -384,7 +419,8 @@ class NetworkScanner:
         if self.cancelled:
             return (ip, False, "", None, None)
 
-        # 2) Fast TCP connect probes (0=open or 111=ECONNREFUSED => host is alive!)
+        # 2) Fast TCP connect probes (0=open or ECONNREFUSED => host is alive!)
+        refused_codes = {111, 10061}  # Linux ECONNREFUSED=111, Windows WSAECONNREFUSED=10061
         for port in (80, 443, 22, 8008, 8006, 445, 53, 8080, 5000, 62078):
             if self.cancelled:
                 return (ip, False, "", None, None)
@@ -393,7 +429,7 @@ class NetworkScanner:
             t0 = time.monotonic()
             try:
                 err = s.connect_ex((ip, port))
-                if err == 0 or err == 111:
+                if err == 0 or err in refused_codes:
                     rtt = round((time.monotonic() - t0) * 1000.0, 2)
                     return (ip, True, f"tcp:{port}:{'open' if err == 0 else 'refused'}", rtt, None)
             except Exception:
@@ -411,6 +447,24 @@ class NetworkScanner:
         return (ip, False, "", None, None)
 
     def _get_arp_table(self, target_set: set[str], iface: str = "") -> dict[str, dict[str, str]]:
+        if IS_WINDOWS:
+            arp: dict[str, dict[str, str]] = {}
+            try:
+                out = subprocess.check_output(
+                    ["arp", "-a"], text=True, stderr=subprocess.DEVNULL, errors="ignore", timeout=4, **_subproc_kwargs()
+                )
+                for line in out.splitlines():
+                    m = re.match(r"^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+(\S+)", line)
+                    if m:
+                        ip, mac_dash, st = m.groups()
+                        if ip in target_set:
+                            mac = mac_dash.replace("-", ":").lower()
+                            if mac != "ff:ff:ff:ff:ff:ff":
+                                arp[ip] = {"mac": mac, "state": st.upper()}
+            except Exception:
+                pass
+            return arp
+
         cmd = ["ip", "-4", "neigh", "show"]
         if iface:
             cmd.extend(["dev", iface])
@@ -418,7 +472,7 @@ class NetworkScanner:
             out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=4)
         except Exception:
             return {}
-        arp: dict[str, dict[str, str]] = {}
+        arp = {}
         for line in out.splitlines():
             parts = line.split()
             if not parts:
@@ -440,8 +494,10 @@ class NetworkScanner:
     # ------------------------------------------------------------------
     def _discover_mdns(self, target_set: set[str]) -> dict[str, dict[str, Any]]:
         results: dict[str, dict[str, Any]] = {}
-        if not shutil.which("avahi-browse") or self.cancelled:
+        if self.cancelled:
             return results
+        if not shutil.which("avahi-browse"):
+            return discover_mdns_zeroconf(target_set)
         try:
             _, out, _ = self._run_subprocess(["avahi-browse", "-a", "-r", "-t", "-p"], timeout=12)
             for line in out.splitlines():
@@ -613,19 +669,31 @@ class NetworkScanner:
                     cmd.append(f"@{srv}")
                 cmd.extend(["-x", ip])
                 try:
-                    out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2.5).strip()
+                    out = subprocess.check_output(
+                        cmd, text=True, stderr=subprocess.DEVNULL, timeout=2.5, **_subproc_kwargs()
+                    ).strip()
                     vals = [l.rstrip(".") for l in out.splitlines() if l.strip() and not l.startswith(";")]
                     if vals:
                         info["ptr"][label] = vals
                 except Exception:
                     pass
         else:
-            try:
-                name, _, _ = socket.gethostbyaddr(ip)
-                if name:
-                    info["ptr"]["sys"] = [name]
-            except Exception:
-                pass
+            # Cross-platform pure-Python PTR (dnspython per-resolver, or socket fallback)
+            any_dns = False
+            for label, srv in resolvers:
+                if self.cancelled:
+                    break
+                vals = probe_ptr_dnspython(ip, srv)
+                if vals:
+                    info["ptr"][label] = vals
+                    any_dns = True
+            if not any_dns:
+                try:
+                    name, _, _ = socket.gethostbyaddr(ip)
+                    if name and name != ip:
+                        info["ptr"]["sys"] = [name]
+                except Exception:
+                    pass
 
         if shutil.which("avahi-resolve") and not self.cancelled:
             try:
@@ -654,6 +722,8 @@ class NetworkScanner:
                 info["netbios"] = names
             except Exception:
                 pass
+        elif not self.cancelled:
+            info["netbios"] = probe_netbios_udp(ip)
 
         # Google Cast / Chromecast on :8008
         if not self.cancelled:
@@ -692,15 +762,16 @@ class NetworkScanner:
         if not ips or self.cancelled:
             return {}, {}
 
-        if not shutil.which("nmap"):
-            return self._python_port_scan(ips, HOMELAB_PORTS), {}
+        nmap_bin = find_nmap_bin()
+        if not nmap_bin:
+            return self._python_port_scan(ips, HOMELAB_PORTS)
 
         fd, xml_path = tempfile.mkstemp(prefix="lanscan_", suffix=".xml")
         os.close(fd)
         try:
             # Note: omitting --open lets us collect extraports (closed vs filtered) for Firewall Posture!
             cmd = [
-                "nmap", "-sT", "-Pn", "-n", "-T4",
+                nmap_bin, "-sT", "-Pn", "-n", "-T4",
                 "--min-rate", str(min_rate), "--max-retries", "1",
                 "--exclude-ports", "515,9100-9107",
                 "-p", port_spec,
@@ -753,32 +824,40 @@ class NetworkScanner:
             except Exception:
                 pass
 
-    def _python_port_scan(self, ips: list[str], ports: list[int]) -> dict[str, list[dict[str, Any]]]:
+    def _python_port_scan(self, ips: list[str], ports: list[int]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, int]]]:
         res: dict[str, list[dict[str, Any]]] = {ip: [] for ip in ips}
+        states: dict[str, dict[str, int]] = {ip: {"open": 0, "closed": 0, "filtered": 0} for ip in ips}
+        refused_codes = {111, 10061}
 
-        def check_one(pair: tuple[str, int]) -> tuple[str, int] | None:
+        def check_one(pair: tuple[str, int]) -> tuple[str, int, str]:
             ip, port = pair
             if self.cancelled or port in RAW_PRINTER_PORTS:
-                return None
+                return (ip, port, "skip")
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(0.25)
             try:
-                if s.connect_ex((ip, port)) == 0:
-                    return (ip, port)
+                err = s.connect_ex((ip, port))
+                if err == 0:
+                    return (ip, port, "open")
+                if err in refused_codes:
+                    return (ip, port, "closed")
+                return (ip, port, "filtered")
             except Exception:
-                pass
+                return (ip, port, "filtered")
             finally:
                 s.close()
-            return None
 
         pairs = [(ip, p) for ip in ips for p in ports]
         with concurrent.futures.ThreadPoolExecutor(max_workers=128) as ex:
-            for hit in ex.map(check_one, pairs):
-                if hit:
-                    res[hit[0]].append({"port": hit[1], "service": ""})
+            for ip, port, st in ex.map(check_one, pairs):
+                if st == "skip":
+                    continue
+                states[ip][st] += 1
+                if st == "open":
+                    res[ip].append({"port": port, "service": ""})
         for ip in res:
             res[ip].sort(key=lambda x: x["port"])
-        return res
+        return res, states
 
     def _probe_http(self, ip: str, port: int, use_https: bool = False) -> dict[str, Any] | None:
         scheme = "https" if use_https else "http"
@@ -1948,14 +2027,15 @@ class NetworkScanner:
             s.port for s in host.services
             if not s.http and not s.tls and not s.banner and s.port not in safe_skip
         ]
-        if mystery_ports and shutil.which("nmap") and not self.cancelled:
+        nmap_bin = find_nmap_bin()
+        if mystery_ports and nmap_bin and not self.cancelled:
             emit(80, f"Running nmap service probe on {len(mystery_ports)} mystery port(s)...")
             pstr = ",".join(str(p) for p in mystery_ports[:15])
             fd, xml_path = tempfile.mkstemp(prefix="lanscan_sv_", suffix=".xml")
             os.close(fd)
             try:
                 cmd = [
-                    "nmap", "-sT", "-Pn", "-n", "-sV", "--version-light",
+                    nmap_bin, "-sT", "-Pn", "-n", "-sV", "--version-light",
                     "--exclude-ports", "515,9100-9107",
                     "-p", pstr, "-oX", xml_path, host.ip,
                 ]

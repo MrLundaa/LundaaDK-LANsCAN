@@ -7,6 +7,15 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.2.0] - 2026-12-29
+
+### Added
+- **Full Windows 10 / 11 Support & Standalone `.exe` Installer (`LANsCAN-Setup-0.2.0-x64.exe`):**
+  - Cross-platform interface, subnet, gateway, and DNS auto-detection via PowerShell (`Get-NetIPConfiguration`), Windows `ping` (RTT/TTL), `arp -a`, and `netsh interface ipv6 show neighbors` (with `CREATE_NO_WINDOW`).
+  - Pure-Python cross-platform fallbacks for **NetBIOS** (UDP 137 `NBSTAT`), **mDNS** (`zeroconf`), **multi-resolver reverse DNS** (`dnspython`), **X.509 TLS certificate auditing** (`cryptography`), and TCP port/firewall posture scanning.
+  - Windows Terminal (`wt.exe`) / `cmd.exe` quick actions for SSH & Ping, `%APPDATA%\LANsCAN` config storage, and automatic `nmap.exe` detection when installed.
+  - Automated **PyInstaller + Inno Setup 6** Windows 11 installer pipeline (`packaging/windows/`) integrated into GitHub Actions CI & Releases.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

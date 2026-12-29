@@ -6,11 +6,23 @@ import ipaddress
 import os
 import re
 import shutil
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from typing import Any, Callable
 
 from .models import HostRecord, RISK_ORDER
+
+
+def _find_nmap() -> str:
+    found = shutil.which("nmap")
+    if found:
+        return found
+    if sys.platform == "win32":
+        for p in (r"C:\Program Files (x86)\Nmap\nmap.exe", r"C:\Program Files\Nmap\nmap.exe"):
+            if os.path.exists(p):
+                return p
+    return ""
 
 
 def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]] | None = None) -> None:
@@ -183,7 +195,8 @@ def run_nse_scripts(
     run_subprocess_fn: Callable[[list[str], float], tuple[int, str, str]],
 ) -> dict[str, dict[str, str]]:
     """Run targeted Nmap NSE security scripts safely (excluding raw printer ports)."""
-    if not ips or not shutil.which("nmap"):
+    nmap_bin = _find_nmap()
+    if not ips or not nmap_bin:
         return {}
 
     # Collect union of relevant ports across target IPs
@@ -205,7 +218,7 @@ def run_nse_scripts(
     results: dict[str, dict[str, str]] = {}
     try:
         cmd = [
-            "nmap", "-sT", "-Pn", "-n", "-T4",
+            nmap_bin, "-sT", "-Pn", "-n", "-T4",
             "--exclude-ports", "515,9100-9107",
             "--script", scripts,
             "--script-timeout", "12s",

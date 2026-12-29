@@ -11,14 +11,18 @@ from . import __app_name__, __author__, __license__, __version__
 
 def find_icon_path() -> str:
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
+    meipass = getattr(sys, "_MEIPASS", "")
     candidates = [
+        os.path.join(meipass, "netscan", "assets", "lanscan.ico") if meipass and sys.platform == "win32" else "",
+        os.path.join(meipass, "netscan", "assets", "netscan.svg") if meipass else "",
+        os.path.join(pkg_dir, "assets", "lanscan.ico") if sys.platform == "win32" else "",
         os.path.join(pkg_dir, "assets", "netscan.svg"),
         os.path.join(os.path.dirname(pkg_dir), "assets", "netscan.svg"),
         "/usr/share/icons/hicolor/scalable/apps/lanscan.svg",
         "/usr/share/pixmaps/lanscan.svg",
     ]
     for p in candidates:
-        if os.path.exists(p):
+        if p and os.path.exists(p):
             return p
     return ""
 

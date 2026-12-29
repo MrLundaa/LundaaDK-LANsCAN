@@ -4,12 +4,13 @@
 [![Latest Release](https://img.shields.io/github/v/release/MrLundaa/LundaaDK-LANsCAN?color=2563eb)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![Qt6 / PySide6](https://img.shields.io/badge/GUI-Qt6%20%2F%20PySide6-41cd52.svg)](https://doc.qt.io/qtforpython-6/)
 
-A native Linux Qt6 (PySide6) local network scanner, multi-protocol service fingerprinter, and security auditor — built to find **everything** on your LAN where traditional IP scanners fall short.
+A native Linux & Windows 11 Qt6 (PySide6) local network scanner, multi-protocol service fingerprinter, and security auditor — built to find **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `0.1.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `0.2.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -40,13 +41,19 @@ Traditional scanners (like Angry IP Scanner) rely mostly on ICMP ping and a sing
 
 ---
 
-## Installation (All Popular Linux Distros)
+## Installation (Windows 11 & All Popular Linux Distros)
 
 Download pre-built packages from the [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) page (includes `SHA256SUMS.txt`):
 
+### Windows 10 / 11 (x64 Installer `.exe`)
+1. Download **`LANsCAN-Setup-0.2.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
+   - *(Note: Because the installer is currently unsigned, Windows SmartScreen may show "Windows protected your PC" — click **More info → Run anyway**.)*
+2. Works completely standalone out of the box (built-in Python TCP scanner, mDNS via `zeroconf`, multi-resolver DNS, NetBIOS, SNMP, IPP, TLS cert inspection, and IEEE OUI vendor lookup).
+3. *(Optional)* Install [Nmap](https://nmap.org/download.html#windows) if you also want Nmap NSE vulnerability auditing—LANsCAN auto-detects `nmap.exe` automatically.
+
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 ```bash
-sudo pacman -U lanscan-0.1.0-1-any.pkg.tar.zst
+sudo pacman -U lanscan-0.2.0-1-any.pkg.tar.zst
 
 # Recommended optional discovery tools:
 sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
@@ -54,7 +61,7 @@ sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
 
 ### Debian / Ubuntu / Linux Mint / Pop!_OS
 ```bash
-sudo apt install ./lanscan_0.1.0_all.deb
+sudo apt install ./lanscan_0.2.0_all.deb
 
 # Recommended optional discovery tools:
 sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient nfs-common openssl
@@ -63,11 +70,11 @@ sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient n
 ### Fedora / RHEL / Rocky / AlmaLinux / openSUSE
 ```bash
 # Fedora / RHEL:
-sudo dnf install ./lanscan-0.1.0-1.*.noarch.rpm
+sudo dnf install ./lanscan-0.2.0-1.*.noarch.rpm
 sudo dnf install nmap arp-scan avahi-tools bind-utils samba-client nfs-utils openssl
 
 # openSUSE:
-sudo zypper install ./lanscan-0.1.0-1.*.noarch.rpm
+sudo zypper install ./lanscan-0.2.0-1.*.noarch.rpm
 ```
 
 ### Universal Linux Installer (Any Distro)

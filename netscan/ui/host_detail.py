@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont
 from PySide6.QtWidgets import (
@@ -219,7 +221,7 @@ class HostDetailPanel(QWidget):
 
         self.web_btn = QPushButton("Open Web UI")
         self.web_btn.clicked.connect(self._on_web_clicked)
-        self.ssh_btn = QPushButton("SSH (Konsole)")
+        self.ssh_btn = QPushButton("SSH (Terminal)" if sys.platform == "win32" else "SSH (Konsole)")
         self.ssh_btn.clicked.connect(lambda: self._host and self.ssh_requested.emit(self._host))
         self.ping_btn = QPushButton("Ping")
         self.ping_btn.clicked.connect(lambda: self._host and self.ping_requested.emit(self._host))

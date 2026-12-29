@@ -4,15 +4,26 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import ipaddress
 import re
 import shutil
 import socket
 import ssl
 import struct
 import subprocess
+import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+def _subproc_kwargs() -> dict[str, Any]:
+    if IS_WINDOWS:
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
 
 
 # ------------------------------------------------------------------
@@ -291,7 +302,37 @@ def probe_tls_detailed(ip: str, port: int) -> dict[str, Any] | None:
                 if not der:
                     return {"tls_version": tls_ver}
                 info: dict[str, Any] = {"tls_version": tls_ver, "cn": "", "sans": []}
-                if shutil.which("openssl"):
+                # 1) Pure-Python cryptography x509 parser (cross-platform, zero external CLI!)
+                parsed_via_crypto = False
+                try:
+                    from cryptography import x509
+                    from cryptography.x509.oid import NameOID
+                    cert = x509.load_der_x509_certificate(der)
+                    cns = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+                    if cns:
+                        info["cn"] = str(cns[0].value).strip()
+                    icns = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+                    if icns:
+                        info["issuer"] = str(icns[0].value).strip()
+                    else:
+                        info["issuer"] = cert.issuer.rfc4514_string()[:80]
+                    info["self_signed"] = cert.subject == cert.issuer
+                    try:
+                        san_ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+                        info["sans"] = list(dict.fromkeys(san_ext.value.get_values_for_type(x509.DNSName)))[:8]
+                    except Exception:
+                        info["sans"] = []
+                    dt = getattr(cert, "not_valid_after_utc", None)
+                    if dt is None:
+                        dt = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+                    info["not_after"] = dt.strftime("%b %d %H:%M:%S %Y GMT")
+                    info["days_left"] = (dt - datetime.datetime.now(datetime.timezone.utc)).days
+                    parsed_via_crypto = True
+                except Exception:
+                    pass
+
+                # 2) Fallback to openssl CLI (Linux systems without python-cryptography)
+                if not parsed_via_crypto and shutil.which("openssl"):
                     p = subprocess.run(
                         [
                             "openssl", "x509", "-inform", "DER", "-noout",
@@ -301,6 +342,7 @@ def probe_tls_detailed(ip: str, port: int) -> dict[str, Any] | None:
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
                         timeout=2.0,
+                        **_subproc_kwargs(),
                     )
                     txt = p.stdout.decode("utf-8", errors="ignore")
                     m_sub = re.search(r"subject=([^\n]+)", txt)
@@ -317,10 +359,7 @@ def probe_tls_detailed(ip: str, port: int) -> dict[str, Any] | None:
                     elif iss_line:
                         info["issuer"] = iss_line[:80]
 
-                    if sub_line and iss_line and sub_line == iss_line:
-                        info["self_signed"] = True
-                    else:
-                        info["self_signed"] = False
+                    info["self_signed"] = bool(sub_line and iss_line and sub_line == iss_line)
 
                     sans: list[str] = []
                     for m2 in re.finditer(r"DNS:([^,\s]+)", txt):
@@ -333,12 +372,10 @@ def probe_tls_detailed(ip: str, port: int) -> dict[str, Any] | None:
                         dt_str = m_after.group(1).strip()
                         info["not_after"] = dt_str
                         try:
-                            # OpenSSL format: "Dec 29 15:00:00 2026 GMT"
                             dt = datetime.datetime.strptime(dt_str, "%b %d %H:%M:%S %Y %Z").replace(
                                 tzinfo=datetime.timezone.utc
                             )
-                            now = datetime.datetime.now(datetime.timezone.utc)
-                            info["days_left"] = (dt - now).days
+                            info["days_left"] = (dt - datetime.datetime.now(datetime.timezone.utc)).days
                         except Exception:
                             pass
                 return info
@@ -410,10 +447,177 @@ def probe_nfs(ip: str) -> list[str]:
 
 
 # ------------------------------------------------------------------
-# IPv6 Neighbor Mapping (MAC -> IPv6 addresses)
+# Pure-Python Cross-Platform NetBIOS (UDP 137 NBSTAT), PTR & mDNS
+# ------------------------------------------------------------------
+def probe_netbios_udp(ip: str, timeout: float = 0.9) -> list[str]:
+    """Pure-Python NetBIOS Name Service (UDP 137) node status query — works on Windows & Linux."""
+    # Transaction ID + standard NBSTAT query for wildcard '*'
+    pkt = (
+        b"\x82\x28\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+        b"\x20CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x00"
+        b"\x00\x21\x00\x01"
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    names: list[str] = []
+    try:
+        sock.sendto(pkt, (ip, 137))
+        data, _ = sock.recvfrom(2048)
+        if len(data) < 57:
+            return []
+        num_names = data[56]
+        pos = 57
+        for _ in range(num_names):
+            if pos + 18 > len(data):
+                break
+            raw_name = data[pos:pos + 15].decode("ascii", errors="ignore").strip()
+            suffix = data[pos + 15]
+            flags = struct.unpack("!H", data[pos + 16:pos + 18])[0]
+            pos += 18
+            is_group = bool(flags & 0x8000)
+            if not is_group and suffix in (0x00, 0x20) and raw_name and raw_name not in names:
+                names.append(raw_name)
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return names
+
+
+def probe_ptr_dnspython(ip: str, server_ip: str | None = None, timeout: float = 1.2) -> list[str]:
+    """Cross-platform reverse DNS (PTR) lookup via dnspython (when installed)."""
+    try:
+        import dns.resolver
+        import dns.reversename
+        res = dns.resolver.Resolver(configure=(server_ip is None))
+        if server_ip:
+            res.nameservers = [server_ip]
+        res.lifetime = timeout
+        res.timeout = timeout
+        rev = dns.reversename.from_address(ip)
+        ans = res.resolve(rev, "PTR")
+        return [str(r).rstrip(".") for r in ans if str(r).strip()]
+    except Exception:
+        return []
+
+
+def discover_mdns_zeroconf(target_set: set[str], duration: float = 2.6) -> dict[str, dict[str, Any]]:
+    """Pure-Python mDNS service & hostname discovery using zeroconf (for Windows & minimal Linux)."""
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
+    except Exception:
+        return results
+
+    common_types = [
+        "_googlecast._tcp.local.",
+        "_gmultichannel._tcp.local.",
+        "_http._tcp.local.",
+        "_https._tcp.local.",
+        "_ssh._tcp.local.",
+        "_smb._tcp.local.",
+        "_ipp._tcp.local.",
+        "_ipps._tcp.local.",
+        "_pdl-datastream._tcp.local.",
+        "_workstation._tcp.local.",
+        "_airplay._tcp.local.",
+        "_raop._tcp.local.",
+        "_hap._tcp.local.",
+        "_matter._tcp.local.",
+        "_esphomelib._tcp.local.",
+        "_home-assistant._tcp.local.",
+        "_spotify-connect._tcp.local.",
+    ]
+
+    class _Listener(ServiceListener):
+        def add_service(self, zc: Zeroconf, stype: str, name: str) -> None:
+            try:
+                info = zc.get_service_info(stype, name, timeout=800)
+                if not info:
+                    return
+                addrs = info.parsed_addresses()
+                host = (info.server or "").rstrip(".")
+                kv: dict[str, str] = {}
+                for k, v in (info.properties or {}).items():
+                    ks = k.decode("utf-8", errors="ignore") if isinstance(k, bytes) else str(k)
+                    vs = v.decode("utf-8", errors="ignore") if isinstance(v, bytes) else ("" if v is None else str(v))
+                    kv[ks] = vs
+                short_type = stype.removesuffix(".local.")
+                short_name = name.removesuffix(f".{stype}")
+                for addr in addrs:
+                    if target_set and addr not in target_set:
+                        continue
+                    entry = results.setdefault(addr, {"hostnames": set(), "services": []})
+                    if host:
+                        entry["hostnames"].add(host)
+                    key = (short_name, short_type, str(info.port))
+                    if not any((s["name"], s["type"], s["port"]) == key for s in entry["services"]):
+                        entry["services"].append({
+                            "name": short_name,
+                            "type": short_type,
+                            "port": str(info.port),
+                            "txt": " ".join(f'"{k}={v}"' for k, v in kv.items())[:240],
+                            "kv": kv,
+                        })
+            except Exception:
+                pass
+
+        def remove_service(self, zc: Zeroconf, stype: str, name: str) -> None:
+            pass
+
+        def update_service(self, zc: Zeroconf, stype: str, name: str) -> None:
+            self.add_service(zc, stype, name)
+
+    zc = None
+    try:
+        zc = Zeroconf()
+        listener = _Listener()
+        ServiceBrowser(zc, common_types, listener)
+        time.sleep(duration)
+    except Exception:
+        pass
+    finally:
+        if zc is not None:
+            try:
+                zc.close()
+            except Exception:
+                pass
+
+    for ip in results:
+        results[ip]["hostnames"] = sorted(results[ip]["hostnames"])
+    return results
+
+
+# ------------------------------------------------------------------
+# IPv6 Neighbor Mapping (MAC -> IPv6 addresses, Linux & Windows)
 # ------------------------------------------------------------------
 def get_ipv6_neighbors(iface: str = "") -> dict[str, list[str]]:
     """Return mapping of lowercase MAC -> list of IPv6 addresses from kernel neighbor table."""
+    by_mac: dict[str, list[str]] = {}
+    if IS_WINDOWS:
+        try:
+            out = subprocess.check_output(
+                ["netsh", "interface", "ipv6", "show", "neighbors"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                errors="ignore",
+                timeout=3.5,
+                **_subproc_kwargs(),
+            )
+            for line in out.splitlines():
+                m = re.match(r"^\s*([0-9a-fA-F:]+)\s+([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+(\S+)", line)
+                if m:
+                    ip6, mac_dash, state = m.groups()
+                    if state.lower() in ("unreachable", "incomplete"):
+                        continue
+                    mac = mac_dash.replace("-", ":").lower()
+                    lst = by_mac.setdefault(mac, [])
+                    if ip6 not in lst:
+                        lst.append(ip6)
+        except Exception:
+            pass
+        return by_mac
+
     cmd = ["ip", "-6", "neigh", "show"]
     if iface:
         cmd.extend(["dev", iface])
@@ -421,7 +625,6 @@ def get_ipv6_neighbors(iface: str = "") -> dict[str, list[str]]:
         out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=3.0)
     except Exception:
         return {}
-    by_mac: dict[str, list[str]] = {}
     for line in out.splitlines():
         parts = line.split()
         if not parts or "lladdr" not in parts:

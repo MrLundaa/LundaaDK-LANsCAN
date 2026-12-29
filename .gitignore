@@ -8,3 +8,5 @@ build/
 *.egg-info/
 .DS_Store
 *.log
+netscan/assets/lanscan.ico
+netscan/assets/oui.txt

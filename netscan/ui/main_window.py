@@ -7,6 +7,7 @@ import ipaddress
 import os
 import shutil
 import subprocess
+import sys
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QUrl
@@ -334,6 +335,8 @@ class MainWindow(QMainWindow):
         self.priv_chk = QCheckBox("Root (pkexec)")
         self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP")
         self.priv_chk.setChecked(saved_mode == "aggressive")
+        if sys.platform == "win32":
+            self.priv_chk.setVisible(False)
         top_bar.addWidget(self.priv_chk)
 
         self.scan_btn = QPushButton("  Scan Network  ")
@@ -1095,9 +1098,18 @@ class MainWindow(QMainWindow):
         self._run_in_terminal(ssh_cmd)
 
     def _launch_ping(self, host: HostRecord) -> None:
-        self._run_in_terminal(["ping", host.ip])
+        if sys.platform == "win32":
+            self._run_in_terminal(["ping", "-t", host.ip])
+        else:
+            self._run_in_terminal(["ping", host.ip])
 
     def _run_in_terminal(self, cmd: list[str]) -> None:
+        if sys.platform == "win32":
+            if shutil.which("wt"):
+                subprocess.Popen(["wt", "cmd", "/k"] + cmd)
+            else:
+                subprocess.Popen(["cmd", "/k"] + cmd, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010))
+            return
         if shutil.which("konsole"):
             subprocess.Popen(["konsole", "--hold", "-e"] + cmd)
         elif shutil.which("xterm"):

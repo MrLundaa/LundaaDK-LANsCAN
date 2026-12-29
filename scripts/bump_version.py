@@ -101,6 +101,7 @@ def main() -> int:
         ("packaging/arch/PKGBUILD", r"^pkgver=.*$", f"pkgver={nxt}"),
         ("packaging/rpm/lanscan.spec", r"^Version:\s*.*$", f"Version:        {nxt}"),
         ("packaging/deb/control.in", r"^Version:\s*.*$", f"Version: {nxt}"),
+        ("packaging/windows/installer.iss", r'^#define MyAppVersion "[^"]+"', f'#define MyAppVersion "{nxt}"'),
         ("README.md", r"(\*\*Current Version:\*\*\s*`)[^`]+(`)", rf"\g<1>{nxt}\g<2>"),
         (
             "packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml",

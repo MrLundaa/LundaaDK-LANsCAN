@@ -7,9 +7,12 @@
 | Library | License | Usage |
 |---|---|---|
 | **Python Standard Library** | PSF-2.0 | Core runtime |
-| **PySide6 (Qt for Python)** | LGPL-3.0-only (The Qt Company Ltd.) | Dynamically imported GUI toolkit; not modified or vendored in source |
+| **PySide6 (Qt for Python)** | LGPL-3.0-only (The Qt Company Ltd.) | Dynamically imported GUI toolkit; bundled unmodified in Windows `.exe` installer |
+| **zeroconf** *(Windows build / optional)* | LGPL-2.1-only | Pure-Python mDNS / DNS-SD discovery |
+| **dnspython** *(Windows build / optional)* | ISC | Pure-Python multi-resolver reverse DNS queries |
+| **cryptography** *(Windows build / optional)* | Apache-2.0 / BSD-3-Clause | Pure-Python X.509 TLS certificate parsing |
 
-If LANsCAN is packaged into a standalone bundle (such as an AppImage or Flatpak) that redistributes PySide6/Qt shared libraries, those libraries remain governed by **LGPL-3.0-only**, and users retain the right to relink/replace them as required by the LGPLv3.
+If LANsCAN is packaged into a standalone bundle (such as the Windows `.exe` installer, AppImage, or Flatpak) that redistributes PySide6/Qt shared libraries, those libraries remain governed by **LGPL-3.0-only**, and users retain the right to relink/replace them as required by the LGPLv3.
 
 ## Optional External System Utilities (Executed as Separate Processes)
 
@@ -28,7 +31,7 @@ LANsCAN does **not** link against, bundle, or redistribute any of the following 
 
 ## OUI Vendor Databases
 
-LANsCAN **does not bundle or redistribute** IEEE OUI or Nmap MAC-prefix databases. At runtime, it reads standard system-installed OUI files if present on the host (e.g., `/usr/share/arp-scan/ieee-oui.txt`, `/usr/share/nmap/nmap-mac-prefixes`, `/usr/share/ieee-data/oui.txt`).
+LANsCAN **does not commit or vendor** IEEE OUI or Nmap MAC-prefix databases in its Git repository. On Linux, it reads standard system-installed OUI files at runtime (`/usr/share/arp-scan/ieee-oui.txt`, `/usr/share/nmap/nmap-mac-prefixes`, `/usr/share/ieee-data/oui.txt`). During automated Windows release builds, the builder downloads the public **IEEE Standards Association MA-L OUI Registry** (`https://standards-oui.ieee.org/oui/oui.csv`) for offline vendor lookup.
 
 ## Trademarks & Service Signatures
 
