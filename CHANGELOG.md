@@ -7,6 +7,12 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.3.1] - 2026-12-29
+
+### Added
+- **Release-Signed Android Builds (`v0.3.1`, `versionCode 301`):** Official `LANsCAN-0.3.1-android.apk` (FOSS) and `LANsCAN-0.3.1-android-play.aab` (Google Play) are now cryptographically signed with the permanent `MrLundaa (LundaaDK)` release upload keystore via GitHub Actions Secrets.
+- **Google Play Store & SignPath Foundation Readiness:** Added `CODE_SIGNING_POLICY.md`, SignPath Foundation Windows EV signing hook in `.github/workflows/release.yml`, Play Store graphics (`icon-512.png`, `feature-graphic-1024x500.png`), copy-paste `store-listing.md`, `scripts/setup_android_signing.sh`, and `docs/GOOGLE_PLAY_GUIDE.md`.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
