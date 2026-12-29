@@ -1,0 +1,1489 @@
+"""Multi-layer local network discovery, fingerprinting, and classification engine."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from typing import Any, Callable
+
+from .models import HostRecord, ScanConfig, ServiceInfo
+from .network_env import parse_target_ips
+
+# Curated homelab + enterprise + consumer ports (~135 ports, scanned in seconds)
+HOMELAB_PORTS = sorted(set([
+    21, 22, 23, 25, 53, 80, 81, 88, 111, 135, 139, 161, 389, 443, 445, 515, 548, 554, 631,
+    1433, 1880, 1883, 1900, 2049, 2222, 2283, 2342, 2375, 2376, 3000, 3001, 3002, 3128, 3260,
+    3306, 3389, 3478, 4000, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5432,
+    5540, 5601, 5800, 5900, 6080, 6379, 6680, 6767, 6789, 7000, 7080, 7443, 7447, 7575, 7777,
+    7878, 8000, 8001, 8006, 8007, 8008, 8009, 8010, 8080, 8081, 8082, 8083, 8086, 8088, 8090,
+    8095, 8096, 8112, 8123, 8181, 8188, 8200, 8384, 8443, 8554, 8686, 8840, 8880, 8888, 8920,
+    8989, 9000, 9001, 9002, 9080, 9090, 9091, 9100, 9117, 9200, 9443, 9696, 9999, 10000,
+    10001, 10011, 10022, 10080, 11434, 15672, 16000, 19999, 25565, 26000, 27015, 27016, 27017,
+    27018, 27019, 28016, 28082, 30033, 32400, 32469, 49152, 62078,
+]))
+
+TLS_LIKELY_PORTS = {443, 4443, 5001, 7443, 8006, 8007, 8443, 8920, 9090, 9443}
+BANNER_PORTS = {21, 22, 25, 2222, 3306, 5900, 6379}
+
+APP_SIGNATURES: list[tuple[str, str]] = [
+    (r"Proxmox Virtual Environment|pve-manager", "Proxmox VE"),
+    (r"Proxmox Backup Server|\bpbs\b", "Proxmox Backup Server"),
+    (r"AdGuard Home", "AdGuard Home"),
+    (r"Pi-hole", "Pi-hole"),
+    (r"Home Assistant", "Home Assistant"),
+    (r"Navidrome", "Navidrome"),
+    (r"Immich", "Immich"),
+    (r"Jellyfin", "Jellyfin"),
+    (r"Plex Media Server|\bPlex\b", "Plex"),
+    (r"Sonarr", "Sonarr"),
+    (r"Radarr", "Radarr"),
+    (r"Prowlarr", "Prowlarr"),
+    (r"Lidarr", "Lidarr"),
+    (r"Readarr", "Readarr"),
+    (r"Bazarr", "Bazarr"),
+    (r"Overseerr|Jellyseerr", "Overseerr/Jellyseerr"),
+    (r"Tautulli", "Tautulli"),
+    (r"qBittorrent", "qBittorrent"),
+    (r"SABnzbd", "SABnzbd"),
+    (r"NZBGet", "NZBGet"),
+    (r"Portainer", "Portainer"),
+    (r"Nginx Proxy Manager", "Nginx Proxy Manager"),
+    (r"Traefik", "Traefik"),
+    (r"Grafana", "Grafana"),
+    (r"Prometheus", "Prometheus"),
+    (r"Uptime Kuma", "Uptime Kuma"),
+    (r"Vaultwarden|Bitwarden", "Vaultwarden"),
+    (r"Nextcloud", "Nextcloud"),
+    (r"Paperless", "Paperless-ngx"),
+    (r"Frigate", "Frigate"),
+    (r"Zigbee2MQTT", "Zigbee2MQTT"),
+    (r"Mealie", "Mealie"),
+    (r"Audiobookshelf", "Audiobookshelf"),
+    (r"Calibre", "Calibre"),
+    (r"gethomepage|Homepage", "Homepage"),
+    (r"Homarr", "Homarr"),
+    (r"Heimdall", "Heimdall"),
+    (r"Dashy", "Dashy"),
+    (r"Authentik", "Authentik"),
+    (r"Authelia", "Authelia"),
+    (r"InfluxDB", "InfluxDB"),
+    (r"Syncthing", "Syncthing"),
+    (r"Stirling-PDF|Stirling PDF", "Stirling-PDF"),
+    (r"Open WebUI", "Open WebUI"),
+    (r"Ollama", "Ollama"),
+    (r"ComfyUI", "ComfyUI"),
+    (r"AUTOMATIC1111|Stable Diffusion", "Stable Diffusion"),
+    (r"UniFi OS|UniFi Network|\bUniFi\b", "UniFi"),
+    (r"QNAP|QTS|QuTS", "QNAP NAS"),
+    (r"Synology|DiskStation", "Synology NAS"),
+    (r"TrueNAS", "TrueNAS"),
+    (r"WatchYourLAN", "WatchYourLAN"),
+    (r"iVentoy", "iVentoy"),
+    (r"The Lounge", "The Lounge IRC"),
+    (r"Stalwart", "Stalwart Mail"),
+    (r"fluidd|Klipper", "Fluidd / Klipper"),
+    (r"Mainsail", "Mainsail / Klipper"),
+    (r"OctoPrint", "OctoPrint"),
+    (r"Speedtest Tracker", "Speedtest Tracker"),
+    (r"Gitea|Forgejo", "Gitea/Forgejo"),
+    (r"GitLab", "GitLab"),
+    (r"Docker Registry", "Docker Registry"),
+    (r"Kasm", "Kasm"),
+    (r"Guacamole", "Guacamole"),
+    (r"NetBox", "NetBox"),
+    (r"phpIPAM", "phpIPAM"),
+    (r"Cockpit", "Cockpit"),
+    (r"Webmin", "Webmin"),
+    (r"Netdata", "Netdata"),
+    (r"\bn8n\b", "n8n"),
+    (r"Node-RED", "Node-RED"),
+    (r"code-server", "code-server"),
+    (r"Linkwarden|Karakeep|Hoarder|Wallabag", "Bookmark/ReadLater"),
+    (r"FreshRSS|Miniflux", "RSS Reader"),
+    (r"Vikunja|Planka|Focalboard", "Task/Kanban"),
+    (r"BookStack|Wiki\.js|Outline", "Wiki/Docs"),
+    (r"Gotify|\bntfy\b", "Notifications"),
+    (r"ChangeDetection", "changedetection.io"),
+    (r"FlareSolverr", "FlareSolverr"),
+    (r"Scrypted", "Scrypted"),
+    (r"Homebridge", "Homebridge"),
+    (r"ESPHome", "ESPHome"),
+    (r"Music Assistant", "Music Assistant"),
+    (r"Tandoor", "Tandoor"),
+    (r"Kavita|Komga", "Kavita/Komga"),
+    (r"Jackett", "Jackett"),
+    (r"Deluge|Transmission", "Torrent Client"),
+    (r"WireGuard|wg-easy", "WireGuard"),
+    (r"Technitium", "Technitium DNS"),
+    (r"Caddy", "Caddy"),
+    (r"Headscale", "Headscale"),
+    (r"WordPress", "WordPress"),
+    (r"Ghost", "Ghost"),
+]
+
+
+def decode_avahi_escapes(text: str) -> str:
+    """Decode Avahi decimal byte escapes like \\195\\166 -> 'æ' and \\032 -> ' '."""
+    if "\\" not in text:
+        return text
+    raw = bytearray()
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\\" and i + 3 < n and text[i + 1:i + 4].isdigit():
+            val = int(text[i + 1:i + 4])
+            if 0 <= val <= 255:
+                raw.append(val)
+                i += 4
+                continue
+        raw.extend(text[i].encode("utf-8"))
+        i += 1
+    try:
+        return raw.decode("utf-8", errors="replace")
+    except Exception:
+        return text
+
+
+def load_oui_db() -> dict[str, str]:
+    oui: dict[str, str] = {}
+    paths = [
+        "/usr/share/arp-scan/ieee-oui.txt",
+        "/usr/share/nmap/nmap-mac-prefixes",
+        "/usr/share/ieee-data/oui.txt",
+    ]
+    for path in paths:
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "r", errors="ignore") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    parts = line.split(None, 1)
+                    if len(parts) == 2 and len(parts[0]) == 6:
+                        k = parts[0].upper()
+                        if k not in oui:
+                            oui[k] = parts[1].strip()
+        except Exception:
+            pass
+    return oui
+
+
+def lookup_vendor(mac: str, oui: dict[str, str]) -> str:
+    if not mac:
+        return ""
+    prefix = mac.replace(":", "").replace("-", "").upper()[:6]
+    v = oui.get(prefix, "")
+    if not v and len(prefix) >= 2:
+        try:
+            first_byte = int(prefix[:2], 16)
+            if first_byte & 0x02:
+                return "Locally Administered / Randomized MAC"
+        except ValueError:
+            pass
+    return v
+
+
+def _parse_mdns_txt(txt: str) -> dict[str, str]:
+    """Parse Avahi quoted key=value TXT records into a dict."""
+    out: dict[str, str] = {}
+    for m in re.finditer(r'"([^"]+)"', txt):
+        pair = decode_avahi_escapes(m.group(1))
+        if "=" in pair:
+            k, v = pair.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+class NetworkScanner:
+    """Thread-safe, cancellable multi-layer network scanner."""
+
+    def __init__(self) -> None:
+        self.oui = load_oui_db()
+        self._cancel_event = threading.Event()
+        self._proc_lock = threading.Lock()
+        self._active_procs: list[subprocess.Popen] = []
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+        with self._proc_lock:
+            for p in list(self._active_procs):
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def _run_subprocess(self, cmd: list[str], timeout: float = 120.0) -> tuple[int, str, str]:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="ignore",
+        )
+        with self._proc_lock:
+            self._active_procs.append(proc)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            return proc.returncode, out, err
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            return -1, "", "timeout"
+        finally:
+            with self._proc_lock:
+                if proc in self._active_procs:
+                    self._active_procs.remove(proc)
+
+    # ------------------------------------------------------------------
+    # Phase 1: Host Discovery (Ping + TCP connect + UDP nudge + ARP)
+    # ------------------------------------------------------------------
+    def _probe_ip(self, ip: str, local_ip: str, ping_timeout: int) -> tuple[str, bool, str]:
+        if self.cancelled:
+            return (ip, False, "")
+        if ip == local_ip:
+            return (ip, True, "local")
+
+        # 1) ICMP ping
+        try:
+            p = subprocess.run(
+                ["ping", "-c", "1", "-W", str(ping_timeout), ip],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=ping_timeout + 1.5,
+            )
+            if p.returncode == 0:
+                return (ip, True, "ping")
+        except Exception:
+            pass
+
+        if self.cancelled:
+            return (ip, False, "")
+
+        # 2) Fast TCP connect probes (0=open or 111=ECONNREFUSED => host is alive!)
+        for port in (80, 443, 22, 8008, 8006, 445, 53, 8080, 5000, 62078):
+            if self.cancelled:
+                return (ip, False, "")
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.22)
+            try:
+                err = s.connect_ex((ip, port))
+                if err == 0 or err == 111:
+                    return (ip, True, f"tcp:{port}:{'open' if err == 0 else 'refused'}")
+            except Exception:
+                pass
+            finally:
+                s.close()
+
+        # 3) UDP nudge to trigger kernel ARP resolution even if ICMP/TCP filtered
+        try:
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            u.sendto(b"\x00", (ip, 5353))
+            u.close()
+        except Exception:
+            pass
+        return (ip, False, "")
+
+    def _get_arp_table(self, target_set: set[str], iface: str = "") -> dict[str, dict[str, str]]:
+        cmd = ["ip", "-4", "neigh", "show"]
+        if iface:
+            cmd.extend(["dev", iface])
+        try:
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=4)
+        except Exception:
+            return {}
+        arp: dict[str, dict[str, str]] = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            ip = parts[0]
+            if ip not in target_set:
+                continue
+            state = parts[-1]
+            mac = ""
+            if "lladdr" in parts:
+                idx = parts.index("lladdr")
+                if idx + 1 < len(parts):
+                    mac = parts[idx + 1].lower()
+            arp[ip] = {"mac": mac, "state": state}
+        return arp
+
+    # ------------------------------------------------------------------
+    # Phase 2: Multi-Protocol Name & Device Discovery
+    # ------------------------------------------------------------------
+    def _discover_mdns(self, target_set: set[str]) -> dict[str, dict[str, Any]]:
+        results: dict[str, dict[str, Any]] = {}
+        if not shutil.which("avahi-browse") or self.cancelled:
+            return results
+        try:
+            _, out, _ = self._run_subprocess(["avahi-browse", "-a", "-r", "-t", "-p"], timeout=12)
+            for line in out.splitlines():
+                if not line.startswith("="):
+                    continue
+                fields = line.split(";")
+                if len(fields) >= 9:
+                    svc_name = decode_avahi_escapes(fields[3])
+                    svc_type = fields[4]
+                    host = decode_avahi_escapes(fields[6])
+                    addr = fields[7]
+                    port = fields[8]
+                    txt_raw = fields[9] if len(fields) > 9 else ""
+                    if addr in target_set:
+                        entry = results.setdefault(addr, {"hostnames": set(), "services": []})
+                        if host:
+                            entry["hostnames"].add(host)
+                        parsed_txt = _parse_mdns_txt(txt_raw)
+                        svc_obj = {
+                            "name": svc_name,
+                            "type": svc_type,
+                            "port": port,
+                            "txt": decode_avahi_escapes(txt_raw)[:240],
+                            "kv": parsed_txt,
+                        }
+                        # Avoid exact duplicate services (IPv4/IPv6 dual reports)
+                        key = (svc_name, svc_type, port)
+                        if not any((s["name"], s["type"], s["port"]) == key for s in entry["services"]):
+                            entry["services"].append(svc_obj)
+        except Exception:
+            pass
+        for ip in results:
+            results[ip]["hostnames"] = sorted(results[ip]["hostnames"])
+        return results
+
+    def _discover_ssdp(self, target_set: set[str]) -> dict[str, dict[str, Any]]:
+        results: dict[str, dict[str, Any]] = {}
+        if self.cancelled:
+            return results
+        msg = (
+            "M-SEARCH * HTTP/1.1\r\n"
+            "HOST: 239.255.255.250:1900\r\n"
+            "MAN: \"ssdp:discover\"\r\n"
+            "MX: 2\r\n"
+            "ST: ssdp:all\r\n\r\n"
+        ).encode()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.settimeout(2.5)
+        try:
+            sock.sendto(msg, ("239.255.255.250", 1900))
+            end = time.time() + 2.8
+            locations: dict[str, str] = {}
+            while time.time() < end and not self.cancelled:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                    ip = addr[0]
+                    if ip not in target_set:
+                        continue
+                    text = data.decode("utf-8", errors="ignore")
+                    entry = results.setdefault(ip, {"servers": set(), "locations": set(), "friendly": set()})
+                    for line in text.splitlines():
+                        low = line.lower()
+                        if low.startswith("server:"):
+                            entry["servers"].add(line.split(":", 1)[1].strip())
+                        elif low.startswith("location:"):
+                            loc = line.split(":", 1)[1].strip()
+                            entry["locations"].add(loc)
+                            locations[loc] = ip
+                except socket.timeout:
+                    break
+            for loc, ip in locations.items():
+                if self.cancelled:
+                    break
+                try:
+                    req = urllib.request.Request(loc, headers={"User-Agent": "NetScan/1.0"})
+                    with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        xml_bytes = resp.read(65536)
+                    root = ET.fromstring(xml_bytes)
+                    fn = mfg = model = ""
+                    for elem in root.iter():
+                        tag = elem.tag.split("}")[-1]
+                        if tag == "friendlyName" and elem.text and not fn:
+                            fn = elem.text.strip()
+                        elif tag == "manufacturer" and elem.text and not mfg:
+                            mfg = elem.text.strip()
+                        elif tag == "modelName" and elem.text and not model:
+                            model = elem.text.strip()
+                    desc = " / ".join(x for x in [fn, mfg, model] if x)
+                    if desc:
+                        results[ip]["friendly"].add(desc)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        finally:
+            sock.close()
+        for ip in results:
+            results[ip] = {k: sorted(v) for k, v in results[ip].items()}
+        return results
+
+    def _discover_ubnt(self, ips: list[str]) -> dict[str, dict[str, Any]]:
+        """Query Ubiquiti Discovery Protocol (v1 & v2) on UDP 10001."""
+        results: dict[str, dict[str, Any]] = {}
+        if self.cancelled:
+            return results
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(1.8)
+        packets = [b"\x01\x00\x00\x00", b"\x02\x06\x00\x00"]
+        try:
+            for pkt in packets:
+                try:
+                    sock.sendto(pkt, ("255.255.255.255", 10001))
+                except Exception:
+                    pass
+                for ip in ips:
+                    try:
+                        sock.sendto(pkt, (ip, 10001))
+                    except Exception:
+                        pass
+            end = time.time() + 2.2
+            while time.time() < end and not self.cancelled:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                    ip = addr[0]
+                    if len(data) < 4:
+                        continue
+                    pos = 4
+                    info = results.get(ip, {})
+                    while pos + 3 <= len(data):
+                        t = data[pos]
+                        l = struct.unpack("!H", data[pos + 1:pos + 3])[0]
+                        val = data[pos + 3:pos + 3 + l]
+                        pos += 3 + l
+                        if t == 0x03:
+                            info["firmware"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                        elif t == 0x0b:
+                            info["hostname"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                        elif t == 0x0c:
+                            info["model_short"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                        elif t == 0x14:
+                            info["model_full"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                        elif t == 0x15:
+                            info["model_id"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                        elif t == 0x16:
+                            info["software_ver"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                        elif t == 0x0a and len(val) == 4:
+                            info["uptime_sec"] = struct.unpack("!I", val)[0]
+                    if info:
+                        results[ip] = info
+                except socket.timeout:
+                    break
+        except Exception:
+            pass
+        finally:
+            sock.close()
+        return results
+
+    def _resolve_host_names(self, ip: str, resolvers: list[tuple[str, str | None]]) -> tuple[str, dict[str, Any]]:
+        info: dict[str, Any] = {"ptr": {}, "avahi": "", "netbios": [], "cast": None}
+        if self.cancelled:
+            return ip, info
+
+        has_dig = bool(shutil.which("dig"))
+        if has_dig:
+            for label, srv in resolvers:
+                if self.cancelled:
+                    break
+                cmd = ["dig", "+short", "+time=1", "+tries=1"]
+                if srv:
+                    cmd.append(f"@{srv}")
+                cmd.extend(["-x", ip])
+                try:
+                    out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2.5).strip()
+                    vals = [l.rstrip(".") for l in out.splitlines() if l.strip() and not l.startswith(";")]
+                    if vals:
+                        info["ptr"][label] = vals
+                except Exception:
+                    pass
+        else:
+            try:
+                name, _, _ = socket.gethostbyaddr(ip)
+                if name:
+                    info["ptr"]["sys"] = [name]
+            except Exception:
+                pass
+
+        # avahi-resolve
+        if shutil.which("avahi-resolve") and not self.cancelled:
+            try:
+                out = subprocess.check_output(
+                    ["avahi-resolve", "-a", ip], text=True, stderr=subprocess.DEVNULL, timeout=2.0
+                ).strip()
+                if out:
+                    parts = out.split()
+                    if len(parts) >= 2:
+                        info["avahi"] = decode_avahi_escapes(parts[1])
+            except Exception:
+                pass
+
+        # nmblookup
+        if shutil.which("nmblookup") and not self.cancelled:
+            try:
+                out = subprocess.check_output(
+                    ["nmblookup", "-A", ip], text=True, stderr=subprocess.DEVNULL, timeout=2.0
+                )
+                names: list[str] = []
+                for line in out.splitlines():
+                    m = re.match(r"^\s+(\S+)\s+<([0-9a-fA-F]{2})>\s+-\s+(<GROUP>\s+)?([A-Z])", line)
+                    if m:
+                        n, code, grp, _ = m.groups()
+                        if not grp and code in ("00", "20") and n not in names:
+                            names.append(n)
+                info["netbios"] = names
+            except Exception:
+                pass
+
+        # Google Cast / Chromecast check on :8008
+        if not self.cancelled:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.35)
+            try:
+                if s.connect_ex((ip, 8008)) == 0:
+                    s.close()
+                    with urllib.request.urlopen(f"http://{ip}:8008/setup/eureka_info", timeout=1.8) as r:
+                        data = json.loads(r.read().decode("utf-8", errors="ignore"))
+                        info["cast"] = {
+                            "name": data.get("name"),
+                            "model": data.get("detail", {}).get("model_name") or data.get("model_name"),
+                            "manufacturer": data.get("detail", {}).get("manufacturer"),
+                        }
+                else:
+                    s.close()
+            except Exception:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+        return ip, info
+
+    # ------------------------------------------------------------------
+    # Phase 3: Port Scanning & Service Fingerprinting
+    # ------------------------------------------------------------------
+    def _run_nmap_ports(self, ips: list[str], port_spec: str, min_rate: int = 700) -> dict[str, list[dict[str, Any]]]:
+        if not ips or self.cancelled:
+            return {}
+
+        if not shutil.which("nmap"):
+            # Pure-Python fallback for curated port list
+            return self._python_port_scan(ips, HOMELAB_PORTS)
+
+        fd, xml_path = tempfile.mkstemp(prefix="netscan_", suffix=".xml")
+        os.close(fd)
+        try:
+            cmd = [
+                "nmap", "-sT", "-Pn", "-n", "-T4", "--open",
+                "--min-rate", str(min_rate), "--max-retries", "1",
+                "-p", port_spec,
+                "-oX", xml_path,
+            ] + ips
+            self._run_subprocess(cmd, timeout=240.0)
+            if self.cancelled or not os.path.exists(xml_path) or os.path.getsize(xml_path) == 0:
+                return {}
+            tree = ET.parse(xml_path)
+            root = tree.getroot()
+            open_ports: dict[str, list[dict[str, Any]]] = {}
+            for host in root.findall("host"):
+                addr_el = host.find("address[@addrtype='ipv4']")
+                if addr_el is None:
+                    continue
+                ip = addr_el.attrib["addr"]
+                ports: list[dict[str, Any]] = []
+                ports_el = host.find("ports")
+                if ports_el is not None:
+                    for p in ports_el.findall("port"):
+                        st = p.find("state")
+                        if st is not None and st.attrib.get("state") == "open":
+                            pid = int(p.attrib["portid"])
+                            svc = p.find("service")
+                            sname = svc.attrib.get("name", "") if svc is not None else ""
+                            ports.append({"port": pid, "service": sname})
+                open_ports[ip] = sorted(ports, key=lambda x: x["port"])
+            return open_ports
+        except Exception:
+            return {}
+        finally:
+            try:
+                os.remove(xml_path)
+            except Exception:
+                pass
+
+    def _python_port_scan(self, ips: list[str], ports: list[int]) -> dict[str, list[dict[str, Any]]]:
+        res: dict[str, list[dict[str, Any]]] = {ip: [] for ip in ips}
+
+        def check_one(pair: tuple[str, int]) -> tuple[str, int] | None:
+            ip, port = pair
+            if self.cancelled:
+                return None
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.25)
+            try:
+                if s.connect_ex((ip, port)) == 0:
+                    return (ip, port)
+            except Exception:
+                pass
+            finally:
+                s.close()
+            return None
+
+        pairs = [(ip, p) for ip in ips for p in ports]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=128) as ex:
+            for hit in ex.map(check_one, pairs):
+                if hit:
+                    res[hit[0]].append({"port": hit[1], "service": ""})
+        for ip in res:
+            res[ip].sort(key=lambda x: x["port"])
+        return res
+
+    def _get_tls_info(self, ip: str, port: int) -> dict[str, Any] | None:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            with socket.create_connection((ip, port), timeout=1.5) as raw:
+                with ctx.wrap_socket(raw, server_hostname=ip) as ssock:
+                    der = ssock.getpeercert(binary_form=True)
+                    if not der:
+                        return None
+                    if shutil.which("openssl"):
+                        p = subprocess.run(
+                            ["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-ext", "subjectAltName"],
+                            input=der,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            timeout=2.0,
+                        )
+                        txt = p.stdout.decode("utf-8", errors="ignore").strip()
+                        cn = ""
+                        sans: list[str] = []
+                        m = re.search(r"CN\s*=\s*([^,\n/]+)", txt)
+                        if m:
+                            cn = m.group(1).strip()
+                        for m2 in re.finditer(r"DNS:([^,\s]+)", txt):
+                            if m2.group(1) not in sans:
+                                sans.append(m2.group(1))
+                        return {"cn": cn, "sans": sans[:8]}
+        except Exception:
+            return None
+        return None
+
+    def _probe_http(self, ip: str, port: int, use_https: bool = False) -> dict[str, Any] | None:
+        scheme = "https" if use_https else "http"
+        url = f"{scheme}://{ip}:{port}/"
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ctx))
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NetScan/1.0"})
+        status: int | None = None
+        headers: dict[str, str] = {}
+        body = ""
+        try:
+            with opener.open(req, timeout=2.0) as resp:
+                status = resp.status
+                headers = {k.lower(): v for k, v in resp.headers.items()}
+                body = resp.read(32768).decode("utf-8", errors="ignore")
+        except urllib.error.HTTPError as e:
+            status = e.code
+            headers = {k.lower(): v for k, v in e.headers.items()}
+            try:
+                body = e.read(16384).decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+        except Exception:
+            return None
+
+        loc = headers.get("location", "")
+        title = ""
+        m = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+        if m:
+            title = re.sub(r"\s+", " ", m.group(1)).strip()[:120]
+
+        # Follow one redirect if title is missing or generic ("Redirecting...")
+        if (not title or "redirect" in title.lower()) and status in (301, 302, 303, 307, 308) and loc:
+            try:
+                next_url = (
+                    loc if loc.startswith("http")
+                    else f"{scheme}://{ip}:{port}{loc if loc.startswith('/') else '/' + loc}"
+                )
+                opener2 = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+                req2 = urllib.request.Request(next_url, headers={"User-Agent": "Mozilla/5.0 NetScan/1.0"})
+                with opener2.open(req2, timeout=2.0) as r2:
+                    b2 = r2.read(32768).decode("utf-8", errors="ignore")
+                    m2 = re.search(r"<title[^>]*>(.*?)</title>", b2, re.IGNORECASE | re.DOTALL)
+                    if m2:
+                        title = re.sub(r"\s+", " ", m2.group(1)).strip()[:120]
+                    body = body + "\n" + b2
+            except urllib.error.HTTPError as e2:
+                try:
+                    b2 = e2.read(16384).decode("utf-8", errors="ignore")
+                    m2 = re.search(r"<title[^>]*>(.*?)</title>", b2, re.IGNORECASE | re.DOTALL)
+                    if m2:
+                        title = re.sub(r"\s+", " ", m2.group(1)).strip()[:120]
+                    body = body + "\n" + b2
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        # Extract meta description if available
+        meta_desc = ""
+        mm = re.search(r'<meta[^>]+name=["\'](?:application-name|description)["\'][^>]+content=["\']([^"\']+)', body, re.I)
+        if mm:
+            meta_desc = re.sub(r"\s+", " ", mm.group(1)).strip()[:120]
+
+        # Match app hints
+        hints: list[str] = []
+        haystack = f"{body}\n{title}\n{loc}\n{meta_desc}"
+        for pat, label in APP_SIGNATURES:
+            if re.search(pat, haystack, re.IGNORECASE) and label not in hints:
+                hints.append(label)
+
+        res: dict[str, Any] = {"scheme": scheme, "status": status}
+        if title:
+            res["title"] = title
+        if meta_desc:
+            res["meta"] = meta_desc
+        if headers.get("server"):
+            res["server"] = headers["server"]
+        if loc:
+            res["location"] = loc[:120]
+        if headers.get("www-authenticate"):
+            res["auth"] = headers["www-authenticate"][:80]
+        if hints:
+            res["hints"] = hints
+        return res
+
+    def _grab_banner(self, ip: str, port: int) -> str:
+        try:
+            with socket.create_connection((ip, port), timeout=1.2) as s:
+                s.settimeout(1.2)
+                data = s.recv(512)
+                if data:
+                    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\xff]+", " ", data.decode("utf-8", errors="ignore")).strip()[:120]
+        except Exception:
+            pass
+        return ""
+
+    def _probe_cockpit(self, ip: str) -> dict[str, Any] | None:
+        res: dict[str, Any] = {}
+        tls = self._get_tls_info(ip, 9090)
+        if tls:
+            res["cert_cn"] = tls.get("cn", "")
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+        for path in ("/cockpit/login", "/"):
+            try:
+                req = urllib.request.Request(f"https://{ip}:9090{path}", headers={"User-Agent": "Mozilla/5.0"})
+                with opener.open(req, timeout=2.0) as r:
+                    body = r.read(16384).decode("utf-8", errors="ignore")
+                    m = re.search(r'"hostname"\s*:\s*"([^"]+)"', body)
+                    if m:
+                        res["hostname"] = m.group(1)
+                        break
+            except urllib.error.HTTPError as e:
+                try:
+                    body = e.read(8192).decode("utf-8", errors="ignore")
+                    m = re.search(r'"hostname"\s*:\s*"([^"]+)"', body)
+                    if m:
+                        res["hostname"] = m.group(1)
+                        break
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        return res if (res.get("hostname") or res.get("cert_cn")) else None
+
+    def _probe_klipper(self, ip: str, port: int = 80) -> dict[str, Any] | None:
+        try:
+            url = f"http://{ip}:{port}/printer/info"
+            req = urllib.request.Request(url, headers={"User-Agent": "NetScan/1.0"})
+            with urllib.request.urlopen(req, timeout=2.0) as r:
+                data = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
+                res = data.get("result", {})
+                if isinstance(res, dict) and (res.get("hostname") or res.get("app") or res.get("state")):
+                    return {
+                        "hostname": res.get("hostname", ""),
+                        "app": res.get("app", "Klipper"),
+                        "state": res.get("state_message") or res.get("state", ""),
+                    }
+        except Exception:
+            pass
+        return None
+
+    def _fingerprint_port(self, ip: str, port: int, nmap_svc: str) -> ServiceInfo:
+        svc = ServiceInfo(port=port, nmap_svc=nmap_svc)
+        if self.cancelled:
+            return svc
+        if port in BANNER_PORTS:
+            svc.banner = self._grab_banner(ip, port)
+            return svc
+
+        if port in TLS_LIKELY_PORTS:
+            svc.tls = self._get_tls_info(ip, port)
+            h = self._probe_http(ip, port, use_https=True)
+            if h:
+                svc.http = h
+            else:
+                h2 = self._probe_http(ip, port, use_https=False)
+                if h2:
+                    svc.http = h2
+        else:
+            h = self._probe_http(ip, port, use_https=False)
+            if h:
+                if h.get("status") == 400 and "https" in (h.get("title", "") + "").lower():
+                    svc.tls = self._get_tls_info(ip, port)
+                    h2 = self._probe_http(ip, port, use_https=True)
+                    if h2:
+                        svc.http = h2
+                else:
+                    svc.http = h
+            else:
+                tls = self._get_tls_info(ip, port)
+                if tls:
+                    svc.tls = tls
+                    h2 = self._probe_http(ip, port, use_https=True)
+                    if h2:
+                        svc.http = h2
+                else:
+                    svc.banner = self._grab_banner(ip, port)
+        return svc
+
+    def _fingerprint_host_services(self, host: HostRecord, ports: list[dict[str, Any]]) -> None:
+        services: list[ServiceInfo] = []
+        has_cockpit_port = False
+        klipper_port: int | None = None
+
+        for pinfo in ports:
+            if self.cancelled:
+                break
+            port = pinfo["port"]
+            svc = self._fingerprint_port(host.ip, port, pinfo.get("service", ""))
+            services.append(svc)
+            if port == 9090:
+                has_cockpit_port = True
+            if svc.http:
+                hints = svc.http.get("hints", [])
+                title_l = (svc.http.get("title", "") + " " + svc.http.get("meta", "")).lower()
+                if "Fluidd / Klipper" in hints or "Mainsail / Klipper" in hints or "klipper" in title_l:
+                    klipper_port = port
+
+        host.services = services
+
+        if has_cockpit_port and not self.cancelled:
+            cp = self._probe_cockpit(host.ip)
+            if cp:
+                host.cockpit = cp
+
+        if klipper_port is not None and not self.cancelled:
+            kl = self._probe_klipper(host.ip, klipper_port)
+            if kl:
+                host.klipper = kl
+
+    # ------------------------------------------------------------------
+    # Smart Synthesis: Best Name, Discovery Tags, DNS Check & Category
+    # ------------------------------------------------------------------
+    @staticmethod
+    def enrich_host_classification(host: HostRecord) -> None:
+        """Compute best_name, discovery_tags, dns_mismatch, category, and summary."""
+        tags: list[str] = []
+
+        # 1) DNS / PTR + mismatch check
+        ptr_all: list[str] = []
+        non_sys_ptrs: dict[str, list[str]] = {}
+        for k, vals in host.ptr.items():
+            for v in vals:
+                if v not in ptr_all:
+                    ptr_all.append(v)
+            if k != "sys":
+                non_sys_ptrs[k] = vals
+
+        if ptr_all:
+            tags.append("dns")
+
+        # Check if multiple resolvers exist and disagree (e.g. gw returned PTR, dns2 didn't)
+        host.dns_mismatch = False
+        if len(non_sys_ptrs) >= 2:
+            vals_list = [sorted(v) for v in non_sys_ptrs.values()]
+            if any(v != vals_list[0] for v in vals_list[1:]):
+                host.dns_mismatch = True
+                tags.append("dns_mismatch")
+        elif ptr_all and len(host.ptr) == 1 and "sys" not in host.ptr:
+            # Only one of multiple queried DNS servers answered
+            pass
+
+        # 2) mDNS / Avahi + Cast info from mDNS TXT
+        mdns_cast_name = ""
+        mdns_cast_model = ""
+        mdns_hosts: list[str] = list(host.mdns.get("hostnames", [])) if host.mdns else []
+        if host.avahi and host.avahi not in mdns_hosts:
+            mdns_hosts.insert(0, host.avahi)
+        if mdns_hosts or (host.mdns and host.mdns.get("services")):
+            tags.append("mdns")
+        if host.mdns:
+            for svc in host.mdns.get("services", []):
+                kv = svc.get("kv", {})
+                stype = svc.get("type", "")
+                if stype in ("_googlecast._tcp", "_gmultichannel._tcp"):
+                    if not mdns_cast_name:
+                        mdns_cast_name = kv.get("fn") or kv.get("n") or ""
+                    if not mdns_cast_model:
+                        mdns_cast_model = kv.get("md") or kv.get("m") or ""
+
+        # 3) Google Cast (merge mDNS TXT model/name as fallback)
+        cast_name = ""
+        cast_model = ""
+        if host.cast and (host.cast.get("name") or host.cast.get("model")):
+            cast_name = host.cast.get("name") or mdns_cast_name
+            cast_model = host.cast.get("model") or mdns_cast_model
+            tags.append("cast")
+        elif mdns_cast_name or mdns_cast_model:
+            cast_name = mdns_cast_name
+            cast_model = mdns_cast_model
+            tags.append("cast")
+
+        # 4) Ubiquiti
+        ubnt_name = ""
+        ubnt_model = ""
+        if host.ubnt:
+            ubnt_name = host.ubnt.get("hostname", "")
+            ubnt_model = host.ubnt.get("model_full") or host.ubnt.get("model_short") or ""
+            tags.append("ubnt")
+
+        # 5) SSDP
+        ssdp_friendly = host.ssdp.get("friendly", []) if host.ssdp else []
+        if ssdp_friendly or (host.ssdp and host.ssdp.get("servers")):
+            tags.append("ssdp")
+
+        # 6) NetBIOS
+        if host.netbios:
+            tags.append("netbios")
+
+        # 7) Cockpit
+        cockpit_name = ""
+        if host.cockpit:
+            cockpit_name = host.cockpit.get("hostname") or host.cockpit.get("cert_cn") or ""
+            if cockpit_name:
+                tags.append("cockpit")
+
+        # 8) HTTP / TLS
+        http_titles: list[str] = []
+        http_hints: list[str] = []
+        tls_cns: list[str] = []
+        has_http = False
+        has_tls = False
+        for s in host.services:
+            if s.http:
+                has_http = True
+                t = s.http.get("title", "")
+                if t and t.lower() not in ("login", "loading...", "301 moved permanently", "302 found", "400 bad request") and not t.lower().startswith("redirecting"):
+                    if t not in http_titles:
+                        http_titles.append(t)
+                for h in s.http.get("hints", []):
+                    if h not in http_hints:
+                        http_hints.append(h)
+            if s.tls:
+                has_tls = True
+                cn = s.tls.get("cn", "")
+                if cn and cn.lower() not in ("localhost", "127.0.0.1") and not cn.startswith("*"):
+                    if cn not in tls_cns:
+                        tls_cns.append(cn)
+                for san in s.tls.get("sans", []):
+                    if san.lower() not in ("localhost",) and not san.startswith("*") and san not in tls_cns:
+                        tls_cns.append(san)
+
+        if has_tls:
+            tags.append("tls")
+        if has_http:
+            tags.append("http")
+
+        if not host.alive_probe and host.mac:
+            tags.append("arp_only")
+
+        host.discovery_tags = tags
+
+        # --- Synthesize Best Human-Readable Name ---
+        candidates: list[str] = []
+        if host.local_hostname:
+            candidates.append(host.local_hostname)
+        if ubnt_name:
+            candidates.append(ubnt_name)
+        if cast_name:
+            candidates.append(cast_name)
+        if cockpit_name and cockpit_name.lower() not in ("localhost",):
+            candidates.append(cockpit_name)
+        if host.klipper and host.klipper.get("hostname"):
+            candidates.append(f"{host.klipper['hostname']} (Klipper 3D Printer)")
+        if ptr_all:
+            candidates.append(ptr_all[0])
+        if host.netbios:
+            candidates.append(host.netbios[0])
+        # Non-UUID mDNS hostnames
+        for mh in mdns_hosts:
+            short = mh.removesuffix(".local")
+            if not re.fullmatch(r"[0-9a-fA-F\-]{12,}", short) and not re.fullmatch(r"[0-9A-Fa-f]{12}", short):
+                candidates.append(mh)
+                break
+        if ssdp_friendly:
+            candidates.append(ssdp_friendly[0].split(" / ")[0])
+        # Detect dashboard pages that link to many different apps in their HTML body
+        is_multi_app_dashboard = len(http_hints) >= 3
+
+        if tls_cns:
+            candidates.append(tls_cns[0])
+        if is_multi_app_dashboard and http_titles:
+            candidates.append(http_titles[0])
+        if http_hints and not is_multi_app_dashboard:
+            candidates.append(http_hints[0])
+        if http_titles:
+            candidates.append(http_titles[0])
+        if http_hints:
+            candidates.append(http_hints[0])
+        if host.vendor:
+            # Helpful fallback name like "Ubiquiti Device" or "Proxmox LXC/VM"
+            vl = host.vendor.lower()
+            if "ubiquiti" in vl:
+                candidates.append("UniFi Device")
+            elif "proxmox" in vl:
+                candidates.append("Proxmox VM / LXC")
+            elif "qnap" in vl:
+                candidates.append("QNAP NAS")
+            elif "synology" in vl:
+                candidates.append("Synology NAS")
+            elif "nest labs" in vl:
+                candidates.append("Nest Device")
+            elif "nintendo" in vl:
+                candidates.append("Nintendo Device")
+            elif "philips" in vl or "signify" in vl:
+                candidates.append("Philips Hue Bridge")
+
+        host.best_name = candidates[0] if candidates else ""
+
+        # --- Smart Categorization ---
+        vendor_l = host.vendor.lower()
+        effective_hints = [] if is_multi_app_dashboard else http_hints
+        name_l = " ".join(candidates + ptr_all + effective_hints + http_titles + tls_cns).lower()
+        open_ports = {s.port for s in host.services}
+
+        if (
+            host.ubnt
+            or "ubiquiti" in vendor_l
+            or "mikrotik" in vendor_l
+            or "cisco" in vendor_l
+            or "tp-link" in vendor_l
+            or "netgear" in vendor_l
+            or "adguard" in name_l
+            or "pi-hole" in name_l
+            or "unifi" in name_l
+            or "pfsense" in name_l
+            or "opnsense" in name_l
+            or "nginx proxy manager" in name_l
+            or "traefik" in name_l
+            or "camera" in name_l
+            or "g5-ultra" in name_l
+            or (53 in open_ports and (80 in open_ports or 443 in open_ports))
+        ):
+            host.category = "network"
+        elif (
+            "qnap" in vendor_l
+            or "synology" in vendor_l
+            or "truenas" in name_l
+            or "freenas" in name_l
+            or "proxmox backup" in name_l
+            or (3260 in open_ports and 26000 not in open_ports)
+            or (445 in open_ports and 2049 in open_ports and "qnap" in name_l)
+        ):
+            host.category = "storage"
+        elif (
+            cast_name
+            or "google" in vendor_l
+            or "chromecast" in name_l
+            or "nest" in vendor_l
+            or "nest" in name_l
+            or "sonos" in vendor_l
+            or "smart clock" in name_l
+            or "philips" in vendor_l
+            or "signify" in vendor_l
+            or "hue" in name_l
+            or "home assistant" in name_l
+            or "samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or "tv" in name_l)
+            or "lg electronics" in vendor_l
+            or "nintendo" in vendor_l
+            or "playstation" in name_l
+            or "xbox" in name_l
+            or "apple tv" in name_l
+            or "roku" in name_l
+        ):
+            host.category = "smarthome"
+        elif (
+            host.klipper
+            or "klipper" in name_l
+            or "fluidd" in name_l
+            or "mainsail" in name_l
+            or "roomba" in name_l
+            or "irobot" in vendor_l
+            or "espressif" in vendor_l
+            or "espressif" in name_l
+            or "tuya" in vendor_l
+            or "shelly" in name_l
+            or "tasmota" in name_l
+            or "printer" in name_l
+            or 9100 in open_ports
+            or 631 in open_ports
+            or "bambu" in vendor_l
+            or "flashforge" in name_l
+        ):
+            host.category = "iot_printer"
+        elif (
+            "proxmox" in vendor_l
+            or "vmware" in vendor_l
+            or "qemu" in vendor_l
+            or "raspberry pi" in vendor_l
+            or host.cockpit is not None
+            or 8006 in open_ports
+            or 8007 in open_ports
+            or bool(http_hints)
+            or (22 in open_ports and len(open_ports) >= 2)
+            or any(p in open_ports for p in (25, 3306, 5432, 6379, 8000, 8080, 8090, 8840, 9000, 9090, 11434, 26000, 27015, 27016, 27017, 27019, 28016))
+        ):
+            host.category = "server"
+        elif (
+            host.local_hostname
+            or "apple" in vendor_l
+            or "intel" in vendor_l
+            or "realtek" in vendor_l
+            or "giga-byte" in vendor_l
+            or "gigabyte" in vendor_l
+            or "micro-star" in vendor_l
+            or "asustek" in vendor_l
+            or "dell" in vendor_l
+            or "lenovo" in vendor_l
+            or "hp " in vendor_l
+            or "microsoft" in vendor_l
+            or "randomized mac" in vendor_l
+            or 3389 in open_ports
+            or 62078 in open_ports
+        ):
+            host.category = "workstation"
+        else:
+            host.category = "unknown"
+
+        # --- Build concise Services / Notes summary ---
+        parts: list[str] = []
+        if ubnt_model:
+            parts.append(f"UniFi {ubnt_model}")
+        if cast_model:
+            parts.append(cast_model)
+        if host.klipper:
+            parts.append(f"{host.klipper.get('app', 'Klipper')} ({host.klipper.get('state', 'ready')})")
+        if is_multi_app_dashboard and http_titles:
+            parts.append(http_titles[0][:45])
+        elif http_hints:
+            parts.append(", ".join(http_hints[:3]))
+        elif http_titles:
+            parts.append(http_titles[0][:45])
+        if host.cockpit and "Cockpit" not in " ".join(parts):
+            parts.append("Cockpit")
+        # Game server port hints (ignore on routers / network infrastructure with port forwards)
+        if host.category != "network":
+            if 27015 in open_ports or 27016 in open_ports or 27017 in open_ports or 27019 in open_ports:
+                parts.append("Valve/Source Game Server")
+            if 28016 in open_ports or 28082 in open_ports:
+                parts.append("Rust Server")
+            if 7777 in open_ports:
+                parts.append("Game Server (:7777)")
+            if 10011 in open_ports or 30033 in open_ports:
+                parts.append("TeamSpeak")
+        # OS hint from SSH banner
+        for s in host.services:
+            if s.port == 22 and s.banner:
+                bl = s.banner.lower()
+                if "dropbear" in bl:
+                    parts.append("Dropbear SSH")
+                elif "debian" in bl:
+                    parts.append("Debian")
+                elif "ubuntu" in bl:
+                    parts.append("Ubuntu")
+                break
+        if ssdp_friendly and not parts:
+            parts.append(ssdp_friendly[0][:50])
+        if not host.alive_probe and host.mac:
+            parts.append("ICMP blocked (ARP only)")
+
+        # Deduplicate preserving order
+        dedup: list[str] = []
+        for p in parts:
+            if p and p not in dedup:
+                dedup.append(p)
+        host.summary = " • ".join(dedup[:4])
+
+    # ------------------------------------------------------------------
+    # Full Scan Pipeline
+    # ------------------------------------------------------------------
+    def run_scan(
+        self,
+        config: ScanConfig,
+        on_progress: Callable[[int, str], None] | None = None,
+        on_hosts_update: Callable[[list[HostRecord]], None] | None = None,
+    ) -> list[HostRecord]:
+        self._cancel_event.clear()
+
+        def emit_progress(pct: int, msg: str) -> None:
+            if on_progress:
+                on_progress(pct, msg)
+
+        def emit_hosts(host_map: dict[str, HostRecord]) -> None:
+            if on_hosts_update:
+                ordered = sorted(host_map.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
+                on_hosts_update(ordered)
+
+        ips = parse_target_ips(config.target_range)
+        if not ips:
+            raise ValueError("No valid IP addresses in target range.")
+        target_set = set(ips)
+
+        # ---- Phase 1: Sweep & ARP ----
+        emit_progress(5, f"Phase 1/3: Sweeping {len(ips)} IPs (ICMP + TCP + ARP)...")
+        probe_res: dict[str, tuple[bool, str]] = {}
+        completed = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=config.max_workers) as ex:
+            futs = {ex.submit(self._probe_ip, ip, config.local_ip, config.ping_timeout_sec): ip for ip in ips}
+            for fut in concurrent.futures.as_completed(futs):
+                if self.cancelled:
+                    break
+                ip, alive, how = fut.result()
+                probe_res[ip] = (alive, how)
+                completed += 1
+                if completed % 25 == 0 or completed == len(ips):
+                    pct = 5 + int((completed / len(ips)) * 25)
+                    emit_progress(pct, f"Phase 1/3: Probed {completed}/{len(ips)} IPs...")
+
+        if self.cancelled:
+            return []
+
+        emit_progress(32, "Phase 1/3: Inspecting kernel ARP table...")
+        time.sleep(0.9)
+        arp = self._get_arp_table(target_set, config.interface)
+
+        # Re-probe STALE/DELAY ARP entries that didn't answer first sweep
+        stale_ips = [ip for ip, a in arp.items() if a.get("mac") and not probe_res.get(ip, (False, ""))[0]]
+        if stale_ips and not self.cancelled:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
+                for ip, alive, how in ex.map(lambda x: self._probe_ip(x, config.local_ip, 1), stale_ips):
+                    if alive:
+                        probe_res[ip] = (alive, how)
+            time.sleep(0.5)
+            arp = self._get_arp_table(target_set, config.interface)
+
+        hosts: dict[str, HostRecord] = {}
+        for ip in ips:
+            alive, how = probe_res.get(ip, (False, ""))
+            a = arp.get(ip, {})
+            mac = config.local_mac if ip == config.local_ip else a.get("mac", "")
+            state = "LOCAL" if ip == config.local_ip else a.get("state", "")
+            if alive or (mac and state not in ("FAILED", "INCOMPLETE")):
+                rec = HostRecord(
+                    ip=ip,
+                    alive_probe=alive,
+                    probe_method=how,
+                    arp_state=state,
+                    mac=mac,
+                    vendor=lookup_vendor(mac, self.oui),
+                    local_hostname=config.local_hostname if ip == config.local_ip else "",
+                )
+                self.enrich_host_classification(rec)
+                hosts[ip] = rec
+
+        emit_hosts(hosts)
+        if not hosts or self.cancelled:
+            emit_progress(100, f"Done — {len(hosts)} hosts found.")
+            return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
+
+        # ---- Phase 2: Multi-Protocol Name & Device Discovery ----
+        emit_progress(40, f"Phase 2/3: Found {len(hosts)} hosts. Running DNS/PTR, mDNS, SSDP, NetBIOS, Cast, UBNT...")
+
+        # Build list of DNS resolvers to query (detects inconsistencies!)
+        resolvers: list[tuple[str, str | None]] = [("sys", None)]
+        seen_srv: set[str] = set()
+        if config.gateway_ip and config.gateway_ip not in seen_srv:
+            resolvers.append((f"gw_{config.gateway_ip}", config.gateway_ip))
+            seen_srv.add(config.gateway_ip)
+        for srv in config.dns_servers:
+            if srv and srv not in seen_srv:
+                resolvers.append((f"dns_{srv}", srv))
+                seen_srv.add(srv)
+
+        host_ips = list(hosts.keys())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            f_mdns = ex.submit(self._discover_mdns, target_set)
+            f_ssdp = ex.submit(self._discover_ssdp, target_set)
+            f_ubnt = ex.submit(self._discover_ubnt, host_ips)
+
+            # Resolve PTR / Avahi / NetBIOS / Cast concurrently across hosts
+            with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
+                for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
+                    if self.cancelled:
+                        break
+                    h = hosts[ip]
+                    h.ptr = info["ptr"]
+                    h.avahi = info["avahi"]
+                    h.netbios = info["netbios"]
+                    h.cast = info["cast"]
+
+            mdns = f_mdns.result()
+            ssdp = f_ssdp.result()
+            ubnt = f_ubnt.result()
+
+        for ip, h in hosts.items():
+            if ip in mdns:
+                h.mdns = mdns[ip]
+            if ip in ssdp:
+                h.ssdp = ssdp[ip]
+            if ip in ubnt:
+                h.ubnt = ubnt[ip]
+            self.enrich_host_classification(h)
+
+        emit_hosts(hosts)
+
+        if config.mode == "quick" or self.cancelled:
+            emit_progress(100, f"Quick scan complete — {len(hosts)} active hosts.")
+            return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
+
+        # ---- Phase 3: Port Scan & Deep Service Fingerprinting ----
+        if config.mode == "deep":
+            port_spec = config.deep_port_range or "1-35000"
+            min_rate = 1500
+            emit_progress(62, f"Phase 3/3: Deep port scanning {len(hosts)} hosts ({port_spec})...")
+        else:
+            port_spec = ",".join(str(p) for p in HOMELAB_PORTS)
+            min_rate = 700
+            emit_progress(62, f"Phase 3/3: Scanning {len(HOMELAB_PORTS)} homelab/common ports on {len(hosts)} hosts...")
+
+        open_ports = self._run_nmap_ports(host_ips, port_spec, min_rate=min_rate)
+        if self.cancelled:
+            return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
+
+        emit_progress(78, f"Phase 3/3: Fingerprinting HTTP titles, TLS certs, Cockpit, banners...")
+        done_fp = 0
+
+        def fp_worker(ip: str) -> str:
+            self._fingerprint_host_services(hosts[ip], open_ports.get(ip, []))
+            if config.mode == "deep":
+                hosts[ip].deep_scanned = True
+            self.enrich_host_classification(hosts[ip])
+            return ip
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
+            futs = [ex.submit(fp_worker, ip) for ip in host_ips]
+            for fut in concurrent.futures.as_completed(futs):
+                if self.cancelled:
+                    break
+                fut.result()
+                done_fp += 1
+                if done_fp % 8 == 0 or done_fp == len(host_ips):
+                    pct = 78 + int((done_fp / len(host_ips)) * 20)
+                    emit_progress(pct, f"Phase 3/3: Fingerprinted {done_fp}/{len(host_ips)} hosts...")
+                    emit_hosts(hosts)
+
+        ordered = sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
+        emit_progress(100, f"Scan complete — {len(ordered)} active hosts identified.")
+        return ordered
+
+    # ------------------------------------------------------------------
+    # On-Demand Single-Host Deep Scan
+    # ------------------------------------------------------------------
+    def deep_scan_host(
+        self,
+        host: HostRecord,
+        port_range: str = "1-35000",
+        on_progress: Callable[[int, str], None] | None = None,
+    ) -> HostRecord:
+        self._cancel_event.clear()
+
+        def emit(pct: int, msg: str) -> None:
+            if on_progress:
+                on_progress(pct, msg)
+
+        emit(10, f"Deep scanning {host.ip} (ports {port_range})...")
+        open_ports = self._run_nmap_ports([host.ip], port_range, min_rate=2000)
+        if self.cancelled:
+            return host
+
+        ports = open_ports.get(host.ip, [])
+        # Preserve any previously discovered ports too
+        known = {p["port"]: p for p in ports}
+        for s in host.services:
+            if s.port not in known:
+                known[s.port] = {"port": s.port, "service": s.nmap_svc}
+        merged_ports = [known[p] for p in sorted(known.keys())]
+
+        emit(55, f"Fingerprinting {len(merged_ports)} open ports on {host.ip}...")
+        self._fingerprint_host_services(host, merged_ports)
+
+        # Run lightweight nmap -sV on mystery ports (no HTTP/TLS/banner yet)
+        mystery_ports = [
+            s.port for s in host.services
+            if not s.http and not s.tls and not s.banner and s.port not in (53, 111, 135, 139, 445, 2049)
+        ]
+        if mystery_ports and shutil.which("nmap") and not self.cancelled:
+            emit(80, f"Running nmap service probe on {len(mystery_ports)} mystery port(s)...")
+            pstr = ",".join(str(p) for p in mystery_ports[:15])
+            fd, xml_path = tempfile.mkstemp(prefix="netscan_sv_", suffix=".xml")
+            os.close(fd)
+            try:
+                cmd = ["nmap", "-sT", "-Pn", "-n", "-sV", "--version-light", "-p", pstr, "-oX", xml_path, host.ip]
+                self._run_subprocess(cmd, timeout=45.0)
+                if os.path.exists(xml_path) and os.path.getsize(xml_path) > 0:
+                    tree = ET.parse(xml_path)
+                    for p in tree.getroot().findall(".//port"):
+                        pid = int(p.attrib["portid"])
+                        svc_el = p.find("service")
+                        if svc_el is not None:
+                            prod = svc_el.attrib.get("product", "")
+                            ver = svc_el.attrib.get("version", "")
+                            name = svc_el.attrib.get("name", "")
+                            desc = " ".join(x for x in [prod, ver] if x).strip()
+                            for s in host.services:
+                                if s.port == pid:
+                                    if name:
+                                        s.nmap_svc = name
+                                    if desc and not s.banner:
+                                        s.banner = desc
+            except Exception:
+                pass
+            finally:
+                try:
+                    os.remove(xml_path)
+                except Exception:
+                    pass
+
+        host.deep_scanned = True
+        self.enrich_host_classification(host)
+        emit(100, f"Deep scan of {host.ip} finished ({len(host.services)} open ports).")
+        return host

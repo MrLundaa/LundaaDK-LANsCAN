@@ -1,0 +1,558 @@
+"""Smart right-hand Host Inspector panel with quick actions, custom notes, and full service details."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QColor, QFont
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLayout,
+    QLineEdit,
+    QMenu,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, HostRecord
+from .color_utils import contrast_text, pill_stylesheet
+
+
+class FlowLayout(QLayout):
+    """Simple wrapping flow layout for color-coded discovery evidence pills."""
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 5) -> None:
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(width, test_only=True)
+
+    def setGeometry(self, rect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect.width(), test_only=False, origin=(rect.x(), rect.y()))
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        from PySide6.QtCore import QSize
+        w = 0
+        h = 0
+        for it in self._items:
+            s = it.minimumSize()
+            w = max(w, s.width())
+            h = max(h, s.height())
+        m = self.contentsMargins()
+        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def _do_layout(self, width: int, test_only: bool, origin: tuple[int, int] = (0, 0)) -> int:
+        from PySide6.QtCore import QPoint, QRect
+        m = self.contentsMargins()
+        x = origin[0] + m.left()
+        y = origin[1] + m.top()
+        line_h = 0
+        right_edge = origin[0] + width - m.right()
+
+        for it in self._items:
+            sz = it.sizeHint()
+            next_x = x + sz.width() + self._spacing
+            if next_x - self._spacing > right_edge and line_h > 0:
+                x = origin[0] + m.left()
+                y += line_h + self._spacing
+                next_x = x + sz.width() + self._spacing
+                line_h = 0
+            if not test_only:
+                it.setGeometry(QRect(QPoint(x, y), sz))
+            x = next_x
+            line_h = max(line_h, sz.height())
+        return (y - origin[1]) + line_h + m.bottom()
+
+
+class HostDetailPanel(QWidget):
+    """Rich detail & action inspector for the currently selected host."""
+
+    open_url_requested = Signal(str)
+    ssh_requested = Signal(object)            # HostRecord
+    ping_requested = Signal(object)           # HostRecord
+    deep_scan_requested = Signal(object)      # HostRecord
+    copy_text_requested = Signal(str, str)    # text, label
+    annotation_saved = Signal(object, str, str, str)  # HostRecord, label, notes, category_override
+
+    def __init__(self, get_colors_fn, parent=None) -> None:
+        super().__init__(parent)
+        self._get_colors = get_colors_fn
+        self._host: HostRecord | None = None
+        self._build_ui()
+        self.clear()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(self.scroll)
+
+        self.content = QWidget()
+        self.vbox = QVBoxLayout(self.content)
+        self.vbox.setContentsMargins(10, 8, 10, 10)
+        self.vbox.setSpacing(10)
+        self.scroll.setWidget(self.content)
+
+        # Empty placeholder
+        self.empty_label = QLabel("Select a host in the table to inspect services, DNS records, and quick actions.")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setWordWrap(True)
+        self.empty_label.setStyleSheet("opacity: 0.65; padding: 30px;")
+        self.vbox.addWidget(self.empty_label)
+
+        # Main detail container
+        self.body = QWidget()
+        body_lay = QVBoxLayout(self.body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(10)
+        self.vbox.addWidget(self.body)
+
+        # 1) Header Card
+        self.header_card = QFrame()
+        self.header_card.setFrameShape(QFrame.Shape.StyledPanel)
+        hc_lay = QVBoxLayout(self.header_card)
+        hc_lay.setContentsMargins(10, 10, 10, 10)
+        hc_lay.setSpacing(6)
+
+        title_row = QHBoxLayout()
+        self.name_label = QLabel()
+        f = QFont()
+        f.setPointSize(13)
+        f.setBold(True)
+        self.name_label.setFont(f)
+        self.name_label.setWordWrap(True)
+        self.name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        title_row.addWidget(self.name_label, 1)
+
+        self.status_pill = QLabel()
+        self.status_pill.setVisible(False)
+        title_row.addWidget(self.status_pill, 0, Qt.AlignmentFlag.AlignTop)
+        hc_lay.addLayout(title_row)
+
+        meta_grid = QGridLayout()
+        meta_grid.setVerticalSpacing(4)
+        meta_grid.setHorizontalSpacing(8)
+        self.ip_val = QLabel()
+        self.ip_val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.mac_val = QLabel()
+        self.mac_val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.vendor_val = QLabel()
+        self.vendor_val.setWordWrap(True)
+        self.vendor_val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.cat_pill = QLabel()
+        self.cat_pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
+        meta_grid.addWidget(QLabel("<b>IP:</b>"), 0, 0)
+        meta_grid.addWidget(self.ip_val, 0, 1)
+        meta_grid.addWidget(QLabel("<b>MAC:</b>"), 1, 0)
+        meta_grid.addWidget(self.mac_val, 1, 1)
+        meta_grid.addWidget(QLabel("<b>Vendor:</b>"), 2, 0)
+        meta_grid.addWidget(self.vendor_val, 2, 1)
+        meta_grid.addWidget(QLabel("<b>Category:</b>"), 3, 0)
+        meta_grid.addWidget(self.cat_pill, 3, 1, Qt.AlignmentFlag.AlignLeft)
+        meta_grid.setColumnStretch(1, 1)
+        hc_lay.addLayout(meta_grid)
+
+        self.diff_banner = QLabel()
+        self.diff_banner.setWordWrap(True)
+        self.diff_banner.setVisible(False)
+        hc_lay.addWidget(self.diff_banner)
+
+        body_lay.addWidget(self.header_card)
+
+        # 2) Quick Action Buttons
+        actions_frame = QFrame()
+        actions_frame.setFrameShape(QFrame.Shape.StyledPanel)
+        act_grid = QGridLayout(actions_frame)
+        act_grid.setContentsMargins(8, 8, 8, 8)
+        act_grid.setSpacing(6)
+
+        self.web_btn = QPushButton("Open Web UI")
+        self.web_btn.clicked.connect(self._on_web_clicked)
+        self.ssh_btn = QPushButton("SSH (Konsole)")
+        self.ssh_btn.clicked.connect(lambda: self._host and self.ssh_requested.emit(self._host))
+        self.ping_btn = QPushButton("Ping")
+        self.ping_btn.clicked.connect(lambda: self._host and self.ping_requested.emit(self._host))
+        self.deep_btn = QPushButton("Deep Scan (1-35k)")
+        self.deep_btn.clicked.connect(lambda: self._host and self.deep_scan_requested.emit(self._host))
+        self.copy_ip_btn = QPushButton("Copy IP")
+        self.copy_ip_btn.clicked.connect(lambda: self._host and self.copy_text_requested.emit(self._host.ip, "IP"))
+        self.copy_mac_btn = QPushButton("Copy MAC")
+        self.copy_mac_btn.clicked.connect(lambda: self._host and self.copy_text_requested.emit(self._host.mac, "MAC"))
+
+        act_grid.addWidget(self.web_btn, 0, 0)
+        act_grid.addWidget(self.ssh_btn, 0, 1)
+        act_grid.addWidget(self.ping_btn, 1, 0)
+        act_grid.addWidget(self.deep_btn, 1, 1)
+        act_grid.addWidget(self.copy_ip_btn, 2, 0)
+        act_grid.addWidget(self.copy_mac_btn, 2, 1)
+        body_lay.addWidget(actions_frame)
+
+        # 3) Discovery Evidence Badges + DNS Warning
+        disc_box = QFrame()
+        disc_box.setFrameShape(QFrame.Shape.StyledPanel)
+        disc_lay = QVBoxLayout(disc_box)
+        disc_lay.setContentsMargins(8, 8, 8, 8)
+        disc_lay.setSpacing(6)
+        disc_lay.addWidget(QLabel("<b>Discovery Sources</b>"))
+
+        self.pills_container = QWidget()
+        self.pills_flow = FlowLayout(self.pills_container, margin=0, spacing=5)
+        disc_lay.addWidget(self.pills_container)
+
+        self.dns_warn = QLabel()
+        self.dns_warn.setWordWrap(True)
+        self.dns_warn.setVisible(False)
+        disc_lay.addWidget(self.dns_warn)
+        body_lay.addWidget(disc_box)
+
+        # 4) Tabs: Ports & Services | Protocol Evidence | Label & Notes
+        self.tabs = QTabWidget()
+
+        # Tab A: Open Ports & Services
+        ports_tab = QWidget()
+        pt_lay = QVBoxLayout(ports_tab)
+        pt_lay.setContentsMargins(4, 6, 4, 4)
+        self.ports_table = QTableWidget(0, 3)
+        self.ports_table.setHorizontalHeaderLabels(["Port", "Service", "Details / Title / Cert"])
+        self.ports_table.verticalHeader().setVisible(False)
+        self.ports_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.ports_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.ports_table.setAlternatingRowColors(True)
+        self.ports_table.setMinimumHeight(180)
+        ph = self.ports_table.horizontalHeader()
+        ph.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        ph.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        ph.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.ports_table.doubleClicked.connect(self._on_port_double_clicked)
+        pt_lay.addWidget(self.ports_table)
+        pt_hint = QLabel("<small style='opacity:0.7'>Tip: Double-click an HTTP/HTTPS port to open it in your browser.</small>")
+        pt_lay.addWidget(pt_hint)
+        self.tabs.addTab(ports_tab, "Ports & Services")
+
+        # Tab B: Protocol Details (DNS, mDNS, SSDP, UBNT, Cast, Cockpit)
+        proto_tab = QWidget()
+        pr_lay = QVBoxLayout(proto_tab)
+        pr_lay.setContentsMargins(4, 6, 4, 4)
+        self.proto_text = QPlainTextEdit()
+        self.proto_text.setReadOnly(True)
+        self.proto_text.setMinimumHeight(190)
+        mono = QFont("Monospace", 9)
+        mono.setStyleHint(QFont.StyleHint.TypeWriter)
+        self.proto_text.setFont(mono)
+        pr_lay.addWidget(self.proto_text)
+        self.tabs.addTab(proto_tab, "Protocol Details")
+
+        # Tab C: Custom Label, Category Override & Notes
+        notes_tab = QWidget()
+        nt_lay = QVBoxLayout(notes_tab)
+        nt_lay.setContentsMargins(6, 8, 6, 6)
+        nt_lay.setSpacing(6)
+
+        nt_lay.addWidget(QLabel("Custom Name / Label:"))
+        self.label_edit = QLineEdit()
+        self.label_edit.setPlaceholderText("e.g. Living Room Switch, Proxmox Media LXC...")
+        nt_lay.addWidget(self.label_edit)
+
+        nt_lay.addWidget(QLabel("Category Override:"))
+        self.cat_combo = QComboBox()
+        self.cat_combo.addItem("Auto-detect", "")
+        for key, lbl in CATEGORIES:
+            self.cat_combo.addItem(lbl, key)
+        nt_lay.addWidget(self.cat_combo)
+
+        nt_lay.addWidget(QLabel("Notes:"))
+        self.notes_edit = QPlainTextEdit()
+        self.notes_edit.setPlaceholderText("Add notes, credentials hint, rack location, VM ID...")
+        self.notes_edit.setMaximumHeight(110)
+        nt_lay.addWidget(self.notes_edit)
+
+        save_row = QHBoxLayout()
+        self.save_note_btn = QPushButton("Save Label & Notes")
+        self.save_note_btn.clicked.connect(self._on_save_notes)
+        self.saved_feedback = QLabel()
+        save_row.addWidget(self.save_note_btn)
+        save_row.addWidget(self.saved_feedback, 1)
+        nt_lay.addLayout(save_row)
+        nt_lay.addStretch()
+
+        self.tabs.addTab(notes_tab, "Label && Notes")
+        body_lay.addWidget(self.tabs, 1)
+        self.vbox.addStretch()
+
+    def clear(self) -> None:
+        self._host = None
+        self.empty_label.setVisible(True)
+        self.body.setVisible(False)
+
+    def set_deep_scan_busy(self, busy: bool) -> None:
+        self.deep_btn.setEnabled(not busy and self._host is not None)
+        self.deep_btn.setText("Deep Scanning..." if busy else "Deep Scan (1-35k)")
+
+    def focus_notes_tab(self) -> None:
+        self.tabs.setCurrentIndex(2)
+        self.label_edit.setFocus()
+
+    def set_host(self, host: HostRecord | None) -> None:
+        if host is None:
+            self.clear()
+            return
+        self._host = host
+        self.empty_label.setVisible(False)
+        self.body.setVisible(True)
+        self.saved_feedback.setText("")
+
+        colors = self._get_colors()
+        cat_hex = colors["categories"].get(host.category, "#6b7280")
+
+        # Accent border on header card
+        self.header_card.setStyleSheet(f"QFrame {{ border-left: 5px solid {cat_hex}; }}")
+
+        title = host.display_name()
+        if host.custom_label and host.best_name and host.custom_label != host.best_name:
+            self.name_label.setText(f"{title}<br><small style='opacity:0.7'>Detected: {host.best_name}</small>")
+        else:
+            self.name_label.setText(title)
+
+        self.ip_val.setText(f"<code>{host.ip}</code>")
+        self.mac_val.setText(f"<code>{host.mac or '—'}</code>")
+        self.vendor_val.setText(host.vendor or "—")
+
+        cat_lbl = CATEGORY_LABELS.get(host.category, host.category)
+        self.cat_pill.setText(cat_lbl)
+        self.cat_pill.setStyleSheet(pill_stylesheet(cat_hex, subtle=False))
+
+        # Status badge & diff details
+        if host.diff_status in ("new", "changed", "offline"):
+            st_hex = colors["status"].get(host.diff_status, "#6b7280")
+            self.status_pill.setText(host.diff_status.upper())
+            self.status_pill.setStyleSheet(pill_stylesheet(st_hex, subtle=False))
+            self.status_pill.setVisible(True)
+            if host.diff_details:
+                self.diff_banner.setText(f"<b>Change:</b> {host.diff_details}")
+                self.diff_banner.setStyleSheet(pill_stylesheet(st_hex, subtle=True))
+                self.diff_banner.setVisible(True)
+            else:
+                self.diff_banner.setVisible(False)
+        else:
+            self.status_pill.setVisible(False)
+            self.diff_banner.setVisible(False)
+
+        # Quick Action states
+        urls = host.web_urls()
+        self.web_btn.setMenu(None)
+        if not urls:
+            self.web_btn.setEnabled(False)
+            self.web_btn.setText("No Web UI")
+        elif len(urls) == 1:
+            self.web_btn.setEnabled(True)
+            self.web_btn.setText("Open Web UI")
+            self.web_btn.setToolTip(urls[0][1])
+        else:
+            self.web_btn.setEnabled(True)
+            self.web_btn.setText(f"Web UIs ({len(urls)})")
+            menu = QMenu(self.web_btn)
+            for lbl, url in urls:
+                act = QAction(f"{lbl}  ({url})", menu)
+                act.triggered.connect(lambda _=False, u=url: self.open_url_requested.emit(u))
+                menu.addAction(act)
+            self.web_btn.setMenu(menu)
+
+        self.ssh_btn.setEnabled(host.diff_status != "offline")
+        self.ssh_btn.setText(f"SSH (:{host.ssh_port()})" if host.has_ssh() else "SSH (Try :22)")
+        self.ping_btn.setEnabled(True)
+        self.deep_btn.setEnabled(host.diff_status != "offline")
+        self.copy_mac_btn.setEnabled(bool(host.mac))
+
+        # Discovery Evidence Pills
+        while self.pills_flow.count():
+            item = self.pills_flow.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+
+        tags = host.discovery_tags or ["arp_only"]
+        for tag in tags:
+            t_hex = colors["discoveries"].get(tag, "#6b7280")
+            lbl = QLabel(DISCOVERY_LABELS.get(tag, tag))
+            lbl.setStyleSheet(pill_stylesheet(t_hex, subtle=False))
+            self.pills_flow.addWidget(lbl)
+
+        if host.dns_mismatch:
+            warn_hex = colors["discoveries"].get("dns_mismatch", "#fb923c")
+            self.dns_warn.setText("⚠ Reverse DNS mismatch detected across your local DNS servers (see Protocol Details).")
+            self.dns_warn.setStyleSheet(pill_stylesheet(warn_hex, subtle=True))
+            self.dns_warn.setVisible(True)
+        else:
+            self.dns_warn.setVisible(False)
+
+        # Ports & Services Table
+        self.ports_table.setRowCount(len(host.services))
+        for r, s in enumerate(host.services):
+            p_item = QTableWidgetItem(str(s.port))
+            p_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            svc_name = s.nmap_svc or (s.http.get("scheme", "") if s.http else "")
+            s_item = QTableWidgetItem(svc_name)
+
+            details: list[str] = []
+            url_for_row = ""
+            if s.http:
+                scheme = s.http.get("scheme", "http")
+                default_p = (scheme == "http" and s.port == 80) or (scheme == "https" and s.port == 443)
+                url_for_row = f"{scheme}://{host.ip}" if default_p else f"{scheme}://{host.ip}:{s.port}"
+                if s.http.get("hints"):
+                    details.append(f"[{', '.join(s.http['hints'])}]")
+                if s.http.get("title"):
+                    details.append(f"Title: {s.http['title']}")
+                if s.http.get("server"):
+                    details.append(f"Server: {s.http['server']}")
+                if s.http.get("location"):
+                    details.append(f"→ {s.http['location']}")
+            if s.tls:
+                cn = s.tls.get("cn", "")
+                sans = s.tls.get("sans", [])
+                if cn:
+                    details.append(f"TLS CN={cn}")
+                if sans:
+                    details.append(f"SAN={','.join(sans[:3])}")
+            if s.banner:
+                details.append(s.banner)
+
+            d_item = QTableWidgetItem(" | ".join(details) if details else "open")
+            d_item.setToolTip("\n".join(details))
+            p_item.setData(Qt.ItemDataRole.UserRole, url_for_row)
+
+            self.ports_table.setItem(r, 0, p_item)
+            self.ports_table.setItem(r, 1, s_item)
+            self.ports_table.setItem(r, 2, d_item)
+
+        self.tabs.setTabText(0, f"Ports ({len(host.services)})")
+
+        # Protocol Details text
+        self.proto_text.setPlainText(self._format_protocol_details(host))
+
+        # Annotations fields
+        self.label_edit.setText(host.custom_label)
+        self.notes_edit.setPlainText(host.notes)
+        self.cat_combo.setCurrentIndex(0)  # Default Auto unless overridden
+
+    def _on_web_clicked(self) -> None:
+        if not self._host:
+            return
+        urls = self._host.web_urls()
+        if len(urls) == 1:
+            self.open_url_requested.emit(urls[0][1])
+
+    def _on_port_double_clicked(self, index) -> None:
+        row = index.row()
+        item = self.ports_table.item(row, 0)
+        if item:
+            url = item.data(Qt.ItemDataRole.UserRole)
+            if url:
+                self.open_url_requested.emit(url)
+
+    def _on_save_notes(self) -> None:
+        if not self._host:
+            return
+        lbl = self.label_edit.text()
+        notes = self.notes_edit.toPlainText()
+        cat_ov = self.cat_combo.currentData() or ""
+        self.annotation_saved.emit(self._host, lbl, notes, cat_ov)
+        self.saved_feedback.setText("Saved!")
+
+    @staticmethod
+    def _format_protocol_details(h: HostRecord) -> str:
+        lines: list[str] = [
+            f"Probe: {h.probe_method or 'none'}   |   ARP State: {h.arp_state or '—'}   |   Deep Scanned: {'Yes' if h.deep_scanned else 'No'}",
+            "",
+        ]
+        if h.ptr:
+            lines.append("[Reverse DNS / PTR]")
+            for k, vals in h.ptr.items():
+                lines.append(f"  {k}: {', '.join(vals)}")
+            lines.append("")
+        if h.avahi or h.mdns:
+            lines.append("[mDNS / Avahi]")
+            if h.avahi:
+                lines.append(f"  avahi-resolve: {h.avahi}")
+            for hn in h.mdns.get("hostnames", []):
+                lines.append(f"  hostname: {hn}")
+            for svc in h.mdns.get("services", []):
+                lines.append(f"  • {svc.get('name')} ({svc.get('type')}:{svc.get('port')})")
+                kv = svc.get("kv") or {}
+                if kv:
+                    kv_s = ", ".join(f"{k}={v}" for k, v in list(kv.items())[:8])
+                    lines.append(f"      {kv_s}")
+            lines.append("")
+        if h.cast:
+            lines.append("[Google Cast (:8008)]")
+            for k, v in h.cast.items():
+                if v:
+                    lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.ubnt:
+            lines.append("[Ubiquiti Discovery (UDP 10001)]")
+            for k, v in h.ubnt.items():
+                lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.cockpit:
+            lines.append("[Cockpit (:9090)]")
+            for k, v in h.cockpit.items():
+                lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.klipper:
+            lines.append("[Klipper / Moonraker]")
+            for k, v in h.klipper.items():
+                lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.netbios:
+            lines.append(f"[NetBIOS / SMB]\n  {', '.join(h.netbios)}\n")
+        if h.ssdp:
+            lines.append("[SSDP / UPnP]")
+            for fn in h.ssdp.get("friendly", []):
+                lines.append(f"  device: {fn}")
+            for srv in h.ssdp.get("servers", []):
+                lines.append(f"  server: {srv}")
+            lines.append("")
+        return "\n".join(lines).strip()

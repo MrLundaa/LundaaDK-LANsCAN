@@ -1,0 +1,1028 @@
+"""Main PySide6 window for NetScan — intuitive, fast, color-coded LAN scanner."""
+
+from __future__ import annotations
+
+import datetime
+import ipaddress
+import os
+import shutil
+import subprocess
+from typing import Any
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QUrl
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSplitter,
+    QStatusBar,
+    QTableView,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..exporters import export_csv, export_json, export_markdown
+from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, HostRecord, NetworkInterfaceInfo, ScanConfig
+from ..network_env import detect_interfaces
+from ..storage import StorageManager
+from .color_utils import (
+    AccentIPDelegate,
+    CategoryPillDelegate,
+    DiscoveryBadgesDelegate,
+    StatusBadgeDelegate,
+    contrast_text,
+    qcolor_with_alpha,
+)
+from .colors_dialog import ColorsDialog
+from .history_dialog import HistoryDialog
+from .host_detail import HostDetailPanel
+from .workers import DeepScanWorker, FullScanWorker
+
+
+COLUMNS = [
+    "IP Address",
+    "Name / Label",
+    "Category",
+    "Vendor",
+    "MAC Address",
+    "Discoveries",
+    "Ports & Services",
+    "Status",
+]
+
+
+class HostTableModel(QAbstractTableModel):
+    def __init__(self, get_colors_fn, get_tint_fn, parent=None) -> None:
+        super().__init__(parent)
+        self._hosts: list[HostRecord] = []
+        self._get_colors = get_colors_fn
+        self._get_tint = get_tint_fn  # returns (mode, alpha)
+
+    def set_hosts(self, hosts: list[HostRecord]) -> None:
+        self.beginResetModel()
+        self._hosts = list(hosts)
+        self.endResetModel()
+
+    def host_at(self, row: int) -> HostRecord | None:
+        if 0 <= row < len(self._hosts):
+            return self._hosts[row]
+        return None
+
+    def update_host(self, updated: HostRecord) -> None:
+        for idx, h in enumerate(self._hosts):
+            if h.ip == updated.ip:
+                self._hosts[idx] = updated
+                top_left = self.index(idx, 0)
+                bottom_right = self.index(idx, len(COLUMNS) - 1)
+                self.dataChanged.emit(top_left, bottom_right)
+                return
+
+    def refresh_visuals(self) -> None:
+        if self._hosts:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(self._hosts) - 1, len(COLUMNS) - 1),
+            )
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._hosts)
+
+    def columnCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return COLUMNS[section]
+        return None
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._hosts)):
+            return None
+        h = self._hosts[index.row()]
+        col = index.column()
+
+        # Custom roles for delegates & sorting
+        if role == Qt.ItemDataRole.UserRole:
+            if col == 0:
+                try:
+                    return int(ipaddress.IPv4Address(h.ip))
+                except ValueError:
+                    return 0
+            if col == 6:
+                return len(h.services)
+            return str(self.data(index, Qt.ItemDataRole.DisplayRole) or "").lower()
+        if role == Qt.ItemDataRole.UserRole + 1:
+            return h.category
+        if role == Qt.ItemDataRole.UserRole + 2:
+            return h.diff_status
+        if role == Qt.ItemDataRole.UserRole + 3:
+            return h.discovery_tags
+        if role == Qt.ItemDataRole.UserRole + 4:
+            return h
+
+        # Subtle row tinting (user customizable!)
+        if role == Qt.ItemDataRole.BackgroundRole:
+            mode, alpha = self._get_tint()
+            if mode == "subtle" and alpha > 0:
+                colors = self._get_colors()
+                if h.diff_status in ("new", "changed", "offline"):
+                    hex_c = colors["status"].get(h.diff_status, "#6b7280")
+                    return QBrush(qcolor_with_alpha(hex_c, min(95, alpha + 12)))
+                hex_c = colors["categories"].get(h.category, "#6b7280")
+                return QBrush(qcolor_with_alpha(hex_c, alpha))
+            return None
+
+        if role == Qt.ItemDataRole.FontRole:
+            if col == 4:
+                f = QFont("Monospace")
+                f.setStyleHint(QFont.StyleHint.TypeWriter)
+                return f
+            if col == 1 and h.custom_label:
+                f = QFont()
+                f.setBold(True)
+                return f
+
+        if role == Qt.ItemDataRole.ForegroundRole and h.diff_status == "offline":
+            return QBrush(QColor(150, 150, 150, 170))
+
+        if role == Qt.ItemDataRole.ToolTipRole:
+            if col == 5:
+                return "Discovered via: " + ", ".join(DISCOVERY_LABELS.get(t, t) for t in h.discovery_tags)
+            if col == 6:
+                ports_s = ", ".join(str(p) for p in h.open_ports_list()) or "None"
+                return f"Open ports: {ports_s}\n{h.summary}"
+            if col == 7 and h.diff_details:
+                return h.diff_details
+            if h.notes:
+                return f"Notes: {h.notes}"
+            return None
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            if col == 0:
+                return h.ip
+            if col == 1:
+                name = h.display_name()
+                if h.notes:
+                    return f"{name}  📝"
+                return name
+            if col == 2:
+                return CATEGORY_LABELS.get(h.category, h.category)
+            if col == 3:
+                return h.vendor or "—"
+            if col == 4:
+                return h.mac or "—"
+            if col == 5:
+                return ", ".join(h.discovery_tags)
+            if col == 6:
+                ports = h.open_ports_list()
+                p_str = ", ".join(str(p) for p in ports[:7])
+                if len(ports) > 7:
+                    p_str += f" (+{len(ports) - 7})"
+                if p_str and h.summary:
+                    return f"[{p_str}]  {h.summary}"
+                return h.summary or (f"[{p_str}]" if p_str else "—")
+            if col == 7:
+                return h.diff_status
+        return None
+
+
+class HostFilterProxy(QSortFilterProxyModel):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.search_text = ""
+        self.category_filter = "all"
+        self.only_web = False
+        self.only_ssh = False
+        self.only_dns_mismatch = False
+        self.only_changes = False
+        self.show_offline = True
+
+    def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:
+        lv = self.sourceModel().data(left, Qt.ItemDataRole.UserRole)
+        rv = self.sourceModel().data(right, Qt.ItemDataRole.UserRole)
+        try:
+            return lv < rv
+        except TypeError:
+            return str(lv) < str(rv)
+
+    def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
+        idx = self.sourceModel().index(source_row, 0, source_parent)
+        h: HostRecord | None = self.sourceModel().data(idx, Qt.ItemDataRole.UserRole + 4)
+        if h is None:
+            return False
+
+        if not self.show_offline and h.diff_status == "offline":
+            return False
+        if self.category_filter != "all" and h.category != self.category_filter:
+            return False
+        if self.only_web and not h.web_urls():
+            return False
+        if self.only_ssh and not h.has_ssh():
+            return False
+        if self.only_dns_mismatch and not h.dns_mismatch:
+            return False
+        if self.only_changes and h.diff_status == "online":
+            return False
+
+        if self.search_text:
+            q = self.search_text.lower()
+            ports_s = " ".join(str(p) for p in h.open_ports_list())
+            ptrs_s = " ".join(v for vals in h.ptr.values() for v in vals)
+            blob = " ".join([
+                h.ip, h.display_name(), h.best_name, h.custom_label,
+                h.vendor, h.mac, h.summary, h.notes, h.avahi,
+                " ".join(h.netbios), ptrs_s, ports_s,
+                " ".join(h.discovery_tags), CATEGORY_LABELS.get(h.category, ""),
+            ]).lower()
+            if q not in blob:
+                return False
+        return True
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, icon_path: str = "") -> None:
+        super().__init__()
+        self.setWindowTitle("LundaaDK-LANsCAN — Smart Network Scanner")
+        self.resize(1440, 840)
+        if icon_path and os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+
+        self.storage = StorageManager()
+        self.interfaces: list[NetworkInterfaceInfo] = detect_interfaces()
+        self.hosts: list[HostRecord] = []
+        self.baseline_hosts: list[HostRecord] = []
+        self.baseline_id: str | None = None
+        self.last_scan_info: str = ""
+
+        self._scan_worker: FullScanWorker | None = None
+        self._deep_worker: DeepScanWorker | None = None
+        self._cat_buttons: dict[str, QPushButton] = {}
+
+        self._build_ui()
+        self._populate_interfaces()
+        self._load_initial_snapshot()
+        self._refresh_category_chips()
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(10, 8, 10, 6)
+        root.setSpacing(8)
+
+        # ---- Row 1: Top Command Bar ----
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(8)
+
+        top_bar.addWidget(QLabel("<b>Interface:</b>"))
+        self.iface_combo = QComboBox()
+        self.iface_combo.setMinimumWidth(140)
+        self.iface_combo.currentIndexChanged.connect(self._on_iface_changed)
+        top_bar.addWidget(self.iface_combo)
+
+        top_bar.addWidget(QLabel("<b>Target:</b>"))
+        self.target_edit = QLineEdit()
+        self.target_edit.setPlaceholderText("10.10.0.1-10.10.0.254 or 10.10.0.0/24")
+        self.target_edit.setMinimumWidth(200)
+        self.target_edit.returnPressed.connect(self._on_scan_clicked)
+        top_bar.addWidget(self.target_edit, 1)
+
+        top_bar.addWidget(QLabel("<b>Mode:</b>"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("Full Smart Scan", "full")
+        self.mode_combo.addItem("Quick Discovery (Fast)", "quick")
+        self.mode_combo.addItem("Deep Scan (1–35000)", "deep")
+        saved_mode = self.storage.settings.get("last_scan_mode", "full")
+        mi = self.mode_combo.findData(saved_mode)
+        if mi >= 0:
+            self.mode_combo.setCurrentIndex(mi)
+        top_bar.addWidget(self.mode_combo)
+
+        self.scan_btn = QPushButton("  Scan Network  ")
+        self.scan_btn.setMinimumHeight(32)
+        self.scan_btn.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
+            "border-radius: 6px; padding: 4px 14px; }"
+            "QPushButton:hover { background-color: #1d4ed8; }"
+        )
+        self.scan_btn.clicked.connect(self._on_scan_clicked)
+        top_bar.addWidget(self.scan_btn)
+
+        # Divider
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setFrameShadow(QFrame.Shadow.Sunken)
+        top_bar.addWidget(sep)
+
+        self.colors_btn = QPushButton("Colors")
+        self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, and diff badges")
+        self.colors_btn.clicked.connect(self._on_open_colors)
+        top_bar.addWidget(self.colors_btn)
+
+        self.history_btn = QPushButton("History / Diff")
+        self.history_btn.setToolTip("Browse saved scans and compare against a baseline")
+        self.history_btn.clicked.connect(self._on_open_history)
+        top_bar.addWidget(self.history_btn)
+
+        self.export_btn = QToolButton()
+        self.export_btn.setText("Export ▾")
+        self.export_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.export_btn.setMinimumHeight(28)
+        exp_menu = QMenu(self.export_btn)
+        exp_menu.addAction("Export Markdown Report (.md)", lambda: self._on_export("md"))
+        exp_menu.addAction("Export CSV Spreadsheet (.csv)", lambda: self._on_export("csv"))
+        exp_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
+        self.export_btn.setMenu(exp_menu)
+        top_bar.addWidget(self.export_btn)
+
+        root.addLayout(top_bar)
+
+        # ---- Row 2: Progress Bar (hidden when idle) ----
+        self.progress_frame = QFrame()
+        self.progress_frame.setVisible(False)
+        pf_lay = QHBoxLayout(self.progress_frame)
+        pf_lay.setContentsMargins(0, 0, 0, 0)
+        pf_lay.setSpacing(10)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFixedWidth(220)
+        self.progress_bar.setFixedHeight(16)
+        self.progress_label = QLabel("")
+        pf_lay.addWidget(self.progress_bar)
+        pf_lay.addWidget(self.progress_label, 1)
+        root.addWidget(self.progress_frame)
+
+        # ---- Row 3: Smart Color-Coded Category Chips & Filter Bar ----
+        chips_row = QHBoxLayout()
+        chips_row.setSpacing(6)
+
+        all_btn = QPushButton("All (0)")
+        all_btn.setCheckable(True)
+        all_btn.setChecked(True)
+        all_btn.clicked.connect(lambda: self._select_category("all"))
+        self._cat_buttons["all"] = all_btn
+        chips_row.addWidget(all_btn)
+
+        for key, label in CATEGORIES:
+            btn = QPushButton(f"{label} (0)")
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _=False, k=key: self._select_category(k))
+            self._cat_buttons[key] = btn
+            chips_row.addWidget(btn)
+
+        chips_row.addStretch()
+        root.addLayout(chips_row)
+
+        # ---- Row 4: Search + Smart Quick Toggles ----
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(10)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Filter by IP, hostname, label, vendor, MAC, port, service, or notes...")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._on_filter_changed)
+        filter_row.addWidget(self.search_edit, 1)
+
+        self.chk_web = QCheckBox("Web UI")
+        self.chk_web.toggled.connect(self._on_filter_changed)
+        self.chk_ssh = QCheckBox("SSH")
+        self.chk_ssh.toggled.connect(self._on_filter_changed)
+        self.chk_dns_warn = QCheckBox("DNS Mismatch")
+        self.chk_dns_warn.toggled.connect(self._on_filter_changed)
+        self.chk_changes = QCheckBox("New / Changed")
+        self.chk_changes.toggled.connect(self._on_filter_changed)
+        self.chk_offline = QCheckBox("Show Offline")
+        self.chk_offline.setChecked(bool(self.storage.settings.get("show_offline_hosts", True)))
+        self.chk_offline.toggled.connect(self._on_offline_toggled)
+
+        for chk in (self.chk_web, self.chk_ssh, self.chk_dns_warn, self.chk_changes, self.chk_offline):
+            filter_row.addWidget(chk)
+
+        root.addLayout(filter_row)
+
+        # ---- Row 5: Main Splitter (Host Table + Smart Detail Inspector) ----
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        self.table_model = HostTableModel(
+            get_colors_fn=self.storage.get_colors,
+            get_tint_fn=lambda: (
+                self.storage.settings.get("row_tint_mode", "subtle"),
+                int(self.storage.settings.get("row_tint_alpha", 32)),
+            ),
+            parent=self,
+        )
+        self.proxy_model = HostFilterProxy(self)
+        self.proxy_model.setSourceModel(self.table_model)
+
+        self.table = QTableView()
+        self.table.setModel(self.proxy_model)
+        self.table.setSortingEnabled(True)
+        self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+        self.table.setAlternatingRowColors(False)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
+        self.table.doubleClicked.connect(self._on_table_double_click)
+        self.table.selectionModel().currentRowChanged.connect(self._on_row_selected)
+
+        # Attach custom color-coded delegates
+        self.table.setItemDelegateForColumn(
+            0,
+            AccentIPDelegate(
+                self.storage.get_colors,
+                lambda: self.storage.settings.get("row_tint_mode", "subtle"),
+                self.table,
+            ),
+        )
+        self.table.setItemDelegateForColumn(2, CategoryPillDelegate(self.storage.get_colors, self.table))
+        self.table.setItemDelegateForColumn(5, DiscoveryBadgesDelegate(self.storage.get_colors, self.table))
+        self.table.setItemDelegateForColumn(7, StatusBadgeDelegate(self.storage.get_colors, self.table))
+
+        hdr = self.table.horizontalHeader()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+
+        self.table.setColumnWidth(0, 112)
+        self.table.setColumnWidth(1, 175)
+        self.table.setColumnWidth(2, 132)
+        self.table.setColumnWidth(3, 145)
+        self.table.setColumnWidth(4, 132)
+        self.table.setColumnWidth(5, 165)
+
+        splitter.addWidget(self.table)
+
+        # Right-hand inspector
+        self.detail_panel = HostDetailPanel(self.storage.get_colors, self)
+        self.detail_panel.setMinimumWidth(340)
+        self.detail_panel.open_url_requested.connect(self._open_url)
+        self.detail_panel.ssh_requested.connect(self._launch_ssh)
+        self.detail_panel.ping_requested.connect(self._launch_ping)
+        self.detail_panel.deep_scan_requested.connect(self._start_deep_scan)
+        self.detail_panel.copy_text_requested.connect(self._copy_to_clipboard)
+        self.detail_panel.annotation_saved.connect(self._on_annotation_saved)
+        splitter.addWidget(self.detail_panel)
+
+        splitter.setSizes([1040, 380])
+        root.addWidget(splitter, 1)
+
+        # Status bar
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_left = QLabel("Ready.")
+        self.status_right = QLabel("")
+        self.status_bar.addWidget(self.status_left, 1)
+        self.status_bar.addPermanentWidget(self.status_right)
+
+    # ------------------------------------------------------------------
+    # Interface Setup & Initial Load
+    # ------------------------------------------------------------------
+    def _populate_interfaces(self) -> None:
+        self.iface_combo.clear()
+        if not self.interfaces:
+            self.iface_combo.addItem("Manual", None)
+            self.target_edit.setText("192.168.1.1-192.168.1.254")
+            return
+        for info in self.interfaces:
+            self.iface_combo.addItem(f"{info.name} ({info.ip}/{info.prefixlen})", info)
+        self._on_iface_changed(0)
+
+    def _on_iface_changed(self, idx: int) -> None:
+        info: NetworkInterfaceInfo | None = self.iface_combo.itemData(idx)
+        if info:
+            self.target_edit.setText(info.range_str)
+            dns_s = ", ".join(info.dns_servers) if info.dns_servers else "system"
+            self.status_right.setText(f"GW: {info.gateway or '—'}  |  DNS: {dns_s}")
+
+    def _load_initial_snapshot(self) -> None:
+        loaded = self.storage.load_latest_snapshot()
+        if not loaded:
+            self.status_left.setText("Click 'Scan Network' to discover devices on your LAN.")
+            return
+        meta, hosts = loaded
+        self.hosts = hosts
+        self.baseline_hosts = list(hosts)
+        self.baseline_id = meta.get("id")
+        self.table_model.set_hosts(self.hosts)
+        ts = meta.get("timestamp", "").replace("T", " ")
+        self.last_scan_info = f"Loaded last scan ({ts}, {len(hosts)} hosts)"
+        self._update_status_summary()
+
+    # ------------------------------------------------------------------
+    # Scanning & Deep Scanning
+    # ------------------------------------------------------------------
+    def _on_scan_clicked(self) -> None:
+        if self._scan_worker and self._scan_worker.isRunning():
+            self._scan_worker.cancel()
+            self.progress_label.setText("Stopping scan...")
+            return
+
+        target = self.target_edit.text().strip()
+        if not target:
+            QMessageBox.warning(self, "Target Required", "Please enter an IP range or CIDR subnet.")
+            return
+
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        mode = self.mode_combo.currentData()
+        self.storage.settings["last_scan_mode"] = mode
+        self.storage.save_settings()
+
+        # Keep current online hosts as diff baseline if none explicitly picked
+        if self.hosts and not self.baseline_hosts:
+            self.baseline_hosts = [h for h in self.hosts if h.diff_status != "offline"]
+
+        cfg = ScanConfig(
+            target_range=target,
+            interface=info.name if info else "",
+            local_ip=info.ip if info else "",
+            local_mac=info.mac if info else "",
+            local_hostname=info.local_hostname if info else "",
+            gateway_ip=info.gateway if info else "",
+            dns_servers=list(info.dns_servers) if info else [],
+            mode=mode,
+        )
+
+        self.progress_frame.setVisible(True)
+        self.progress_bar.setValue(2)
+        self.progress_label.setText("Starting network scan...")
+        self.scan_btn.setText("  Stop Scan  ")
+        self.scan_btn.setStyleSheet(
+            "QPushButton { background-color: #dc2626; color: #ffffff; font-weight: 700; "
+            "border-radius: 6px; padding: 4px 14px; }"
+            "QPushButton:hover { background-color: #b91c1c; }"
+        )
+
+        self._scan_worker = FullScanWorker(cfg, self)
+        self._scan_worker.progress.connect(self._on_scan_progress)
+        self._scan_worker.hosts_updated.connect(self._on_scan_hosts_intermediate)
+        self._scan_worker.finished_scan.connect(self._on_scan_finished)
+        self._scan_worker.error.connect(self._on_scan_error)
+        self._scan_worker.start()
+
+    def _reset_scan_button(self) -> None:
+        self.scan_btn.setText("  Scan Network  ")
+        self.scan_btn.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
+            "border-radius: 6px; padding: 4px 14px; }"
+            "QPushButton:hover { background-color: #1d4ed8; }"
+        )
+
+    def _on_scan_progress(self, pct: int, msg: str) -> None:
+        self.progress_bar.setValue(pct)
+        self.progress_label.setText(msg)
+
+    def _on_scan_hosts_intermediate(self, hosts: list[HostRecord]) -> None:
+        self.storage.apply_annotations(hosts)
+        if self.baseline_hosts:
+            hosts = self.storage.compute_diff(hosts, self.baseline_hosts)
+        selected_ip = self._selected_host_ip()
+        self.hosts = hosts
+        self.table_model.set_hosts(self.hosts)
+        self._refresh_category_chips()
+        self._reselect_ip(selected_ip)
+
+    def _on_scan_finished(self, hosts: list[HostRecord], duration: float, cancelled: bool) -> None:
+        self._reset_scan_button()
+        self.progress_frame.setVisible(False)
+        if cancelled:
+            self.status_left.setText(f"Scan cancelled after {duration:.1f}s.")
+            return
+
+        self.storage.apply_annotations(hosts)
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        dns_srvs = info.dns_servers if info else []
+
+        # Save snapshot of online hosts, then compute diff against previous baseline
+        prev_baseline = self.baseline_hosts
+        snap_id = self.storage.save_scan_snapshot(
+            target_range=self.target_edit.text().strip(),
+            mode=self.mode_combo.currentData(),
+            duration_sec=duration,
+            hosts=hosts,
+            dns_servers=dns_srvs,
+        )
+
+        if prev_baseline:
+            hosts = self.storage.compute_diff(hosts, prev_baseline)
+        else:
+            self.baseline_hosts = list(hosts)
+            self.baseline_id = snap_id
+
+        selected_ip = self._selected_host_ip()
+        self.hosts = hosts
+        self.table_model.set_hosts(self.hosts)
+        self._refresh_category_chips()
+        self._reselect_ip(selected_ip)
+        self.last_scan_info = f"Scan finished in {duration:.1f}s"
+        self._update_status_summary()
+
+    def _on_scan_error(self, err: str) -> None:
+        self._reset_scan_button()
+        self.progress_frame.setVisible(False)
+        QMessageBox.critical(self, "Scan Error", f"Scan failed:\n{err}")
+
+    def _start_deep_scan(self, host: HostRecord) -> None:
+        if self._deep_worker and self._deep_worker.isRunning():
+            QMessageBox.information(self, "Busy", "A single-host deep scan is already running.")
+            return
+        self.progress_frame.setVisible(True)
+        self.progress_bar.setValue(5)
+        self.progress_label.setText(f"Starting deep scan on {host.ip}...")
+        self.detail_panel.set_deep_scan_busy(True)
+
+        self._deep_worker = DeepScanWorker(host, port_range="1-35000", parent=self)
+        self._deep_worker.progress.connect(self._on_scan_progress)
+        self._deep_worker.finished_host.connect(self._on_deep_scan_finished)
+        self._deep_worker.error.connect(self._on_deep_scan_error)
+        self._deep_worker.start()
+
+    def _on_deep_scan_finished(self, updated: HostRecord, cancelled: bool) -> None:
+        self.progress_frame.setVisible(False)
+        self.detail_panel.set_deep_scan_busy(False)
+        if cancelled:
+            return
+        self.storage.apply_annotations([updated])
+        for i, h in enumerate(self.hosts):
+            if h.ip == updated.ip:
+                updated.diff_status = h.diff_status
+                updated.diff_details = h.diff_details
+                self.hosts[i] = updated
+                break
+        self.table_model.update_host(updated)
+        self._refresh_category_chips()
+        if self._selected_host_ip() == updated.ip:
+            self.detail_panel.set_host(updated)
+        self.status_left.setText(f"Deep scan of {updated.ip} complete — {len(updated.services)} open port(s).")
+
+    def _on_deep_scan_error(self, err: str) -> None:
+        self.progress_frame.setVisible(False)
+        self.detail_panel.set_deep_scan_busy(False)
+        QMessageBox.warning(self, "Deep Scan Error", err)
+
+    # ------------------------------------------------------------------
+    # Filtering, Category Chips & Color Customization
+    # ------------------------------------------------------------------
+    def _select_category(self, cat_key: str) -> None:
+        self.proxy_model.category_filter = cat_key
+        for k, btn in self._cat_buttons.items():
+            btn.setChecked(k == cat_key)
+        self._style_category_chips()
+        self.proxy_model.invalidateFilter()
+        self._update_status_summary()
+
+    def _refresh_category_chips(self) -> None:
+        online = [h for h in self.hosts if h.diff_status != "offline"]
+        counts: dict[str, int] = {k: 0 for k, _ in CATEGORIES}
+        for h in online:
+            counts[h.category] = counts.get(h.category, 0) + 1
+
+        self._cat_buttons["all"].setText(f"All ({len(online)})")
+        chip_names = {
+            "network": "Network",
+            "server": "Servers && VMs",
+            "storage": "Storage && NAS",
+            "smarthome": "Smart Home",
+            "iot_printer": "IoT && Printers",
+            "workstation": "Workstations",
+            "unknown": "Unknown",
+        }
+        for key, label in CATEGORIES:
+            short = chip_names.get(key, label.replace("&", "&&"))
+            self._cat_buttons[key].setText(f"{short} ({counts.get(key, 0)})")
+        self._style_category_chips()
+        self._update_status_summary()
+
+    def _style_category_chips(self) -> None:
+        colors = self.storage.get_colors()["categories"]
+        active = self.proxy_model.category_filter
+
+        # "All" chip
+        all_btn = self._cat_buttons["all"]
+        if active == "all":
+            all_btn.setStyleSheet(
+                "QPushButton { background-color: #3b82f6; color: #ffffff; font-weight: 700; "
+                "border-radius: 12px; padding: 3px 11px; border: 1px solid #3b82f6; }"
+            )
+        else:
+            all_btn.setStyleSheet(
+                "QPushButton { border-radius: 12px; padding: 3px 11px; border: 1px solid rgba(130,130,130,120); }"
+            )
+
+        for key, _ in CATEGORIES:
+            btn = self._cat_buttons[key]
+            hex_c = colors.get(key, "#6b7280")
+            c = QColor(hex_c)
+            if active == key:
+                fg = contrast_text(hex_c)
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {hex_c}; color: {fg}; font-weight: 700; "
+                    f"border-radius: 12px; padding: 3px 11px; border: 1px solid {hex_c}; }}"
+                )
+            else:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: rgba({c.red()},{c.green()},{c.blue()},38); "
+                    f"border: 1px solid rgba({c.red()},{c.green()},{c.blue()},165); "
+                    f"border-radius: 12px; padding: 3px 11px; font-weight: 600; }}"
+                    f"QPushButton:hover {{ background-color: rgba({c.red()},{c.green()},{c.blue()},78); }}"
+                )
+
+    def _on_filter_changed(self) -> None:
+        self.proxy_model.search_text = self.search_edit.text().strip()
+        self.proxy_model.only_web = self.chk_web.isChecked()
+        self.proxy_model.only_ssh = self.chk_ssh.isChecked()
+        self.proxy_model.only_dns_mismatch = self.chk_dns_warn.isChecked()
+        self.proxy_model.only_changes = self.chk_changes.isChecked()
+        self.proxy_model.invalidateFilter()
+        self._update_status_summary()
+
+    def _on_offline_toggled(self, checked: bool) -> None:
+        self.storage.settings["show_offline_hosts"] = checked
+        self.storage.save_settings()
+        self.proxy_model.show_offline = checked
+        self.proxy_model.invalidateFilter()
+        self._update_status_summary()
+
+    def _on_open_colors(self) -> None:
+        dlg = ColorsDialog(
+            self.storage.get_colors(),
+            self.storage.settings.get("row_tint_mode", "subtle"),
+            int(self.storage.settings.get("row_tint_alpha", 32)),
+            self,
+        )
+        if dlg.exec():
+            colors, mode, alpha = dlg.result_values()
+            self.storage.set_colors(colors, mode, alpha)
+            self._style_category_chips()
+            self.table_model.refresh_visuals()
+            self.table.viewport().update()
+            self._refresh_selected_detail()
+
+    # ------------------------------------------------------------------
+    # History & Diff
+    # ------------------------------------------------------------------
+    def _on_open_history(self) -> None:
+        dlg = HistoryDialog(self.storage, self.baseline_id, self)
+        if not dlg.exec():
+            return
+        if dlg.selected_action == "load":
+            loaded = self.storage.load_snapshot(dlg.selected_snap_id)
+            if loaded:
+                meta, hosts = loaded
+                self.hosts = hosts
+                self.table_model.set_hosts(self.hosts)
+                self._refresh_category_chips()
+                ts = meta.get("timestamp", "").replace("T", " ")
+                self.last_scan_info = f"Viewing snapshot {ts}"
+                self._update_status_summary()
+        elif dlg.selected_action == "baseline":
+            loaded = self.storage.load_snapshot(dlg.selected_snap_id)
+            if loaded:
+                meta, base_hosts = loaded
+                self.baseline_hosts = base_hosts
+                self.baseline_id = dlg.selected_snap_id
+                online_curr = [h for h in self.hosts if h.diff_status != "offline"]
+                self.hosts = self.storage.compute_diff(online_curr, self.baseline_hosts)
+                self.table_model.set_hosts(self.hosts)
+                self._refresh_category_chips()
+                ts = meta.get("timestamp", "").replace("T", " ")
+                self.last_scan_info = f"Diffing against {ts}"
+                self._update_status_summary()
+        elif dlg.selected_action == "clear_baseline":
+            self.baseline_hosts = []
+            self.baseline_id = None
+            self.hosts = [h for h in self.hosts if h.diff_status != "offline"]
+            for h in self.hosts:
+                h.diff_status = "online"
+                h.diff_details = ""
+            self.table_model.set_hosts(self.hosts)
+            self._refresh_category_chips()
+            self.last_scan_info = "Diff baseline cleared"
+            self._update_status_summary()
+
+    # ------------------------------------------------------------------
+    # Selection, Context Menu & Quick Actions
+    # ------------------------------------------------------------------
+    def _selected_host(self) -> HostRecord | None:
+        idx = self.table.currentIndex()
+        if not idx.isValid():
+            return None
+        src_idx = self.proxy_model.mapToSource(idx)
+        return self.table_model.host_at(src_idx.row())
+
+    def _selected_host_ip(self) -> str:
+        h = self._selected_host()
+        return h.ip if h else ""
+
+    def _reselect_ip(self, ip: str) -> None:
+        if not ip:
+            return
+        for r in range(self.proxy_model.rowCount()):
+            idx = self.proxy_model.index(r, 0)
+            if self.proxy_model.data(idx, Qt.ItemDataRole.DisplayRole) == ip:
+                self.table.selectRow(r)
+                self._refresh_selected_detail()
+                return
+
+    def _on_row_selected(self, current: QModelIndex, _prev: QModelIndex) -> None:
+        if not current.isValid():
+            self.detail_panel.clear()
+            return
+        src = self.proxy_model.mapToSource(current)
+        self.detail_panel.set_host(self.table_model.host_at(src.row()))
+
+    def _refresh_selected_detail(self) -> None:
+        self.detail_panel.set_host(self._selected_host())
+
+    def _on_table_double_click(self, index: QModelIndex) -> None:
+        src = self.proxy_model.mapToSource(index)
+        h = self.table_model.host_at(src.row())
+        if not h:
+            return
+        urls = h.web_urls()
+        if urls:
+            self._open_url(urls[0][1])
+
+    def _on_table_context_menu(self, pos) -> None:
+        idx = self.table.indexAt(pos)
+        if not idx.isValid():
+            return
+        self.table.selectRow(idx.row())
+        h = self._selected_host()
+        if not h:
+            return
+
+        menu = QMenu(self)
+
+        # Web UIs
+        urls = h.web_urls()
+        if len(urls) == 1:
+            act = menu.addAction(f"Open Web UI ({urls[0][1]})")
+            act.triggered.connect(lambda: self._open_url(urls[0][1]))
+        elif len(urls) > 1:
+            sub = menu.addMenu("Open Web UI")
+            for lbl, url in urls:
+                a = sub.addAction(f"{lbl}  ({url})")
+                a.triggered.connect(lambda _=False, u=url: self._open_url(u))
+
+        menu.addAction(f"SSH in Konsole (:{h.ssh_port()})", lambda: self._launch_ssh(h))
+        menu.addAction("Ping in Konsole", lambda: self._launch_ping(h))
+        menu.addSeparator()
+
+        deep_act = menu.addAction("Deep Scan This Host (ports 1–35000)")
+        deep_act.setEnabled(h.diff_status != "offline")
+        deep_act.triggered.connect(lambda: self._start_deep_scan(h))
+
+        menu.addAction("Edit Custom Label / Notes", self.detail_panel.focus_notes_tab)
+        menu.addSeparator()
+
+        menu.addAction(f"Copy IP ({h.ip})", lambda: self._copy_to_clipboard(h.ip, "IP"))
+        if h.mac:
+            menu.addAction(f"Copy MAC ({h.mac})", lambda: self._copy_to_clipboard(h.mac, "MAC"))
+        menu.addAction(f"Copy Name ({h.display_name()})", lambda: self._copy_to_clipboard(h.display_name(), "Name"))
+
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _open_url(self, url: str) -> None:
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _launch_ssh(self, host: HostRecord) -> None:
+        default_user = self.storage.settings.get("default_ssh_user", "")
+        user, ok = QInputDialog.getText(
+            self,
+            f"SSH to {host.ip}",
+            f"SSH username for {host.display_name()} ({host.ip}):\n(Leave blank to use default SSH config/user)",
+            text=default_user,
+        )
+        if not ok:
+            return
+        user = user.strip()
+        if user != default_user:
+            self.storage.settings["default_ssh_user"] = user
+            self.storage.save_settings()
+
+        target = f"{user}@{host.ip}" if user else host.ip
+        port = host.ssh_port()
+        ssh_cmd = ["ssh"] + (["-p", str(port)] if port != 22 else []) + [target]
+        self._run_in_terminal(ssh_cmd)
+
+    def _launch_ping(self, host: HostRecord) -> None:
+        self._run_in_terminal(["ping", host.ip])
+
+    def _run_in_terminal(self, cmd: list[str]) -> None:
+        if shutil.which("konsole"):
+            subprocess.Popen(["konsole", "--hold", "-e"] + cmd)
+        elif shutil.which("xterm"):
+            subprocess.Popen(["xterm", "-hold", "-e"] + cmd)
+        else:
+            QMessageBox.warning(self, "Terminal Not Found", "Could not find Konsole or xterm on PATH.")
+
+    def _copy_to_clipboard(self, text: str, label: str) -> None:
+        QApplication.clipboard().setText(text)
+        self.status_bar.showMessage(f"Copied {label}: {text}", 3000)
+
+    def _on_annotation_saved(self, host: HostRecord, label: str, notes: str, cat_override: str) -> None:
+        self.storage.set_host_annotation(host, label, notes, cat_override)
+        self.table_model.update_host(host)
+        self._refresh_category_chips()
+        self.detail_panel.set_host(host)
+        self.status_bar.showMessage(f"Saved label/notes for {host.ip}", 3000)
+
+    # ------------------------------------------------------------------
+    # Export
+    # ------------------------------------------------------------------
+    def _on_export(self, fmt: str) -> None:
+        if not self.hosts:
+            QMessageBox.information(self, "Nothing to Export", "Run a scan first before exporting.")
+            return
+
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        ext_map = {
+            "md": ("Markdown Report (*.md)", f"netscan_{ts}.md"),
+            "csv": ("CSV Spreadsheet (*.csv)", f"netscan_{ts}.csv"),
+            "json": ("JSON Data (*.json)", f"netscan_{ts}.json"),
+        }
+        flt, default_name = ext_map[fmt]
+        default_dir = os.path.expanduser("~/Dokumenter")
+        if not os.path.isdir(default_dir):
+            default_dir = os.path.expanduser("~")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Scan Results", os.path.join(default_dir, default_name), flt)
+        if not path:
+            return
+
+        # Export currently visible filtered rows (or all if user filtered nothing)
+        visible_hosts: list[HostRecord] = []
+        for r in range(self.proxy_model.rowCount()):
+            src = self.proxy_model.mapToSource(self.proxy_model.index(r, 0))
+            h = self.table_model.host_at(src.row())
+            if h:
+                visible_hosts.append(h)
+
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        dns_srvs = info.dns_servers if info else []
+        try:
+            if fmt == "md":
+                export_markdown(visible_hosts, path, target_range=self.target_edit.text().strip(), dns_servers=dns_srvs)
+            elif fmt == "csv":
+                export_csv(visible_hosts, path)
+            elif fmt == "json":
+                export_json(visible_hosts, path, meta={"target_range": self.target_edit.text().strip(), "dns_servers": dns_srvs})
+            self.status_bar.showMessage(f"Exported {len(visible_hosts)} hosts to {path}", 5000)
+        except Exception as e:
+            QMessageBox.critical(self, "Export Failed", str(e))
+
+    # ------------------------------------------------------------------
+    # Status Bar Summary & Clean Shutdown
+    # ------------------------------------------------------------------
+    def _update_status_summary(self) -> None:
+        total_online = sum(1 for h in self.hosts if h.diff_status != "offline")
+        new_cnt = sum(1 for h in self.hosts if h.diff_status == "new")
+        off_cnt = sum(1 for h in self.hosts if h.diff_status == "offline")
+        dns_cnt = sum(1 for h in self.hosts if h.dns_mismatch and h.diff_status != "offline")
+        shown = self.proxy_model.rowCount()
+
+        parts = [f"Showing {shown} of {len(self.hosts)} ({total_online} online)"]
+        if new_cnt:
+            parts.append(f"+{new_cnt} new")
+        if off_cnt:
+            parts.append(f"{off_cnt} offline")
+        if dns_cnt:
+            parts.append(f"⚠ {dns_cnt} DNS mismatch")
+        if self.last_scan_info:
+            parts.append(self.last_scan_info)
+        self.status_left.setText("   •   ".join(parts))
+
+    def closeEvent(self, event) -> None:
+        if self._scan_worker and self._scan_worker.isRunning():
+            self._scan_worker.cancel()
+            self._scan_worker.wait(2000)
+        if self._deep_worker and self._deep_worker.isRunning():
+            self._deep_worker.cancel()
+            self._deep_worker.wait(2000)
+        super().closeEvent(event)

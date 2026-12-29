@@ -1,0 +1,117 @@
+"""Export scan results to Markdown, CSV, and JSON."""
+
+from __future__ import annotations
+
+import csv
+import datetime
+import json
+from typing import Any
+
+from .models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, HostRecord
+
+
+def export_json(hosts: list[HostRecord], path: str, meta: dict[str, Any] | None = None) -> None:
+    payload = {
+        "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "meta": meta or {},
+        "host_count": len(hosts),
+        "hosts": [h.to_dict() for h in hosts],
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+
+
+def export_csv(hosts: list[HostRecord], path: str) -> None:
+    fieldnames = [
+        "ip", "status", "display_name", "custom_label", "best_name", "category",
+        "mac", "vendor", "ptr_records", "mdns", "discovery_sources",
+        "open_ports", "summary", "notes", "diff_details",
+    ]
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for h in hosts:
+            ptrs = sorted({v for vals in h.ptr.values() for v in vals})
+            writer.writerow({
+                "ip": h.ip,
+                "status": h.diff_status,
+                "display_name": h.display_name(),
+                "custom_label": h.custom_label,
+                "best_name": h.best_name,
+                "category": CATEGORY_LABELS.get(h.category, h.category),
+                "mac": h.mac,
+                "vendor": h.vendor,
+                "ptr_records": "; ".join(ptrs),
+                "mdns": h.avahi or "; ".join(h.mdns.get("hostnames", [])),
+                "discovery_sources": "; ".join(DISCOVERY_LABELS.get(t, t) for t in h.discovery_tags),
+                "open_ports": ", ".join(str(p) for p in h.open_ports_list()),
+                "summary": h.summary,
+                "notes": h.notes,
+                "diff_details": h.diff_details,
+            })
+
+
+def export_markdown(hosts: list[HostRecord], path: str, target_range: str = "", dns_servers: list[str] | None = None) -> None:
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    online = [h for h in hosts if h.diff_status != "offline"]
+    offline = [h for h in hosts if h.diff_status == "offline"]
+    dns_mismatches = [h for h in online if h.dns_mismatch]
+
+    lines: list[str] = [
+        f"# Network Scan Report",
+        "",
+        f"- **Generated:** {now}",
+        f"- **Target Range:** `{target_range or 'LAN'}`",
+        f"- **Active Hosts:** {len(online)}" + (f" ({len(offline)} offline from baseline)" if offline else ""),
+    ]
+    if dns_servers:
+        lines.append(f"- **DNS Resolvers Checked:** {', '.join(f'`{s}`' for s in dns_servers)}")
+    lines.append("")
+
+    # Group by category
+    grouped: dict[str, list[HostRecord]] = {}
+    for h in online:
+        grouped.setdefault(h.category, []).append(h)
+
+    section_num = 1
+    for cat_key, cat_title in CATEGORIES:
+        items = grouped.get(cat_key, [])
+        if not items:
+            continue
+        lines.append(f"## {section_num}. {cat_title} ({len(items)})")
+        lines.append("")
+        lines.append("| IP | Name | MAC | Vendor | Open Ports | Notes / Services |")
+        lines.append("|---|---|---|---|---|---|")
+        for h in items:
+            name = h.display_name().replace("|", "\\|")
+            if h.diff_status == "new":
+                name = f"**[NEW]** {name}"
+            vendor = (h.vendor or "—").replace("|", "\\|")
+            ports = ", ".join(f"`{p}`" for p in h.open_ports_list()) or "—"
+            note_parts = [x for x in [h.summary, h.notes] if x]
+            notes = " — ".join(note_parts).replace("|", "\\|") or "—"
+            lines.append(f"| `{h.ip}` | {name} | `{h.mac or '—'}` | {vendor} | {ports} | {notes} |")
+        lines.append("")
+        section_num += 1
+
+    if offline:
+        lines.append(f"## Offline Hosts (Compared to Baseline) ({len(offline)})")
+        lines.append("")
+        lines.append("| IP | Name | MAC | Vendor |")
+        lines.append("|---|---|---|---|")
+        for h in offline:
+            lines.append(f"| `{h.ip}` | {h.display_name().replace('|', '\\|')} | `{h.mac or '—'}` | {h.vendor or '—'} |")
+        lines.append("")
+
+    if dns_mismatches:
+        lines.append(f"## Observations: Reverse DNS Discrepancies ({len(dns_mismatches)} hosts)")
+        lines.append("")
+        lines.append("The following hosts returned different PTR records across your queried DNS servers:")
+        lines.append("")
+        for h in dns_mismatches:
+            detail = ", ".join(f"{k}: `{', '.join(v)}`" for k, v in h.ptr.items() if k != "sys")
+            lines.append(f"- `{h.ip}` ({h.display_name()}): {detail}")
+        lines.append("")
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
