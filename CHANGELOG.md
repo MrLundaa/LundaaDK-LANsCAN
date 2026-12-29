@@ -7,6 +7,11 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.0.2] - 2026-12-29
+
+### Changed
+- Improved table column sizing: fixed exact widths for IP, MAC, RTT, Risk (2nd-to-last), and Status (last), with expand-to-fit sizing for Name, Category, Vendor, Discoveries, and Ports & Services.
+
 ## [0.0.1] - 2026-12-29
 
 ### Added

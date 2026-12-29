@@ -186,6 +186,24 @@ class CategoryPillDelegate(QStyledItemDelegate):
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
         painter.restore()
 
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
+        cat = index.data(Qt.ItemDataRole.UserRole + 1) or "unknown"
+        short_cat = {
+            "network": "Network",
+            "server": "Servers & VMs",
+            "storage": "Storage & NAS",
+            "smarthome": "Smart Home",
+            "iot_printer": "IoT & Printers",
+            "workstation": "Workstations",
+            "unknown": "Unknown",
+        }
+        label = short_cat.get(cat, CATEGORY_LABELS.get(cat, cat))
+        font = QFont(option.font)
+        font.setPointSize(max(8, option.font.pointSize() - 1))
+        font.setBold(True)
+        tw = QFontMetrics(font).horizontalAdvance(label)
+        return QSize(tw + 38, 32)
+
 
 class DiscoveryBadgesDelegate(QStyledItemDelegate):
     """Draws color-coded mini pills for each discovery protocol that identified a host."""
@@ -250,7 +268,18 @@ class DiscoveryBadgesDelegate(QStyledItemDelegate):
         painter.restore()
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
-        return QSize(180, 30)
+        tags: list[str] = index.data(Qt.ItemDataRole.UserRole + 3) or []
+        if not tags:
+            return QSize(70, 32)
+        font = QFont(option.font)
+        font.setPointSize(max(7, option.font.pointSize() - 2))
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        total_w = 10
+        for tag in tags:
+            short = SHORT_TAG_NAMES.get(tag, tag.upper())
+            total_w += fm.horizontalAdvance(short) + 14
+        return QSize(max(80, total_w + 6), 32)
 
 
 class StatusBadgeDelegate(QStyledItemDelegate):

@@ -10,7 +10,7 @@ import subprocess
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QUrl
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -194,7 +194,7 @@ class HostTableModel(QAbstractTableModel):
             if col == 4:
                 return h.mac or "—"
             if col == 5:
-                return f"{h.rtt_ms:.1f}ms" if h.rtt_ms is not None else "—"
+                return f"{h.rtt_ms:.2f}ms" if h.rtt_ms is not None else "—"
             if col == 6:
                 return ", ".join(h.discovery_tags)
             if col == 7:
@@ -494,19 +494,42 @@ class MainWindow(QMainWindow):
 
         hdr = self.table.horizontalHeader()
         hdr.setStretchLastSection(False)
-        for c in range(7):
-            hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionsMovable(False)
 
-        self.table.setColumnWidth(0, 108)
-        self.table.setColumnWidth(1, 160)
-        self.table.setColumnWidth(2, 126)
-        self.table.setColumnWidth(3, 130)
-        self.table.setColumnWidth(4, 128)
-        self.table.setColumnWidth(5, 58)
-        self.table.setColumnWidth(6, 148)
+        # Compute exact DPI/font-aware fixed widths for fixed-size columns:
+        # 0: IP (XXX.XXX.XXX.XXX), 4: MAC (XX:XX:XX:XX:XX:XX), 5: RTT (XXX.XXms),
+        # 8: Risk (CRITICAL), 9: Status (CHANGED / OFFLINE)
+        base_font = self.table.font()
+        mono_bold = QFont("Monospace", base_font.pointSize())
+        mono_bold.setStyleHint(QFont.StyleHint.TypeWriter)
+        mono_bold.setBold(True)
+        mono_reg = QFont("Monospace", base_font.pointSize())
+        mono_reg.setStyleHint(QFont.StyleHint.TypeWriter)
+        badge_font = QFont(base_font)
+        badge_font.setPointSize(max(7, base_font.pointSize() - 1))
+        badge_font.setBold(True)
+
+        hdr_fm = QFontMetrics(hdr.font())
+        ip_w = max(QFontMetrics(mono_bold).horizontalAdvance("888.888.888.888") + 28, hdr_fm.horizontalAdvance("IP Address") + 28)
+        mac_w = max(QFontMetrics(mono_reg).horizontalAdvance("88:88:88:88:88:88") + 22, hdr_fm.horizontalAdvance("MAC Address") + 24)
+        rtt_w = max(QFontMetrics(base_font).horizontalAdvance("888.88ms") + 22, hdr_fm.horizontalAdvance("RTT") + 24)
+        risk_w = max(QFontMetrics(badge_font).horizontalAdvance("CRITICAL") + 26, hdr_fm.horizontalAdvance("Risk") + 24)
+        status_w = max(
+            QFontMetrics(badge_font).horizontalAdvance("CHANGED") + 26,
+            QFontMetrics(badge_font).horizontalAdvance("OFFLINE") + 26,
+            hdr_fm.horizontalAdvance("Status") + 24,
+        )
+
+        # Fixed columns: IP (0), MAC (4), RTT (5), Risk (8, 2nd to last), Status (9, always last)
+        for col, width in ((0, ip_w), (4, mac_w), (5, rtt_w), (8, risk_w), (9, status_w)):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(col, width)
+
+        # Expand-to-fit columns: Name/Label (1), Category (2), Vendor (3), Discoveries (6), Ports & Services (7)
+        for col in (1, 2, 3, 6):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
+        self._fixed_cols_sum = ip_w + mac_w + rtt_w + risk_w + status_w
 
         splitter.addWidget(self.table)
 
@@ -522,6 +545,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.detail_panel)
 
         splitter.setSizes([1080, 380])
+        splitter.splitterMoved.connect(lambda *_: self._fit_ports_column())
         ht_lay.addWidget(splitter, 1)
 
         self.main_tabs.addTab(hosts_tab, "Hosts (0)")
@@ -588,11 +612,23 @@ class MainWindow(QMainWindow):
 
     def _refresh_all_views(self) -> None:
         self._refresh_category_chips()
+        self._fit_ports_column()
         self.health_dashboard.update_data(self.hosts, dns_domain=self._current_dns_domain())
         online_cnt = sum(1 for h in self.hosts if h.diff_status != "offline")
         risk_cnt = sum(1 for h in self.hosts if h.diff_status != "offline" and h.risk_level in ("medium", "high", "critical"))
         self.main_tabs.setTabText(0, f"Hosts ({online_cnt})")
         self.main_tabs.setTabText(1, f"Health && Security ({risk_cnt} alerts)" if risk_cnt else "Health && Security")
+
+    def _fit_ports_column(self) -> None:
+        """Size Ports & Services (col 7) to fit its full content while filling any remaining viewport width."""
+        content_w = max(self.table.sizeHintForColumn(7) + 20, 160)
+        other_w = sum(self.table.columnWidth(c) for c in range(len(COLUMNS)) if c != 7)
+        avail_w = max(0, self.table.viewport().width() - other_w - 4)
+        self.table.setColumnWidth(7, max(content_w, avail_w))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_ports_column()
 
     # ------------------------------------------------------------------
     # Scanning, Deep Scan & Single-Host Security Audit
