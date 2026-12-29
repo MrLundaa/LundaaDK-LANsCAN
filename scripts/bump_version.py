@@ -95,6 +95,10 @@ def main() -> int:
     with open(os.path.join(ROOT, "VERSION"), "w", encoding="utf-8") as f:
         f.write(nxt + "\n")
 
+    # Compute integer Android versionCode from SemVer: major*10000 + minor*100 + patch
+    maj_i, min_i, pat_i = (int(x) for x in nxt.split("."))
+    ver_code = maj_i * 10000 + min_i * 100 + pat_i
+
     targets = [
         ("netscan/__init__.py", r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{nxt}"'),
         ("pyproject.toml", r'^version\s*=\s*"[^"]+"', f'version = "{nxt}"'),
@@ -102,6 +106,8 @@ def main() -> int:
         ("packaging/rpm/lanscan.spec", r"^Version:\s*.*$", f"Version:        {nxt}"),
         ("packaging/deb/control.in", r"^Version:\s*.*$", f"Version: {nxt}"),
         ("packaging/windows/installer.iss", r'^#define MyAppVersion "[^"]+"', f'#define MyAppVersion "{nxt}"'),
+        ("android/app/build.gradle.kts", r'versionName\s*=\s*"[^"]+"', f'versionName = "{nxt}"'),
+        ("android/app/build.gradle.kts", r"versionCode\s*=\s*\d+", f"versionCode = {ver_code}"),
         ("README.md", r"(\*\*Current Version:\*\*\s*`)[^`]+(`)", rf"\g<1>{nxt}\g<2>"),
         (
             "packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml",

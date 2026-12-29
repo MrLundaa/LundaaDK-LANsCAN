@@ -1,0 +1,237 @@
+package io.github.mrlundaa.lanscan.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import io.github.mrlundaa.lanscan.model.ColorPalettePreset
+import io.github.mrlundaa.lanscan.model.DeviceCategory
+import io.github.mrlundaa.lanscan.model.DiffStatus
+import io.github.mrlundaa.lanscan.model.DiscoveryTag
+import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.model.ThemeMode
+
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF2563EB),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = Color(0xFF0EA5E9),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE0F2FE),
+    onSecondaryContainer = Color(0xFF0C4A6E),
+    tertiary = Color(0xFF10B981),
+    background = Color(0xFFF8FAFC),
+    onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1),
+    error = Color(0xFFDC2626)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF082F49),
+    primaryContainer = Color(0xFF1E3A5F),
+    onPrimaryContainer = Color(0xFFE0F2FE),
+    secondary = Color(0xFF60A5FA),
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFBAE6FD),
+    tertiary = Color(0xFF34D399),
+    background = Color(0xFF0B1120),
+    onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF0F172A),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF334155),
+    error = Color(0xFFF87171)
+)
+
+data class LanScanPalette(
+    val categories: Map<DeviceCategory, Color>,
+    val discoveries: Map<DiscoveryTag, Color>,
+    val risks: Map<RiskLevel, Color>,
+    val statuses: Map<DiffStatus, Color>
+) {
+    fun categoryColor(c: DeviceCategory): Color = categories[c] ?: Color(0xFF6B7280)
+    fun discoveryColor(t: DiscoveryTag): Color = discoveries[t] ?: Color(0xFF6B7280)
+    fun riskColor(r: RiskLevel): Color = risks[r] ?: Color(0xFF22C55E)
+    fun statusColor(s: DiffStatus): Color = statuses[s] ?: Color(0xFF6B7280)
+}
+
+fun contrastOn(bg: Color): Color {
+    val lum = 0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue
+    return if (lum > 0.62f) Color(0xFF0F172A) else Color.White
+}
+
+fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
+    ColorPalettePreset.VIBRANT -> LanScanPalette(
+        categories = mapOf(
+            DeviceCategory.NETWORK to Color(0xFF3B82F6),
+            DeviceCategory.SERVER to Color(0xFF8B5CF6),
+            DeviceCategory.STORAGE to Color(0xFFF59E0B),
+            DeviceCategory.SMARTHOME to Color(0xFF10B981),
+            DeviceCategory.IOT_PRINTER to Color(0xFF06B6D4),
+            DeviceCategory.WORKSTATION to Color(0xFFEC4899),
+            DeviceCategory.UNKNOWN to Color(0xFF6B7280)
+        ),
+        discoveries = mapOf(
+            DiscoveryTag.DNS to Color(0xFF22C55E),
+            DiscoveryTag.MDNS to Color(0xFF14B8A6),
+            DiscoveryTag.WSDD to Color(0xFF0284C7),
+            DiscoveryTag.CAST to Color(0xFFF97316),
+            DiscoveryTag.UBNT to Color(0xFF0EA5E9),
+            DiscoveryTag.MNDP to Color(0xFF0369A1),
+            DiscoveryTag.SSDP to Color(0xFFA855F7),
+            DiscoveryTag.NETBIOS to Color(0xFFEAB308),
+            DiscoveryTag.SNMP to Color(0xFF84CC16),
+            DiscoveryTag.IPP to Color(0xFF06B6D4),
+            DiscoveryTag.COCKPIT to Color(0xFFEF4444),
+            DiscoveryTag.TLS to Color(0xFF6366F1),
+            DiscoveryTag.HTTP to Color(0xFF38BDF8),
+            DiscoveryTag.MAIL to Color(0xFFEC4899),
+            DiscoveryTag.DB to Color(0xFF7C3AED),
+            DiscoveryTag.GAME to Color(0xFF10B981),
+            DiscoveryTag.DNS_MISMATCH to Color(0xFFFB923C)
+        ),
+        risks = mapOf(
+            RiskLevel.CLEAN to Color(0xFF22C55E),
+            RiskLevel.LOW to Color(0xFF38BDF8),
+            RiskLevel.MEDIUM to Color(0xFFF59E0B),
+            RiskLevel.HIGH to Color(0xFFF97316),
+            RiskLevel.CRITICAL to Color(0xFFEF4444)
+        ),
+        statuses = mapOf(
+            DiffStatus.ONLINE to Color(0xFF22C55E),
+            DiffStatus.NEW to Color(0xFF22C55E),
+            DiffStatus.CHANGED to Color(0xFFF59E0B),
+            DiffStatus.OFFLINE to Color(0xFFEF4444)
+        )
+    )
+    ColorPalettePreset.PASTEL -> LanScanPalette(
+        categories = mapOf(
+            DeviceCategory.NETWORK to Color(0xFF60A5FA),
+            DeviceCategory.SERVER to Color(0xFFA78BFA),
+            DeviceCategory.STORAGE to Color(0xFFFBBF24),
+            DeviceCategory.SMARTHOME to Color(0xFF34D399),
+            DeviceCategory.IOT_PRINTER to Color(0xFF22D3EE),
+            DeviceCategory.WORKSTATION to Color(0xFFF472B6),
+            DeviceCategory.UNKNOWN to Color(0xFF94A3B8)
+        ),
+        discoveries = DiscoveryTag.entries.associateWith { Color(0xFF60A5FA) } + mapOf(
+            DiscoveryTag.DNS to Color(0xFF4ADE80),
+            DiscoveryTag.CAST to Color(0xFFFB923C),
+            DiscoveryTag.COCKPIT to Color(0xFFF87171),
+            DiscoveryTag.TLS to Color(0xFF818CF8),
+            DiscoveryTag.MAIL to Color(0xFFF472B6),
+            DiscoveryTag.DNS_MISMATCH to Color(0xFFFDBA74)
+        ),
+        risks = mapOf(
+            RiskLevel.CLEAN to Color(0xFF4ADE80),
+            RiskLevel.LOW to Color(0xFF7DD3FC),
+            RiskLevel.MEDIUM to Color(0xFFFBBF24),
+            RiskLevel.HIGH to Color(0xFFFB923C),
+            RiskLevel.CRITICAL to Color(0xFFF87171)
+        ),
+        statuses = mapOf(
+            DiffStatus.ONLINE to Color(0xFF4ADE80),
+            DiffStatus.NEW to Color(0xFF4ADE80),
+            DiffStatus.CHANGED to Color(0xFFFBBF24),
+            DiffStatus.OFFLINE to Color(0xFFF87171)
+        )
+    )
+    ColorPalettePreset.NORD -> LanScanPalette(
+        categories = mapOf(
+            DeviceCategory.NETWORK to Color(0xFF5E81AC),
+            DeviceCategory.SERVER to Color(0xFFB48EAD),
+            DeviceCategory.STORAGE to Color(0xFFEBCB8B),
+            DeviceCategory.SMARTHOME to Color(0xFFA3BE8C),
+            DeviceCategory.IOT_PRINTER to Color(0xFF88C0D0),
+            DeviceCategory.WORKSTATION to Color(0xFFD08770),
+            DeviceCategory.UNKNOWN to Color(0xFF4C566A)
+        ),
+        discoveries = DiscoveryTag.entries.associateWith { Color(0xFF81A1C1) } + mapOf(
+            DiscoveryTag.DNS to Color(0xFFA3BE8C),
+            DiscoveryTag.COCKPIT to Color(0xFFBF616A),
+            DiscoveryTag.TLS to Color(0xFF5E81AC),
+            DiscoveryTag.MAIL to Color(0xFFB48EAD),
+            DiscoveryTag.DNS_MISMATCH to Color(0xFFD08770)
+        ),
+        risks = mapOf(
+            RiskLevel.CLEAN to Color(0xFFA3BE8C),
+            RiskLevel.LOW to Color(0xFF88C0D0),
+            RiskLevel.MEDIUM to Color(0xFFEBCB8B),
+            RiskLevel.HIGH to Color(0xFFD08770),
+            RiskLevel.CRITICAL to Color(0xFFBF616A)
+        ),
+        statuses = mapOf(
+            DiffStatus.ONLINE to Color(0xFFA3BE8C),
+            DiffStatus.NEW to Color(0xFFA3BE8C),
+            DiffStatus.CHANGED to Color(0xFFEBCB8B),
+            DiffStatus.OFFLINE to Color(0xFFBF616A)
+        )
+    )
+    ColorPalettePreset.HIGH_CONTRAST -> LanScanPalette(
+        categories = mapOf(
+            DeviceCategory.NETWORK to Color(0xFF2563EB),
+            DeviceCategory.SERVER to Color(0xFF7C3AED),
+            DeviceCategory.STORAGE to Color(0xFFD97706),
+            DeviceCategory.SMARTHOME to Color(0xFF059669),
+            DeviceCategory.IOT_PRINTER to Color(0xFF0891B2),
+            DeviceCategory.WORKSTATION to Color(0xFFDB2777),
+            DeviceCategory.UNKNOWN to Color(0xFF4B5563)
+        ),
+        discoveries = DiscoveryTag.entries.associateWith { Color(0xFF0284C7) } + mapOf(
+            DiscoveryTag.DNS to Color(0xFF16A34A),
+            DiscoveryTag.COCKPIT to Color(0xFFDC2626),
+            DiscoveryTag.TLS to Color(0xFF4F46E5),
+            DiscoveryTag.MAIL to Color(0xFFDB2777),
+            DiscoveryTag.DNS_MISMATCH to Color(0xFFF97316)
+        ),
+        risks = mapOf(
+            RiskLevel.CLEAN to Color(0xFF16A34A),
+            RiskLevel.LOW to Color(0xFF0284C7),
+            RiskLevel.MEDIUM to Color(0xFFD97706),
+            RiskLevel.HIGH to Color(0xFFEA580C),
+            RiskLevel.CRITICAL to Color(0xFFDC2626)
+        ),
+        statuses = mapOf(
+            DiffStatus.ONLINE to Color(0xFF16A34A),
+            DiffStatus.NEW to Color(0xFF16A34A),
+            DiffStatus.CHANGED to Color(0xFFD97706),
+            DiffStatus.OFFLINE to Color(0xFFDC2626)
+        )
+    )
+}
+
+val LocalLanScanPalette = staticCompositionLocalOf { paletteFor(ColorPalettePreset.VIBRANT) }
+
+@Composable
+fun LanScanTheme(
+    themeMode: ThemeMode,
+    palettePreset: ColorPalettePreset,
+    content: @Composable () -> Unit
+) {
+    val dark = when (themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    val scheme = if (dark) DarkColors else LightColors
+    val palette = paletteFor(palettePreset)
+
+    CompositionLocalProvider(LocalLanScanPalette provides palette) {
+        MaterialTheme(
+            colorScheme = scheme,
+            content = content
+        )
+    }
+}

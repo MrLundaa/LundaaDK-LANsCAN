@@ -10,3 +10,9 @@ build/
 *.log
 netscan/assets/lanscan.ico
 netscan/assets/oui.txt
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore

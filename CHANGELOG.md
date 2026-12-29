@@ -7,6 +7,16 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- **Native Android App for Phones & Tablets (Jetpack Compose + Material 3):**
+  - Built in `android/` (`io.github.mrlundaa.lanscan`, Android 8.0+ / API 26–35) with full **Material 3** design, **Light / Dark / System** theme switching, and unmistakable desktop visual parity (matching radar app icon, 4 desktop color palettes `Vibrant / Pastel / Nord / High Contrast`, color-coded left accent bars, category pills, subtle row tinting, and adaptive **Tablet Split-View** + `NavigationRail` on screens `>= 840dp`).
+  - Pure-Kotlin Coroutines multi-layer discovery engine: Android `ConnectivityManager`/`LinkProperties` auto-detection, multicast SSDP, WS-Discovery/ONVIF (`UDP 3702`), Ubiquiti (`UDP 10001`), MikroTik MNDP (`UDP 5678`), raw UDP-53 multi-resolver PTR, NetBIOS (`UDP 137` + MAC extraction), SNMP v2c, safe IPP (`:631`, excluding raw spooler ports `515`/`9100–9107`), X.509 TLS expiry/CN/SAN inspection, HTTP/HTTPS titles/redirects/signatures, Smart Home & Game server probes (Cast, Hue, Sonos, Samsung TV, Cockpit, Klipper, Valve `A2S_INFO`), unauthenticated service checks (Redis, Docker, VNC, MQTT, Elasticsearch), Wake-on-LAN, and single-host `1–65535` Deep Scan.
+  - Full **Health & Security Dashboard** (Security Findings, TLS Expiry Tracker, Missing-PTR DNS Fix Generator, Markdown report export) and persistent host notes/labels.
+  - **Two Distribution Flavors (`foss` & `play`):** `LANsCAN-0.3.0-android.apk` (GitHub / F-Droid, includes optional GitHub Sponsors support section) and `LANsCAN-0.3.0-android-play.aab` (Google Play Payments Policy compliant).
+  - Added [`PRIVACY.md`](PRIVACY.md) (zero-data-collection privacy policy for Google Play) and automated Android CI & Release workflows.
+
 ## [0.2.1] - 2026-12-29
 
 ### Changed

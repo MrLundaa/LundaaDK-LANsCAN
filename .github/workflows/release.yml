@@ -81,8 +81,43 @@ jobs:
           name: windows-installer
           path: dist/LANsCAN-Setup-*.exe
 
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Build Android FOSS APK & Google Play AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/lanscan-release.jks
+            export ANDROID_KEYSTORE_PATH="/tmp/lanscan-release.jks"
+          fi
+          VER="$(tr -d '[:space:]' < ../VERSION)"
+          gradle assembleFossRelease bundlePlayRelease --no-daemon
+          rm -f /tmp/lanscan-release.jks
+          mkdir -p ../dist
+          cp app/build/outputs/apk/foss/release/app-foss-release*.apk "../dist/LANsCAN-${VER}-android.apk"
+          cp app/build/outputs/bundle/playRelease/app-play-release.aab "../dist/LANsCAN-${VER}-android-play.aab"
+          ls -lh ../dist/LANsCAN-*android*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-packages
+          path: dist/LANsCAN-*android*
+
   publish-release:
-    needs: [ build-deb-and-wheel, build-rpm, build-arch, build-windows ]
+    needs: [ build-deb-and-wheel, build-rpm, build-arch, build-windows, build-android ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

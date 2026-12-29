@@ -5,13 +5,13 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-green.svg)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5%20GitHub%20Sponsors-ea4aaa.svg)](https://github.com/sponsors/MrLundaa)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
-[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
-[![Qt6 / PySide6](https://img.shields.io/badge/GUI-Qt6%20%2F%20PySide6-41cd52.svg)](https://doc.qt.io/qtforpython-6/)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011%20%7C%20Android-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
+[![Qt6 / PySide6](https://img.shields.io/badge/GUI-Qt6%20%7C%20Material%203-41cd52.svg)](https://doc.qt.io/qtforpython-6/)
 
-A native Linux & Windows 11 Qt6 (PySide6) local network scanner, multi-protocol service fingerprinter, and security auditor — built to find **everything** on your LAN where traditional IP scanners fall short.
+A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, and security auditor — built to find **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `0.2.1` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `0.3.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -42,9 +42,13 @@ Traditional scanners (like Angry IP Scanner) rely mostly on ICMP ping and a sing
 
 ---
 
-## Installation (Windows 11 & All Popular Linux Distros)
+## Installation (Android, Windows 11 & All Popular Linux Distros)
 
 Download pre-built packages from the [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) page (includes `SHA256SUMS.txt`):
+
+### Android (Phones & Tablets — Material 3)
+1. Download **`LANsCAN-0.3.0-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, matching desktop color palettes, and zero tracking).
+2. *(Google Play bundle `LANsCAN-0.3.0-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
 
 ### Windows 10 / 11 (x64 Installer `.exe`)
 1. Download **`LANsCAN-Setup-0.2.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.

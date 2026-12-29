@@ -30,6 +30,7 @@ jobs:
               ("packaging/deb/control.in", f"Version: {ver}"),
               ("packaging/rpm/lanscan.spec", f"Version:        {ver}"),
               ("packaging/windows/installer.iss", f'#define MyAppVersion "{ver}"'),
+              ("android/app/build.gradle.kts", f'versionName = "{ver}"'),
           ]
           for path, expected in checks:
               txt = open(path).read()
@@ -64,3 +65,18 @@ jobs:
           python -m compileall -q netscan main.py scripts
           python main.py --version
           python -c "from netscan.network_env import detect_interfaces; from netscan.engine import NetworkScanner; print('Windows adapters:', len(detect_interfaces()))"
+
+  verify-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Compile Android FOSS & Play flavors
+        working-directory: android
+        run: gradle assembleFossDebug assemblePlayDebug --no-daemon

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vector icon matching desktop assets/netscan.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+    <!-- Radar rings -->
+    <path
+        android:pathData="M64,26 A38,38 0 1,0 64,102 A38,38 0 1,0 64,26 Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#334155" />
+    <path
+        android:pathData="M64,39 A25,25 0 1,0 64,89 A25,25 0 1,0 64,39 Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#334155" />
+    <path
+        android:pathData="M64,52 A12,12 0 1,0 64,76 A12,12 0 1,0 64,52 Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#334155" />
+    <!-- Crosshairs -->
+    <path android:pathData="M26,64 L102,64" android:strokeWidth="1.6" android:strokeColor="#334155" />
+    <path android:pathData="M64,26 L64,102" android:strokeWidth="1.6" android:strokeColor="#334155" />
+    <!-- Radar sweep wedge -->
+    <path
+        android:fillColor="#5538BDF8"
+        android:pathData="M64,64 L64,26 A38,38 0 0,1 97,46 Z" />
+    <path
+        android:pathData="M64,64 L97,46"
+        android:strokeWidth="3"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round" />
+    <!-- Center node -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M64,59 A5,5 0 1,0 64,69 A5,5 0 1,0 64,59 Z" />
+    <!-- Color-coded discovered hosts -->
+    <path android:fillColor="#10B981" android:pathData="M81,38 A5,5 0 1,0 81,48 A5,5 0 1,0 81,38 Z" />
+    <path android:fillColor="#8B5CF6" android:pathData="M46,43 A4.8,4.8 0 1,0 46,52.6 A4.8,4.8 0 1,0 46,43 Z" />
+    <path android:fillColor="#F59E0B" android:pathData="M84,73 A4.8,4.8 0 1,0 84,82.6 A4.8,4.8 0 1,0 84,73 Z" />
+    <path android:fillColor="#EC4899" android:pathData="M44,78 A4.5,4.5 0 1,0 44,87 A4.5,4.5 0 1,0 44,78 Z" />
+</vector>
