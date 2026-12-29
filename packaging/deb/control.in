@@ -1,5 +1,5 @@
 Package: lanscan
-Version: 0.0.4
+Version: 0.1.0
 Section: net
 Priority: optional
 Architecture: all

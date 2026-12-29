@@ -321,9 +321,9 @@ class MainWindow(QMainWindow):
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("Full Smart Scan", "full")
         self.mode_combo.addItem("Quick Discovery (Fast)", "quick")
-        self.mode_combo.addItem("Aggressive (Root: ARP+SYN+OS+UDP)", "aggressive")
+        self.mode_combo.addItem("Aggressive (Root: ARP+SYN+OS+UDP+DHCP/LLDP)", "aggressive")
         self.mode_combo.addItem("Security Audit (NSE + Risk)", "audit")
-        self.mode_combo.addItem("Deep Scan (1–35000)", "deep")
+        self.mode_combo.addItem("Deep Scan (All 1–65535)", "deep")
         saved_mode = self.storage.settings.get("last_scan_mode", "full")
         mi = self.mode_combo.findData(saved_mode)
         if mi >= 0:
@@ -332,7 +332,7 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.mode_combo)
 
         self.priv_chk = QCheckBox("Root (pkexec)")
-        self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP sweep, TCP SYN, OS fingerprinting & UDP probes")
+        self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP")
         self.priv_chk.setChecked(saved_mode == "aggressive")
         top_bar.addWidget(self.priv_chk)
 
@@ -766,7 +766,7 @@ class MainWindow(QMainWindow):
         self.progress_label.setText(f"Starting deep scan on {host.ip}...")
         self.detail_panel.set_busy(deep_busy=True)
 
-        self._deep_worker = DeepScanWorker(host, port_range="1-35000", parent=self)
+        self._deep_worker = DeepScanWorker(host, port_range="1-65535", parent=self)
         self._deep_worker.progress.connect(self._on_scan_progress)
         self._deep_worker.finished_host.connect(self._on_single_host_done)
         self._deep_worker.error.connect(self._on_single_host_error)
@@ -1053,7 +1053,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Ping in Konsole", lambda: self._launch_ping(h))
         menu.addSeparator()
 
-        deep_act = menu.addAction("Deep Scan This Host (ports 1–35000)")
+        deep_act = menu.addAction("Deep Scan This Host (All 1–65535)")
         deep_act.setEnabled(h.diff_status != "offline")
         deep_act.triggered.connect(lambda: self._start_deep_scan(h))
 

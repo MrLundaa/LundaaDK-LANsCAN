@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Privileged scan helper invoked once via pkexec for ARP sweep, SYN/OS scan, UDP scan, and firewall mapping."""
+"""Privileged scan helper invoked once via pkexec for ARP sweep, SYN/OS/UDP scan, Rogue DHCP check & LLDP/CDP listening."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import random
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from typing import Any
 
 
 def run_arp_scan(iface: str, targets: list[str]) -> dict[str, str]:
-    """Run true Layer-2 arp-scan and return {ip: mac}."""
     found: dict[str, str] = {}
     if not shutil.which("arp-scan") or not iface:
         return found
@@ -30,6 +33,188 @@ def run_arp_scan(iface: str, targets: list[str]) -> dict[str, str]:
     except Exception:
         pass
     return found
+
+
+def detect_dhcp_servers(iface: str, timeout: float = 2.8) -> list[dict[str, Any]]:
+    """Broadcast a read-only DHCPDISCOVER (never requests a lease) and record ALL responding DHCP servers."""
+    servers: dict[str, dict[str, Any]] = {}
+    try:
+        mac_path = f"/sys/class/net/{iface}/address"
+        if not iface or not os.path.exists(mac_path):
+            return []
+        mac_str = open(mac_path).read().strip()
+        mac_bytes = bytes(int(x, 16) for x in mac_str.split(":"))
+        xid = random.randint(1, 0xFFFFFFFF)
+
+        # Build RFC 2131 DHCPDISCOVER packet (Broadcast flag = 0x8000 so replies reach us cleanly)
+        pkt = struct.pack("!BBBBIHHIIII", 1, 1, 6, 0, xid, 0, 0x8000, 0, 0, 0, 0)
+        pkt += mac_bytes + b"\x00" * 10
+        pkt += b"\x00" * 192
+        pkt += b"\x63\x82\x53\x63"              # DHCP magic cookie
+        pkt += b"\x35\x01\x01"                  # Option 53: DHCP Discover
+        pkt += b"\x37\x04\x01\x03\x06\x0f"      # Param request: subnet, router, dns, domain
+        pkt += b"\xff"                          # End
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode() + b"\x00")
+        except Exception:
+            pass
+        sock.settimeout(timeout)
+        sock.bind(("0.0.0.0", 68))
+        sock.sendto(pkt, ("255.255.255.255", 67))
+
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(2048)
+                if len(data) < 244 or data[0] != 2:  # BOOTREPLY
+                    continue
+                rx_xid = struct.unpack("!I", data[4:8])[0]
+                if rx_xid != xid:
+                    continue
+                if data[236:240] != b"\x63\x82\x53\x63":
+                    continue
+                yiaddr = socket.inet_ntoa(data[16:20])
+                siaddr = socket.inet_ntoa(data[20:24])
+                srv_id = addr[0]
+                router = ""
+                dns_list: list[str] = []
+                domain = ""
+                msg_type = 0
+                pos = 240
+                while pos < len(data):
+                    opt = data[pos]
+                    pos += 1
+                    if opt == 0:
+                        continue
+                    if opt == 255 or pos >= len(data):
+                        break
+                    olen = data[pos]
+                    pos += 1
+                    oval = data[pos:pos + olen]
+                    pos += olen
+                    if opt == 53 and olen == 1:
+                        msg_type = oval[0]
+                    elif opt == 54 and olen == 4:
+                        srv_id = socket.inet_ntoa(oval)
+                    elif opt == 3 and olen >= 4:
+                        router = socket.inet_ntoa(oval[:4])
+                    elif opt == 6 and olen >= 4:
+                        dns_list = [socket.inet_ntoa(oval[i:i + 4]) for i in range(0, olen - 3, 4)]
+                    elif opt == 15:
+                        domain = oval.decode("utf-8", errors="ignore").strip("\x00")
+                if msg_type == 2:  # DHCPOFFER
+                    servers[srv_id] = {
+                        "server_ip": srv_id,
+                        "siaddr": siaddr,
+                        "offered_ip": yiaddr,
+                        "router": router,
+                        "dns": dns_list,
+                        "domain": domain,
+                    }
+            except socket.timeout:
+                break
+        sock.close()
+    except Exception:
+        pass
+    return list(servers.values())
+
+
+def _parse_lldp_frame(payload: bytes) -> dict[str, Any]:
+    info: dict[str, Any] = {"protocol": "LLDP"}
+    pos = 0
+    while pos + 2 <= len(payload):
+        hdr = struct.unpack("!H", payload[pos:pos + 2])[0]
+        t = (hdr >> 9) & 0x7F
+        ln = hdr & 0x1FF
+        pos += 2
+        val = payload[pos:pos + ln]
+        pos += ln
+        if t == 0:  # End of LLDPDU
+            break
+        elif t == 1 and ln > 1:  # Chassis ID
+            if val[0] == 4 and len(val) >= 7:
+                info["chassis_mac"] = ":".join(f"{b:02x}" for b in val[1:7])
+            else:
+                info["chassis_id"] = val[1:].decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 2 and ln > 1:  # Port ID
+            info["port_id"] = val[1:].decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 4:
+            info["port_desc"] = val.decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 5:
+            info["system_name"] = val.decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 6:
+            info["system_desc"] = val.decode("utf-8", errors="ignore").strip("\x00")[:140]
+        elif t == 8 and ln >= 6:  # Management Address
+            alen = val[0]
+            if alen == 5 and val[1] == 1 and len(val) >= 6:  # IPv4
+                info["mgmt_ip"] = socket.inet_ntoa(val[2:6])
+    return info
+
+
+def _parse_cdp_frame(payload: bytes) -> dict[str, Any]:
+    info: dict[str, Any] = {"protocol": "CDP"}
+    if len(payload) < 4:
+        return info
+    pos = 4  # skip version(1), ttl(1), checksum(2)
+    while pos + 4 <= len(payload):
+        t, ln = struct.unpack("!HH", payload[pos:pos + 4])
+        if ln < 4:
+            break
+        val = payload[pos + 4:pos + ln]
+        pos += ln
+        if t == 0x0001:
+            info["system_name"] = val.decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 0x0003:
+            info["port_id"] = val.decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 0x0005:
+            info["system_desc"] = val.decode("utf-8", errors="ignore").strip("\x00")[:140]
+        elif t == 0x0006:
+            info["platform"] = val.decode("utf-8", errors="ignore").strip("\x00")
+        elif t == 0x000a and len(val) == 2:
+            info["vlan"] = struct.unpack("!H", val)[0]
+    return info
+
+
+def listen_lldp_cdp(iface: str, duration: float = 5.0) -> list[dict[str, Any]]:
+    """Passively sniff Layer-2 LLDP (0x88cc) and Cisco CDP frames for a few seconds."""
+    seen: dict[str, dict[str, Any]] = {}
+    if not iface:
+        return []
+    try:
+        sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
+        sock.bind((iface, 0))
+        sock.settimeout(0.8)
+        end = time.time() + duration
+        while time.time() < end:
+            try:
+                frame = sock.recv(2048)
+                if len(frame) < 20:
+                    continue
+                dst = frame[:6]
+                src_mac = ":".join(f"{b:02x}" for b in frame[6:12])
+                ethertype = struct.unpack("!H", frame[12:14])[0]
+                if ethertype == 0x88CC:  # LLDP
+                    parsed = _parse_lldp_frame(frame[14:])
+                    parsed["src_mac"] = src_mac
+                    key = f"lldp:{src_mac}:{parsed.get('port_id', '')}"
+                    seen[key] = parsed
+                elif dst == b"\x01\x00\x0c\xcc\xcc\xcc" and len(frame) > 22:
+                    # 802.2 LLC/SNAP header (8 bytes) with PID 0x2000 for CDP
+                    if frame[20:22] == b"\x20\x00":
+                        parsed = _parse_cdp_frame(frame[22:])
+                        parsed["src_mac"] = src_mac
+                        key = f"cdp:{src_mac}:{parsed.get('port_id', '')}"
+                        seen[key] = parsed
+            except socket.timeout:
+                continue
+        sock.close()
+    except Exception:
+        pass
+    return list(seen.values())
 
 
 def parse_nmap_xml(xml_path: str) -> dict[str, dict[str, Any]]:
@@ -103,6 +288,7 @@ def main() -> int:
     parser.add_argument("--ports", default="")
     parser.add_argument("--udp", action="store_true")
     parser.add_argument("--os-fp", action="store_true")
+    parser.add_argument("--dhcp-lldp", action="store_true")
     parser.add_argument("--min-rate", type=int, default=1000)
     parser.add_argument("--out", required=True)
     parser.add_argument("targets", nargs="+")
@@ -112,7 +298,6 @@ def main() -> int:
 
     if args.action in ("arp", "full"):
         arp_map = run_arp_scan(args.iface, args.targets)
-        # Fallback to nmap -sn -PR if arp-scan didn't return anything
         if not arp_map and shutil.which("nmap"):
             fd, xp = tempfile.mkstemp(prefix="lanscan_pr_", suffix=".xml")
             os.close(fd)
@@ -132,9 +317,12 @@ def main() -> int:
                     pass
         result["arp"] = arp_map
 
+    if args.dhcp_lldp and args.iface:
+        result["dhcp_servers"] = detect_dhcp_servers(args.iface, timeout=2.5)
+        result["lldp_cdp"] = listen_lldp_cdp(args.iface, duration=5.0)
+
     if args.action in ("scan", "full"):
         scan_targets = sorted(result.get("arp", {}).keys()) if args.action == "full" and result.get("arp") else args.targets
-        # Privileged TCP SYN + optional OS Fingerprinting + optional Top UDP scan
         if shutil.which("nmap") and scan_targets:
             fd, xp = tempfile.mkstemp(prefix="lanscan_syn_", suffix=".xml")
             os.close(fd)
@@ -161,7 +349,7 @@ def main() -> int:
                 fd2, xp2 = tempfile.mkstemp(prefix="lanscan_udp_", suffix=".xml")
                 os.close(fd2)
                 try:
-                    udp_ports = "53,67,69,123,137,161,500,514,1900,3478,4500,5353,9987,10001,27015,28015,51820"
+                    udp_ports = "53,67,69,123,137,161,500,514,1900,3478,3702,4500,5060,5353,5678,9987,10001,19132,27015,28015,51820"
                     cmd_u = [
                         "nmap", "-sU", "-Pn", "-n", "-T4",
                         "--open", "--max-retries", "1", "--min-rate", "400",

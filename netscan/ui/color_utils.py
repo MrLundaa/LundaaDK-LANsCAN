@@ -46,8 +46,10 @@ def pill_stylesheet(bg_hex: str, subtle: bool = False) -> str:
 SHORT_TAG_NAMES: dict[str, str] = {
     "dns": "DNS",
     "mdns": "mDNS",
+    "wsdd": "WSD",
     "cast": "Cast",
     "ubnt": "UBNT",
+    "mndp": "MNDP",
     "ssdp": "SSDP",
     "netbios": "SMB",
     "snmp": "SNMP",
@@ -57,9 +59,12 @@ SHORT_TAG_NAMES: dict[str, str] = {
     "tls": "TLS",
     "http": "HTTP",
     "mail": "Mail",
+    "db": "DB",
+    "game": "Game",
     "udp": "UDP",
     "ipv6": "IPv6",
     "os_fp": "OS",
+    "lldp": "LLDP",
     "arp_only": "ARP",
     "dns_mismatch": "DNS!",
 }

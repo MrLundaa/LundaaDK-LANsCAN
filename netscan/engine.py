@@ -33,29 +33,54 @@ from .probes import (
     probe_snmp,
     probe_tls_detailed,
 )
+from .probes_extra import (
+    discover_mndp,
+    discover_wsdd,
+    probe_dns_version,
+    probe_elasticsearch,
+    probe_etcd,
+    probe_hue_bridge,
+    probe_influxdb,
+    probe_memcached,
+    probe_minecraft,
+    probe_mysql,
+    probe_ntp,
+    probe_nut_ups,
+    probe_roku,
+    probe_rsync,
+    probe_rtsp,
+    probe_samsung_tv,
+    probe_sip,
+    probe_sonos,
+    probe_teamspeak,
+    probe_valve_a2s,
+)
 from .security import classify_firewall_posture, evaluate_host_security, run_nse_scripts
 
 # Raw printer spooler ports (LPD + JetDirect/AppSocket) — NEVER send HTTP/TLS/banner
 # probes to these ports or network printers will print pages of raw protocol garbage!
 RAW_PRINTER_PORTS = {515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107}
 
-# Curated homelab + enterprise + consumer ports (~130 ports, scanned in seconds)
-# Note: 515 and 9100 are intentionally omitted to keep network printers safe.
+# Comprehensive curated homelab + enterprise + smart-home + game ports (~182 ports)
+# Note: 515 and 9100-9107 are intentionally omitted to keep network printers safe.
 HOMELAB_PORTS = sorted(set([
-    21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 389, 443, 445, 465, 548, 554, 587, 631,
-    993, 995, 1433, 1880, 1883, 1900, 2049, 2222, 2283, 2342, 2375, 2376, 3000, 3001, 3002, 3128, 3260,
-    3306, 3389, 3478, 4000, 4190, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5432,
-    5540, 5601, 5800, 5900, 6080, 6379, 6680, 6767, 6789, 7000, 7080, 7443, 7447, 7575, 7777,
-    7878, 8000, 8001, 8006, 8007, 8008, 8009, 8010, 8080, 8081, 8082, 8083, 8086, 8088, 8090,
-    8095, 8096, 8112, 8123, 8181, 8188, 8200, 8384, 8443, 8554, 8686, 8840, 8880, 8888, 8920,
-    8989, 9000, 9001, 9002, 9080, 9090, 9091, 9117, 9200, 9443, 9696, 9999, 10000,
-    10001, 10011, 10022, 10080, 11434, 15672, 16000, 19999, 25565, 26000, 27015, 27016, 27017,
-    27018, 27019, 28016, 28082, 30033, 32400, 32469, 49152, 62078,
+    21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
+    502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1400, 1433, 1521, 1880, 1883, 1900,
+    2022, 2049, 2222, 2283, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3389,
+    3478, 3493, 4000, 4190, 4222, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353,
+    5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6680, 6767,
+    6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878, 8000, 8001, 8002,
+    8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088, 8090, 8095, 8096,
+    8112, 8123, 8181, 8188, 8200, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
+    8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117, 9200, 9443, 9696,
+    9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672, 16000, 16509, 19999,
+    21115, 21116, 25565, 26000, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30033,
+    32400, 32469, 37777, 49152, 50000, 62078, 64738,
 ]))
 
-TLS_LIKELY_PORTS = {443, 4443, 5001, 7443, 8006, 8007, 8443, 8920, 9090, 9443}
+TLS_LIKELY_PORTS = {443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250}
 TLS_BANNER_PORTS = {465, 993, 995}
-BANNER_PORTS = {21, 22, 25, 110, 143, 587, 2222, 3306, 4190, 5900, 6379}
+BANNER_PORTS = {21, 22, 25, 110, 143, 587, 2022, 2222, 3306, 4190, 5900, 6379}
 MAIL_PORTS = {25, 110, 143, 465, 587, 993, 995, 4190}
 
 APP_SIGNATURES: list[tuple[str, str]] = [
@@ -308,6 +333,8 @@ class NetworkScanner:
                 cmd.append("--os-fp")
             if udp:
                 cmd.append("--udp")
+            if action == "full" and iface:
+                cmd.append("--dhcp-lldp")
             cmd.extend(targets)
             rc, _, _ = self._run_subprocess(cmd, timeout=300.0)
             if rc != 0 or not os.path.exists(out_json) or os.path.getsize(out_json) == 0:
@@ -1013,6 +1040,10 @@ class NetworkScanner:
             kl = self._probe_klipper(host.ip, klipper_port)
             if kl:
                 host.klipper = kl
+        elif 7125 in open_set and not self.cancelled:
+            kl = self._probe_klipper(host.ip, 7125)
+            if kl:
+                host.klipper = kl
 
         # Safe IPP Printer attribute query on :631 (NEVER touches 9100!)
         if 631 in open_set and not self.cancelled:
@@ -1031,6 +1062,91 @@ class NetworkScanner:
             nfs = probe_nfs(host.ip)
             if nfs:
                 host.nfs_exports = nfs
+
+        # rsync anonymous module listing on :873
+        if 873 in open_set and not self.cancelled:
+            host.rsync_modules = probe_rsync(host.ip, 873)
+
+        # Smart Home / AV / UPS direct APIs
+        if not self.cancelled:
+            if 1400 in open_set:
+                host.smart_device = probe_sonos(host.ip)
+            elif 8001 in open_set:
+                host.smart_device = probe_samsung_tv(host.ip)
+            elif 8060 in open_set:
+                host.smart_device = probe_roku(host.ip)
+            elif 3493 in open_set:
+                host.smart_device = probe_nut_ups(host.ip, 3493)
+            elif 80 in open_set and ("philips" in host.vendor.lower() or "signify" in host.vendor.lower()):
+                host.smart_device = probe_hue_bridge(host.ip)
+
+        # Database & Cache probes (MySQL/MariaDB, Elasticsearch, InfluxDB, Memcached, etcd)
+        dbs: list[dict[str, Any]] = []
+        if not self.cancelled:
+            if 3306 in open_set:
+                db = probe_mysql(host.ip, 3306)
+                if db:
+                    dbs.append(db)
+            if 5432 in open_set:
+                dbs.append({"engine": "PostgreSQL", "port": 5432, "version": "", "unauth": False})
+            if 9200 in open_set:
+                db = probe_elasticsearch(host.ip, 9200)
+                if db:
+                    dbs.append(db)
+            if 8086 in open_set:
+                db = probe_influxdb(host.ip, 8086)
+                if db:
+                    dbs.append(db)
+            if 11211 in open_set:
+                db = probe_memcached(host.ip, 11211)
+                if db:
+                    dbs.append(db)
+            if 2379 in open_set:
+                db = probe_etcd(host.ip, 2379)
+                if db:
+                    dbs.append(db)
+        host.db_info = dbs
+
+        # RTSP cameras (554/8554) & VoIP SIP (5060)
+        rtsp_sip: dict[str, Any] = {}
+        if not self.cancelled:
+            for rp in (554, 8554):
+                if rp in open_set:
+                    rs = probe_rtsp(host.ip, rp)
+                    if rs:
+                        rtsp_sip["rtsp"] = f"{rs} (:{rp})"
+                        break
+            if 5060 in open_set:
+                sp = probe_sip(host.ip, 5060)
+                if sp:
+                    rtsp_sip["sip"] = sp
+        if rtsp_sip:
+            host.rtsp_sip = rtsp_sip
+
+        # DNS software version (CHAOS TXT version.bind) & NTP stratum check
+        if 53 in open_set and not self.cancelled:
+            host.dns_version = probe_dns_version(host.ip)
+            ntp = probe_ntp(host.ip)
+            if ntp:
+                host.ntp_info = ntp
+
+        # RDP TLS cert hostname check (:3389)
+        if 3389 in open_set and not self.cancelled:
+            for s in host.services:
+                if s.port == 3389 and not s.tls:
+                    s.tls = probe_tls_detailed(host.ip, 3389)
+
+        # Live Game & Voice Server queries (Valve A2S_INFO, Minecraft, TeamSpeak)
+        if not self.cancelled:
+            a2s_ports = [p for p in (27015, 27016, 27017, 27018, 27019, 27020, 28015, 28016) if p in open_set]
+            if a2s_ports and host.category != "network":
+                gs = probe_valve_a2s(host.ip, a2s_ports)
+                if gs:
+                    host.game_server = gs
+            if not host.game_server and 25565 in open_set:
+                host.game_server = probe_minecraft(host.ip, 25565)
+            if not host.game_server and 10011 in open_set and host.category != "smarthome":
+                host.game_server = probe_teamspeak(host.ip, 10011)
 
         # Unauthenticated high-risk service checks (Redis, Docker, VNC, MQTT, FTP)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
@@ -1102,18 +1218,28 @@ class NetworkScanner:
             ubnt_model = host.ubnt.get("model_full") or host.ubnt.get("model_short") or ""
             tags.append("ubnt")
 
-        # 5) SSDP / NetBIOS / SNMP / IPP / SMB-NFS / Cockpit
+        # 5) SSDP / WSDD / MNDP / NetBIOS / SNMP / IPP / SMB-NFS-rsync / Cockpit / LLDP
         ssdp_friendly = host.ssdp.get("friendly", []) if host.ssdp else []
         if ssdp_friendly or (host.ssdp and host.ssdp.get("servers")):
             tags.append("ssdp")
+        if host.wsdd:
+            tags.append("wsdd")
+        if host.mndp:
+            tags.append("mndp")
         if host.netbios:
             tags.append("netbios")
         if host.snmp:
             tags.append("snmp")
         if host.ipp:
             tags.append("ipp")
-        if host.smb or host.nfs_exports:
+        if host.smb or host.nfs_exports or host.rsync_modules:
             tags.append("smb_nfs")
+        if host.db_info:
+            tags.append("db")
+        if host.game_server:
+            tags.append("game")
+        if host.lldp_info:
+            tags.append("lldp")
 
         cockpit_name = ""
         if host.cockpit:
@@ -1227,8 +1353,16 @@ class NetworkScanner:
             candidates.append(host.local_hostname)
         if ubnt_name:
             candidates.append(ubnt_name)
+        if host.mndp and host.mndp.get("identity"):
+            candidates.append(host.mndp["identity"])
+        if host.lldp_info and host.lldp_info[0].get("system_name"):
+            candidates.append(host.lldp_info[0]["system_name"])
         if host.snmp and host.snmp.get("sysName"):
             candidates.append(host.snmp["sysName"])
+        if host.smart_device and host.smart_device.get("name"):
+            candidates.append(host.smart_device["name"])
+        if host.wsdd and (host.wsdd.get("name") or host.wsdd.get("model")):
+            candidates.append(host.wsdd.get("name") or host.wsdd.get("model"))
         if cast_name:
             candidates.append(cast_name)
         if cockpit_name and cockpit_name.lower() not in ("localhost",):
@@ -1295,11 +1429,19 @@ class NetworkScanner:
 
         if (
             host.ubnt
+            or host.mndp
+            or host.lldp_info
+            or (host.wsdd and host.wsdd.get("onvif"))
+            or (host.rtsp_sip and host.rtsp_sip.get("rtsp"))
             or "ubiquiti" in vendor_l
             or "mikrotik" in vendor_l
             or "cisco" in vendor_l
             or "tp-link" in vendor_l
             or "netgear" in vendor_l
+            or "hikvision" in vendor_l
+            or "dahua" in vendor_l
+            or "reolink" in vendor_l
+            or "axis" in vendor_l
             or "adguard" in name_l
             or "pi-hole" in name_l
             or "unifi" in name_l
@@ -1308,6 +1450,7 @@ class NetworkScanner:
             or "nginx proxy manager" in name_l
             or "traefik" in name_l
             or "camera" in name_l
+            or 8291 in open_ports
             or (53 in open_ports and (80 in open_ports or 443 in open_ports))
         ):
             host.category = "network"
@@ -1323,6 +1466,7 @@ class NetworkScanner:
             host.category = "storage"
         elif (
             cast_name
+            or (host.smart_device and host.smart_device.get("type") in ("Sonos", "Samsung TV", "Roku", "Philips Hue Bridge"))
             or "google" in vendor_l
             or "chromecast" in name_l
             or "nest" in vendor_l
@@ -1346,6 +1490,9 @@ class NetworkScanner:
         elif (
             host.klipper
             or is_mdns_printer
+            or (host.smart_device and host.smart_device.get("type") == "NUT UPS")
+            or 502 in open_ports
+            or 6053 in open_ports
             or "klipper" in name_l
             or "fluidd" in name_l
             or "mainsail" in name_l
@@ -1403,6 +1550,41 @@ class NetworkScanner:
         parts: list[str] = []
         if ubnt_model:
             parts.append(f"UniFi {ubnt_model}")
+        if host.mndp:
+            m_desc = " ".join(x for x in [host.mndp.get("board"), host.mndp.get("version")] if x)
+            if m_desc:
+                parts.append(f"MikroTik {m_desc}")
+        if host.smart_device:
+            sd = host.smart_device
+            sd_txt = f"{sd.get('type', '')} {sd.get('model', '')}".strip()
+            if sd_txt:
+                parts.append(sd_txt)
+        if host.wsdd and host.wsdd.get("onvif"):
+            parts.append(f"ONVIF {host.wsdd.get('model') or 'Camera'}")
+        if host.game_server:
+            gs = host.game_server
+            gs_str = gs.get("game") or gs.get("type", "Game Server")
+            if gs.get("map"):
+                gs_str += f" ({gs['map']}" + (f", {gs['players']})" if gs.get("players") else ")")
+            elif gs.get("players"):
+                gs_str += f" ({gs['players']})"
+            parts.append(gs_str)
+        if host.db_info:
+            db_str = ", ".join(f"{d['engine']} {d.get('version','')}".strip() for d in host.db_info[:2])
+            parts.append(db_str)
+        if host.rtsp_sip:
+            if host.rtsp_sip.get("rtsp"):
+                parts.append(f"RTSP: {host.rtsp_sip['rtsp']}")
+            if host.rtsp_sip.get("sip"):
+                parts.append(f"SIP: {host.rtsp_sip['sip']}")
+        if 6443 in open_ports:
+            parts.append("Kubernetes API")
+        if 88 in open_ports and (389 in open_ports or 636 in open_ports):
+            parts.append("Active Directory / LDAP")
+        elif 389 in open_ports or 636 in open_ports:
+            parts.append("LDAP Directory")
+        if host.dns_version:
+            parts.append(f"DNS: {host.dns_version}")
         if host.ipp and host.ipp.get("make_model"):
             parts.append(host.ipp["make_model"])
         if cast_model:
@@ -1432,7 +1614,7 @@ class NetworkScanner:
             parts.append("Cockpit")
         if host.snmp and host.snmp.get("sysDescr") and not parts:
             parts.append(host.snmp["sysDescr"][:45])
-        if host.category != "network":
+        if host.category != "network" and not host.game_server:
             if 27015 in open_ports or 27016 in open_ports or 27017 in open_ports or 27019 in open_ports:
                 parts.append("Valve/Source Game Server")
             if 28016 in open_ports or 28082 in open_ports:
@@ -1441,6 +1623,12 @@ class NetworkScanner:
                 parts.append("Game Server (:7777)")
             if host.category == "server" and (10011 in open_ports or 30033 in open_ports):
                 parts.append("TeamSpeak")
+        if 64738 in open_ports:
+            parts.append("Mumble")
+        if 6053 in open_ports:
+            parts.append("ESPHome")
+        if 502 in open_ports:
+            parts.append("Modbus TCP")
         for s in host.services:
             if s.port == 22 and s.banner:
                 bl = s.banner.lower()
@@ -1566,7 +1754,7 @@ class NetworkScanner:
             return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
 
         # ---- Phase 2: Multi-Protocol Name & Device Discovery ----
-        emit_progress(38, f"Phase 2/4: Found {len(hosts)} hosts. Running DNS/PTR, mDNS, SSDP, NetBIOS, Cast, UBNT, SNMP...")
+        emit_progress(38, f"Phase 2/4: Found {len(hosts)} hosts. Running DNS, mDNS, WSDD/ONVIF, SSDP, NetBIOS, Cast, UBNT, MNDP, SNMP...")
 
         resolvers: list[tuple[str, str | None]] = [("sys", None)]
         seen_srv: set[str] = set()
@@ -1579,10 +1767,12 @@ class NetworkScanner:
                 seen_srv.add(srv)
 
         host_ips = list(hosts.keys())
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
             f_mdns = ex.submit(self._discover_mdns, target_set)
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
             f_ubnt = ex.submit(self._discover_ubnt, host_ips)
+            f_wsdd = ex.submit(discover_wsdd, target_set)
+            f_mndp = ex.submit(discover_mndp, target_set)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
                 for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
@@ -1599,6 +1789,28 @@ class NetworkScanner:
             mdns = f_mdns.result()
             ssdp = f_ssdp.result()
             ubnt = f_ubnt.result()
+            wsdd = f_wsdd.result()
+            mndp = f_mndp.result()
+
+        # Attach privileged DHCP server & LLDP/CDP findings if available
+        dhcp_list = (priv_data or {}).get("dhcp_servers", [])
+        lldp_list = (priv_data or {}).get("lldp_cdp", [])
+        mac_to_ip = {h.mac.lower(): ip for ip, h in hosts.items() if h.mac}
+
+        for d_srv in dhcp_list:
+            sip = d_srv.get("server_ip", "")
+            if sip in hosts:
+                d_copy = dict(d_srv)
+                d_copy["total_dhcp_servers"] = len(dhcp_list)
+                hosts[sip].dhcp_server_info = d_copy
+
+        for l_item in lldp_list:
+            target_ip = l_item.get("mgmt_ip", "")
+            if target_ip not in hosts:
+                cmac = (l_item.get("chassis_mac") or l_item.get("src_mac") or "").lower()
+                target_ip = mac_to_ip.get(cmac, "")
+            if target_ip and target_ip in hosts:
+                hosts[target_ip].lldp_info.append(l_item)
 
         for ip, h in hosts.items():
             if ip in mdns:
@@ -1607,6 +1819,10 @@ class NetworkScanner:
                 h.ssdp = ssdp[ip]
             if ip in ubnt:
                 h.ubnt = ubnt[ip]
+            if ip in wsdd:
+                h.wsdd = wsdd[ip]
+            if ip in mndp:
+                h.mndp = mndp[ip]
             self.enrich_host_classification(h)
 
         emit_hosts(hosts)
@@ -1638,12 +1854,12 @@ class NetworkScanner:
                     ]
         else:
             if config.mode == "deep":
-                port_spec = config.deep_port_range or "1-35000"
-                min_rate = 1500
+                port_spec = config.deep_port_range or "1-65535"
+                min_rate = 2000
                 emit_progress(58, f"Phase 3/4: Deep port scanning {len(hosts)} hosts ({port_spec})...")
             else:
                 port_spec = ",".join(str(p) for p in HOMELAB_PORTS)
-                min_rate = 750
+                min_rate = 850
                 emit_progress(58, f"Phase 3/4: Scanning {len(HOMELAB_PORTS)} ports & firewall states on {len(hosts)} hosts...")
             open_ports, port_states = self._run_nmap_ports(host_ips, port_spec, min_rate=min_rate)
 
@@ -1699,7 +1915,7 @@ class NetworkScanner:
     def deep_scan_host(
         self,
         host: HostRecord,
-        port_range: str = "1-35000",
+        port_range: str = "1-65535",
         privileged: bool = False,
         on_progress: Callable[[int, str], None] | None = None,
     ) -> HostRecord:

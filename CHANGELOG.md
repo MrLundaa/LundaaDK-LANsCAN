@@ -7,6 +7,20 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.1.0] - 2026-12-29
+
+### Added
+- **Wave 1 — Universal Protocol & Service Fingerprinting:**
+  - Broadcast/multicast **WS-Discovery / ONVIF** (`UDP 3702`) for IP cameras, NVRs, Windows hosts, and printers, plus **MikroTik MNDP** (`UDP 5678`).
+  - Direct Smart Home / AV / Appliance probes: **Sonos** (`:1400`), **Samsung Tizen TV** (`:8001`), **Roku** (`:8060`), **Philips Hue Bridge** (`/api/config`), **NUT UPS** (`:3493`), **ESPHome** (`:6053`), **Moonraker/Klipper** (`:7125`).
+  - Database, cache & infrastructure fingerprinting: **MySQL/MariaDB** handshake version, **PostgreSQL**, **Elasticsearch** cluster/unauth alert, **InfluxDB**, **Memcached** unauth alert, **etcd** unauth alert, **rsync** anonymous module listing, **RTSP** cameras, **SIP** VoIP PBX/phones, **RDP/LDAPS/Kubernetes** TLS cert inspection, **DNS `version.bind`**, and **NTP** stratum probing.
+  - Live game & voice server queries: **Valve `A2S_INFO`** (exact game, server name, map & players with challenge-response support), **Minecraft Java** Server List Ping, and **TeamSpeak 3**.
+  - Customizable discovery color badges for `WSD/ONVIF`, `MNDP`, `DB`, `Game`, and `LLDP`.
+- **Wave 2 — Full Port Coverage & Layer-2 Security:**
+  - Upgraded **Deep Scan** to cover all **1–65535** TCP ports (while preserving raw printer spooler exclusions `515, 9100–9107`).
+  - **Rogue / Multiple DHCP Server Detector** (read-only `DHCPDISCOVER` inside single-auth `pkexec` Aggressive Mode, raising a `CRITICAL` security alert if >1 DHCP server responds).
+  - **Passive Layer-2 LLDP / CDP Switch Listener** (sniffs switch system name, model, port ID, management IP, and VLAN directly from the wire in Aggressive Mode).
+
 ## [0.0.4] - 2026-12-29
 
 ### Changed

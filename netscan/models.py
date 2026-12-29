@@ -23,20 +23,25 @@ CATEGORY_LABELS = dict(CATEGORIES)
 DISCOVERY_TYPES = [
     ("dns", "DNS / PTR"),
     ("mdns", "mDNS / Avahi"),
+    ("wsdd", "WS-Discovery / ONVIF"),
     ("cast", "Google Cast"),
     ("ubnt", "Ubiquiti"),
+    ("mndp", "MikroTik MNDP"),
     ("ssdp", "SSDP / UPnP"),
     ("netbios", "NetBIOS / SMB"),
     ("snmp", "SNMP"),
     ("ipp", "IPP Printer"),
-    ("smb_nfs", "SMB / NFS"),
+    ("smb_nfs", "SMB / NFS / rsync"),
     ("cockpit", "Cockpit"),
     ("tls", "TLS Cert"),
     ("http", "HTTP / Web"),
     ("mail", "Mail (SMTP/IMAP)"),
+    ("db", "Database / Cache"),
+    ("game", "Game / Voice Server"),
     ("udp", "UDP Service"),
     ("ipv6", "IPv6"),
     ("os_fp", "OS Fingerprint"),
+    ("lldp", "LLDP / CDP"),
     ("arp_only", "ARP Only (No Ping)"),
     ("dns_mismatch", "DNS Mismatch"),
 ]
@@ -77,8 +82,10 @@ DEFAULT_COLORS: dict[str, dict[str, str]] = {
     "discoveries": {
         "dns": "#22c55e",          # Green
         "mdns": "#14b8a6",         # Teal
+        "wsdd": "#0284c7",         # Deep sky
         "cast": "#f97316",         # Orange
         "ubnt": "#0ea5e9",         # Sky blue
+        "mndp": "#0369a1",         # Steel blue
         "ssdp": "#a855f7",         # Violet
         "netbios": "#eab308",      # Yellow
         "snmp": "#84cc16",         # Lime
@@ -88,9 +95,12 @@ DEFAULT_COLORS: dict[str, dict[str, str]] = {
         "tls": "#6366f1",          # Indigo
         "http": "#38bdf8",         # Light blue
         "mail": "#ec4899",         # Pink/magenta
+        "db": "#7c3aed",           # Deep violet
+        "game": "#10b981",         # Emerald
         "udp": "#a3e635",          # Bright lime
         "ipv6": "#c084fc",         # Lavender
         "os_fp": "#f472b6",        # Rose pink
+        "lldp": "#2563eb",         # Royal blue
         "arp_only": "#f43f5e",     # Rose
         "dns_mismatch": "#fb923c", # Warning orange
     },
@@ -134,8 +144,8 @@ class ScanConfig:
     dns_servers: list[str] = field(default_factory=list)
     dns_domain: str = ""
     mode: str = "full"                    # "quick" | "full" | "aggressive" | "audit" | "deep"
-    privileged: bool = False              # Use pkexec for ARP sweep, SYN, OS FP, UDP, ACK firewall mapping
-    deep_port_range: str = "1-35000"
+    privileged: bool = False              # Use pkexec for ARP sweep, SYN, OS FP, UDP, DHCP & LLDP/CDP
+    deep_port_range: str = "1-65535"      # Full 65,535 TCP port support!
     ping_timeout_sec: int = 1
     max_workers: int = 64
 
@@ -186,12 +196,23 @@ class HostRecord:
     mdns: dict[str, Any] = field(default_factory=dict)
     netbios: list[str] = field(default_factory=list)
     ssdp: dict[str, Any] = field(default_factory=dict)
+    wsdd: dict[str, Any] | None = None
     cast: dict[str, Any] | None = None
     ubnt: dict[str, Any] | None = None
+    mndp: dict[str, Any] | None = None
     snmp: dict[str, Any] | None = None
     ipp: dict[str, Any] | None = None
     smb: dict[str, Any] | None = None
     nfs_exports: list[str] = field(default_factory=list)
+    rsync_modules: list[str] = field(default_factory=list)
+    smart_device: dict[str, Any] | None = None
+    game_server: dict[str, Any] | None = None
+    db_info: list[dict[str, Any]] = field(default_factory=list)
+    rtsp_sip: dict[str, Any] | None = None
+    dns_version: str = ""
+    ntp_info: dict[str, Any] | None = None
+    lldp_info: list[dict[str, Any]] = field(default_factory=list)
+    dhcp_server_info: dict[str, Any] | None = None
     cockpit: dict[str, Any] | None = None
     klipper: dict[str, Any] | None = None
     services: list[ServiceInfo] = field(default_factory=list)
@@ -243,15 +264,12 @@ class HostRecord:
         return urls
 
     def has_ssh(self) -> bool:
-        return any(s.port in (22, 2222) for s in self.services)
+        return any(s.port in (22, 2022, 2222) for s in self.services)
 
     def ssh_port(self) -> int:
-        for s in self.services:
-            if s.port == 22:
-                return 22
-        for s in self.services:
-            if s.port == 2222:
-                return 2222
+        for p in (22, 2222, 2022):
+            if any(s.port == p for s in self.services):
+                return p
         return 22
 
     def open_ports_list(self) -> list[int]:
@@ -290,12 +308,23 @@ class HostRecord:
             mdns=d.get("mdns", {}) or {},
             netbios=d.get("netbios", []) or [],
             ssdp=d.get("ssdp", {}) or {},
+            wsdd=d.get("wsdd"),
             cast=d.get("cast"),
             ubnt=d.get("ubnt"),
+            mndp=d.get("mndp"),
             snmp=d.get("snmp"),
             ipp=d.get("ipp"),
             smb=d.get("smb"),
             nfs_exports=d.get("nfs_exports", []) or [],
+            rsync_modules=d.get("rsync_modules", []) or [],
+            smart_device=d.get("smart_device"),
+            game_server=d.get("game_server"),
+            db_info=d.get("db_info", []) or [],
+            rtsp_sip=d.get("rtsp_sip"),
+            dns_version=d.get("dns_version", ""),
+            ntp_info=d.get("ntp_info"),
+            lldp_info=d.get("lldp_info", []) or [],
+            dhcp_server_info=d.get("dhcp_server_info"),
             cockpit=d.get("cockpit"),
             klipper=d.get("klipper"),
             services=svcs,

@@ -94,6 +94,25 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
         sev = "high" if comm == "private" else "low"
         add(sev, "SNMP Exposure", f"SNMP responds to default community '{comm}'", host.snmp.get("sysDescr", "")[:100], 161)
 
+    # 4b) Unauthenticated DBs / Caches / rsync / Kubelet / Rogue DHCP
+    for db in host.db_info:
+        if db.get("unauth"):
+            eng = db.get("engine", "Database")
+            sev = "critical" if eng == "etcd" else "high"
+            add(sev, "Unauthenticated Service", f"Unauthenticated {eng} exposed", f"{eng} {db.get('version','')} responded without auth on port {db.get('port')}.", db.get("port"))
+    if host.rsync_modules:
+        add("medium", "File Sharing", f"Anonymous rsync modules ({len(host.rsync_modules)})", ", ".join(host.rsync_modules[:5]), 873)
+    if 10250 in open_ports:
+        add("medium", "Container Security", "Kubernetes Kubelet API exposed", "Port 10250 (Kubelet) is reachable on LAN; verify anonymous-auth is disabled.", 10250)
+    if host.dhcp_server_info and int(host.dhcp_server_info.get("total_dhcp_servers", 1)) > 1:
+        add(
+            "critical",
+            "Rogue DHCP Alert",
+            f"Multiple DHCP servers detected ({host.dhcp_server_info['total_dhcp_servers']})",
+            f"Server {host.ip} offered IP {host.dhcp_server_info.get('offered_ip','')} (router {host.dhcp_server_info.get('router','')}). Verify no rogue DHCP server is active!",
+            67,
+        )
+
     # 5) NSE script findings (SSH password auth, SMBv1, weak ciphers, CVEs)
     for script_id, out in host.nse_scripts.items():
         low_out = out.lower()
@@ -295,11 +314,17 @@ def analyze_network_health(hosts: list[HostRecord], dns_domain: str = "") -> dic
         dnsmasq_lines.append(f"host-record={fqdn},{h.ip}")
         adguard_lines.append(f"  - domain: {fqdn}\n    answer: {h.ip}")
 
-    # 4) Duplicate MACs / Multi-IP interfaces
+    # 4) Duplicate MACs / Multi-IP interfaces + DHCP Servers + LLDP/CDP Switches
     by_mac: dict[str, list[HostRecord]] = {}
+    dhcp_servers: list[dict[str, Any]] = []
+    lldp_switches: list[dict[str, Any]] = []
     for h in online:
         if h.mac:
             by_mac.setdefault(h.mac.lower(), []).append(h)
+        if h.dhcp_server_info:
+            dhcp_servers.append(h.dhcp_server_info)
+        for l_it in h.lldp_info:
+            lldp_switches.append({"host_ip": h.ip, "host_name": h.display_name(), **l_it})
     dup_macs = [
         {"mac": mac, "vendor": hs[0].vendor, "ips": [x.ip for x in hs], "names": [x.display_name() for x in hs]}
         for mac, hs in by_mac.items()
@@ -314,6 +339,8 @@ def analyze_network_health(hosts: list[HostRecord], dns_domain: str = "") -> dic
         "mismatches": mismatches,
         "missing_ptr_count": len(missing_ptr),
         "dup_macs": dup_macs,
+        "dhcp_servers": dhcp_servers,
+        "lldp_switches": lldp_switches,
         "dns_domain": domain,
         "dns_fix_hosts": "\n".join(hosts_lines),
         "dns_fix_dnsmasq": "\n".join(dnsmasq_lines),

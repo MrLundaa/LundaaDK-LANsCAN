@@ -1,0 +1,548 @@
+"""Wave 1 universal protocol probes: WS-Discovery/ONVIF, MikroTik MNDP, Smart Home/AV, DBs, RTSP/SIP, rsync, NUT UPS, DNS/NTP, Valve A2S & Minecraft."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+from typing import Any
+
+
+# ------------------------------------------------------------------
+# Broadcast / Multicast Discovery: WS-Discovery (ONVIF/Win/Printers)
+# ------------------------------------------------------------------
+def discover_wsdd(target_set: set[str], timeout: float = 2.6) -> dict[str, dict[str, Any]]:
+    """Multicast WS-Discovery Probe on 239.255.255.250:3702 (ONVIF cameras, Windows PCs, NVRs, Printers)."""
+    results: dict[str, dict[str, Any]] = {}
+    msg_id = f"urn:uuid:{uuid.uuid4()}"
+    soap = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" '
+        'xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+        'xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+        '<e:Header>'
+        f'<w:MessageID>{msg_id}</w:MessageID>'
+        '<w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To>'
+        '<w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action>'
+        '</e:Header>'
+        '<e:Body><d:Probe/></e:Body></e:Envelope>'
+    ).encode("utf-8")
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(soap, ("239.255.255.250", 3702))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(8192)
+                ip = addr[0]
+                if target_set and ip not in target_set:
+                    continue
+                text = data.decode("utf-8", errors="ignore")
+                types = re.findall(r"<[^:>]*:?Types[^>]*>([^<]+)<", text, re.I)
+                scopes = re.findall(r"<[^:>]*:?Scopes[^>]*>([^<]+)<", text, re.I)
+                xaddrs = re.findall(r"<[^:>]*:?XAddrs[^>]*>([^<]+)<", text, re.I)
+
+                model = ""
+                name = ""
+                scope_tokens = " ".join(scopes).split()
+                for tok in scope_tokens:
+                    dec = urllib.parse.unquote(tok)
+                    if "/hardware/" in dec.lower() and not model:
+                        model = dec.split("/hardware/", 1)[1].strip("/")
+                    elif "/name/" in dec.lower() and not name:
+                        name = dec.split("/name/", 1)[1].strip("/")
+
+                types_clean = sorted({t.strip() for chunk in types for t in chunk.split() if t.strip()})
+                is_onvif = any("onvif" in s.lower() or "networkvideotransmitter" in s.lower() for s in types_clean + scope_tokens)
+                results[ip] = {
+                    "name": name,
+                    "model": model,
+                    "onvif": is_onvif,
+                    "types": types_clean[:6],
+                    "xaddrs": [x.strip() for chunk in xaddrs for x in chunk.split() if x.strip()][:4],
+                }
+            except socket.timeout:
+                break
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return results
+
+
+# ------------------------------------------------------------------
+# Broadcast Discovery: MikroTik MNDP (UDP 5678)
+# ------------------------------------------------------------------
+def discover_mndp(target_set: set[str], timeout: float = 2.0) -> dict[str, dict[str, Any]]:
+    """Query MikroTik Neighbor Discovery Protocol on UDP 5678."""
+    results: dict[str, dict[str, Any]] = {}
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(b"\x00\x00\x00\x00", ("255.255.255.255", 5678))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(4096)
+                ip = addr[0]
+                if target_set and ip not in target_set:
+                    continue
+                if len(data) < 8:
+                    continue
+                pos = 4
+                info: dict[str, Any] = {}
+                while pos + 4 <= len(data):
+                    t, ln = struct.unpack("!HH", data[pos:pos + 4])
+                    pos += 4
+                    val = data[pos:pos + ln]
+                    pos += ln
+                    if t == 0x05:
+                        info["identity"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                    elif t == 0x07:
+                        info["version"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                    elif t == 0x08:
+                        info["platform"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                    elif t == 0x0a and len(val) == 4:
+                        info["uptime_sec"] = struct.unpack("<I", val)[0]
+                    elif t == 0x0c:
+                        info["board"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                    elif t == 0x10:
+                        info["interface"] = val.decode("utf-8", errors="ignore").strip("\x00")
+                if info:
+                    results[ip] = info
+            except socket.timeout:
+                break
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return results
+
+
+# ------------------------------------------------------------------
+# Smart Home / AV / IoT Direct APIs (Sonos, Samsung TV, Roku, Hue, NUT UPS)
+# ------------------------------------------------------------------
+def probe_sonos(ip: str) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}:1400/xml/device_description.xml", timeout=1.5) as r:
+            root = ET.fromstring(r.read(32768))
+        room = model = ""
+        for elem in root.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag == "roomName" and elem.text and not room:
+                room = elem.text.strip()
+            elif tag == "modelName" and elem.text and not model:
+                model = elem.text.strip()
+        if room or model:
+            return {"type": "Sonos", "name": room, "model": model}
+    except Exception:
+        pass
+    return None
+
+
+def probe_samsung_tv(ip: str) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}:8001/api/v2/", timeout=1.5) as r:
+            data = json.loads(r.read(16384).decode("utf-8", errors="ignore"))
+        dev = data.get("device", {})
+        if isinstance(dev, dict) and (dev.get("name") or dev.get("modelName")):
+            return {
+                "type": "Samsung TV",
+                "name": dev.get("name", ""),
+                "model": dev.get("modelName", ""),
+                "os": dev.get("OS", "Tizen"),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def probe_roku(ip: str) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}:8060/query/device-info", timeout=1.5) as r:
+            root = ET.fromstring(r.read(16384))
+        name = model = ""
+        for elem in root.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag in ("user-device-name", "friendly-device-name") and elem.text and not name:
+                name = elem.text.strip()
+            elif tag == "model-name" and elem.text and not model:
+                model = elem.text.strip()
+        if name or model:
+            return {"type": "Roku", "name": name, "model": model}
+    except Exception:
+        pass
+    return None
+
+
+def probe_hue_bridge(ip: str) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}/api/config", timeout=1.5) as r:
+            data = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("bridgeid"):
+            return {
+                "type": "Philips Hue Bridge",
+                "name": data.get("name", "Philips Hue"),
+                "model": data.get("modelid", ""),
+                "swversion": data.get("swversion", ""),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def probe_nut_ups(ip: str, port: int = 3493) -> dict[str, Any] | None:
+    """Query Network UPS Tools (NUT) daemon on TCP 3493."""
+    try:
+        with socket.create_connection((ip, port), timeout=1.5) as s:
+            s.settimeout(1.5)
+            s.sendall(b"LIST UPS\n")
+            data = s.recv(2048).decode("utf-8", errors="ignore")
+            ups_list: list[str] = []
+            for m in re.finditer(r'UPS\s+(\S+)\s+"([^"]*)"', data):
+                ups_list.append(f"{m.group(1)}: {m.group(2)}" if m.group(2) else m.group(1))
+            if ups_list:
+                return {"type": "NUT UPS", "name": ups_list[0], "ups_list": ups_list[:5]}
+    except Exception:
+        pass
+    return None
+
+
+# ------------------------------------------------------------------
+# Databases, Caches & Infrastructure (MySQL, ES, Influx, Memcached, etcd, rsync)
+# ------------------------------------------------------------------
+def probe_mysql(ip: str, port: int = 3306) -> dict[str, Any] | None:
+    """Parse MySQL / MariaDB initial server greeting packet."""
+    try:
+        with socket.create_connection((ip, port), timeout=1.4) as s:
+            s.settimeout(1.4)
+            data = s.recv(256)
+            if len(data) > 6 and data[4] == 10:  # MySQL protocol v10
+                nul = data.find(b"\x00", 5)
+                if nul > 5:
+                    ver = data[5:nul].decode("utf-8", errors="ignore").strip()
+                    engine = "MariaDB" if "mariadb" in ver.lower() else "MySQL"
+                    return {"engine": engine, "port": port, "version": ver, "unauth": False}
+    except Exception:
+        pass
+    return None
+
+
+def probe_elasticsearch(ip: str, port: int = 9200) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{port}/", timeout=1.5) as r:
+            data = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and ("cluster_name" in data or "version" in data):
+            ver = data.get("version", {}).get("number", "") if isinstance(data.get("version"), dict) else ""
+            return {
+                "engine": "Elasticsearch",
+                "port": port,
+                "version": ver,
+                "cluster": data.get("cluster_name", ""),
+                "unauth": True,
+            }
+    except Exception:
+        pass
+    return None
+
+
+def probe_influxdb(ip: str, port: int = 8086) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{port}/ping", timeout=1.5) as r:
+            ver = r.headers.get("X-Influxdb-Version", "")
+            if ver or r.status == 204:
+                return {"engine": "InfluxDB", "port": port, "version": ver, "unauth": False}
+    except Exception:
+        pass
+    return None
+
+
+def probe_memcached(ip: str, port: int = 11211) -> dict[str, Any] | None:
+    try:
+        with socket.create_connection((ip, port), timeout=1.2) as s:
+            s.settimeout(1.2)
+            s.sendall(b"version\r\n")
+            resp = s.recv(128).decode("utf-8", errors="ignore").strip()
+            if resp.startswith("VERSION "):
+                return {"engine": "Memcached", "port": port, "version": resp.split(" ", 1)[1], "unauth": True}
+    except Exception:
+        pass
+    return None
+
+
+def probe_etcd(ip: str, port: int = 2379) -> dict[str, Any] | None:
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{port}/version", timeout=1.4) as r:
+            data = json.loads(r.read(4096).decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and "etcdserver" in data:
+            return {"engine": "etcd", "port": port, "version": data.get("etcdserver", ""), "unauth": True}
+    except Exception:
+        pass
+    return None
+
+
+def probe_rsync(ip: str, port: int = 873) -> list[str]:
+    """List anonymous rsync daemon modules on TCP 873."""
+    try:
+        with socket.create_connection((ip, port), timeout=1.5) as s:
+            s.settimeout(1.5)
+            banner = s.recv(256).decode("utf-8", errors="ignore")
+            if not banner.startswith("@RSYNCD:"):
+                return []
+            s.sendall(b"@RSYNCD: 31.0\n\n")
+            data = b""
+            while len(data) < 4096:
+                try:
+                    chunk = s.recv(1024)
+                    if not chunk:
+                        break
+                    data += chunk
+                    if b"@RSYNCD: EXIT" in data:
+                        break
+                except socket.timeout:
+                    break
+            mods: list[str] = []
+            for line in data.decode("utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line or line.startswith("@RSYNCD:"):
+                    continue
+                mods.append(line[:80])
+            return mods[:15]
+    except Exception:
+        pass
+    return []
+
+
+# ------------------------------------------------------------------
+# Cameras (RTSP), VoIP (SIP), DNS version.bind & NTP
+# ------------------------------------------------------------------
+def probe_rtsp(ip: str, port: int = 554) -> str:
+    try:
+        with socket.create_connection((ip, port), timeout=1.4) as s:
+            s.settimeout(1.4)
+            s.sendall(f"OPTIONS rtsp://{ip}:{port}/ RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: LANsCAN\r\n\r\n".encode())
+            resp = s.recv(1024).decode("utf-8", errors="ignore")
+            if "RTSP/1." in resp:
+                m = re.search(r"^Server:\s*(.+)$", resp, re.I | re.M)
+                return m.group(1).strip()[:80] if m else "RTSP Stream"
+    except Exception:
+        pass
+    return ""
+
+
+def probe_sip(ip: str, port: int = 5060) -> str:
+    """Send a lightweight UDP SIP OPTIONS request to identify VoIP PBX/phones."""
+    call_id = uuid.uuid4().hex[:12]
+    req = (
+        f"OPTIONS sip:{ip}:{port} SIP/2.0\r\n"
+        f"Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK{call_id}\r\n"
+        f"From: <sip:lanscan@local>;tag={call_id}\r\n"
+        f"To: <sip:{ip}:{port}>\r\n"
+        f"Call-ID: {call_id}@local\r\n"
+        f"CSeq: 1 OPTIONS\r\n"
+        f"Max-Forwards: 70\r\n"
+        f"Content-Length: 0\r\n\r\n"
+    ).encode()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(1.2)
+    try:
+        sock.sendto(req, (ip, port))
+        data, _ = sock.recvfrom(2048)
+        resp = data.decode("utf-8", errors="ignore")
+        if "SIP/2.0" in resp:
+            m = re.search(r"^(?:User-Agent|Server):\s*(.+)$", resp, re.I | re.M)
+            return m.group(1).strip()[:80] if m else "SIP Endpoint"
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return ""
+
+
+def probe_dns_version(ip: str) -> str:
+    if not shutil.which("dig"):
+        return ""
+    try:
+        out = subprocess.check_output(
+            ["dig", "+short", "+time=1", "+tries=1", f"@{ip}", "CH", "TXT", "version.bind"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        ).strip().strip('"')
+        if out and not out.startswith(";"):
+            return out[:80]
+    except Exception:
+        pass
+    return ""
+
+
+def probe_ntp(ip: str) -> dict[str, Any] | None:
+    """Query NTP server on UDP 123 using a standard 48-byte NTPv3 client packet."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(1.0)
+    try:
+        pkt = b"\x1b" + b"\x00" * 47  # LI=0, VN=3, Mode=3 (client)
+        sock.sendto(pkt, (ip, 123))
+        data, _ = sock.recvfrom(64)
+        if len(data) >= 48 and (data[0] & 0x07) == 4:  # Mode 4 = Server
+            stratum = data[1]
+            ref_raw = data[12:16]
+            if stratum <= 1:
+                ref = ref_raw.decode("ascii", errors="ignore").strip("\x00")
+            else:
+                ref = ".".join(str(b) for b in ref_raw)
+            return {"stratum": stratum, "refid": ref}
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return None
+
+
+# ------------------------------------------------------------------
+# Live Game & Voice Server Queries (Valve A2S_INFO, Minecraft, TeamSpeak)
+# ------------------------------------------------------------------
+def _read_cstr(data: bytes, pos: int) -> tuple[str, int]:
+    nul = data.find(b"\x00", pos)
+    if nul == -1:
+        return data[pos:].decode("utf-8", errors="ignore"), len(data)
+    return data[pos:nul].decode("utf-8", errors="ignore"), nul + 1
+
+
+def probe_valve_a2s(ip: str, ports: list[int]) -> dict[str, Any] | None:
+    """Query Valve Source/GoldSrc A2S_INFO (supports modern challenge-response for CS2, HL2DM, TF2, Rust, etc.)."""
+    query = b"\xff\xff\xff\xffTSource Engine Query\x00"
+    for port in ports:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(1.0)
+        try:
+            sock.sendto(query, (ip, port))
+            data, _ = sock.recvfrom(2048)
+            # Handle challenge response (0x41 'A')
+            if len(data) >= 9 and data[:5] == b"\xff\xff\xff\xffA":
+                challenge = data[5:9]
+                sock.sendto(query + challenge, (ip, port))
+                data, _ = sock.recvfrom(2048)
+            # Parse A2S_INFO response (0x49 'I')
+            if len(data) > 10 and data[:5] == b"\xff\xff\xff\xffI":
+                pos = 6  # skip header + protocol byte
+                srv_name, pos = _read_cstr(data, pos)
+                map_name, pos = _read_cstr(data, pos)
+                folder, pos = _read_cstr(data, pos)
+                game_name, pos = _read_cstr(data, pos)
+                players = max_players = 0
+                if pos + 4 <= len(data):
+                    pos += 2  # app_id
+                    players = data[pos]
+                    max_players = data[pos + 1]
+                return {
+                    "type": "Valve A2S",
+                    "port": port,
+                    "name": srv_name.strip(),
+                    "game": game_name.strip() or folder.strip(),
+                    "map": map_name.strip(),
+                    "players": f"{players}/{max_players}",
+                }
+        except Exception:
+            pass
+        finally:
+            sock.close()
+    return None
+
+
+def _encode_varint(val: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _read_varint(sock: socket.socket) -> int:
+    num = 0
+    for i in range(5):
+        b = sock.recv(1)
+        if not b:
+            return -1
+        byte = b[0]
+        num |= (byte & 0x7F) << (7 * i)
+        if not (byte & 0x80):
+            return num
+    return -1
+
+
+def probe_minecraft(ip: str, port: int = 25565) -> dict[str, Any] | None:
+    """Query Minecraft Java Edition Server List Ping (TCP 25565)."""
+    try:
+        with socket.create_connection((ip, port), timeout=1.5) as s:
+            s.settimeout(1.5)
+            host_b = ip.encode("utf-8")
+            handshake = (
+                b"\x00"
+                + _encode_varint(760)
+                + _encode_varint(len(host_b)) + host_b
+                + struct.pack("!H", port)
+                + b"\x01"
+            )
+            s.sendall(_encode_varint(len(handshake)) + handshake)
+            s.sendall(b"\x01\x00")  # Status request
+            pkt_len = _read_varint(s)
+            if pkt_len <= 0 or pkt_len > 65535:
+                return None
+            pkt_id = _read_varint(s)
+            if pkt_id != 0:
+                return None
+            json_len = _read_varint(s)
+            buf = b""
+            while len(buf) < json_len:
+                chunk = s.recv(min(4096, json_len - len(buf)))
+                if not chunk:
+                    break
+                buf += chunk
+            data = json.loads(buf.decode("utf-8", errors="ignore"))
+            ver = data.get("version", {}).get("name", "")
+            pl = data.get("players", {})
+            desc = data.get("description", "")
+            if isinstance(desc, dict):
+                desc = desc.get("text", "")
+            motd = re.sub(r"§.", "", str(desc)).strip()[:80]
+            return {
+                "type": "Minecraft",
+                "port": port,
+                "name": motd or "Minecraft Server",
+                "game": f"Minecraft {ver}".strip(),
+                "players": f"{pl.get('online', 0)}/{pl.get('max', 0)}",
+            }
+    except Exception:
+        pass
+    return None
+
+
+def probe_teamspeak(ip: str, port: int = 10011) -> dict[str, Any] | None:
+    try:
+        with socket.create_connection((ip, port), timeout=1.2) as s:
+            s.settimeout(1.2)
+            b = s.recv(256).decode("utf-8", errors="ignore").strip()
+            if "TS3" in b or "TeamSpeak" in b:
+                return {"type": "TeamSpeak 3", "port": port, "game": "TeamSpeak 3 Server", "name": "TeamSpeak 3"}
+    except Exception:
+        pass
+    return None

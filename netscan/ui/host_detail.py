@@ -223,7 +223,7 @@ class HostDetailPanel(QWidget):
         self.ssh_btn.clicked.connect(lambda: self._host and self.ssh_requested.emit(self._host))
         self.ping_btn = QPushButton("Ping")
         self.ping_btn.clicked.connect(lambda: self._host and self.ping_requested.emit(self._host))
-        self.deep_btn = QPushButton("Deep Scan (1-35k)")
+        self.deep_btn = QPushButton("Deep Scan (1–65535)")
         self.deep_btn.clicked.connect(lambda: self._host and self.deep_scan_requested.emit(self._host))
         self.audit_btn = QPushButton("Security Audit (NSE)")
         self.audit_btn.clicked.connect(lambda: self._host and self.security_audit_requested.emit(self._host))
@@ -361,7 +361,7 @@ class HostDetailPanel(QWidget):
     def set_busy(self, deep_busy: bool = False, audit_busy: bool = False) -> None:
         active = self._host is not None and self._host.diff_status != "offline"
         self.deep_btn.setEnabled(active and not deep_busy and not audit_busy)
-        self.deep_btn.setText("Deep Scanning..." if deep_busy else "Deep Scan (1-35k)")
+        self.deep_btn.setText("Deep Scanning..." if deep_busy else "Deep Scan (1–65535)")
         self.audit_btn.setEnabled(active and not deep_busy and not audit_busy)
         self.audit_btn.setText("Auditing (NSE)..." if audit_busy else "Security Audit (NSE)")
 
@@ -608,6 +608,61 @@ class HostDetailPanel(QWidget):
             lines.append("[NFS Exports (:2049)]")
             for e in h.nfs_exports:
                 lines.append(f"  {e}")
+            lines.append("")
+        if h.rsync_modules:
+            lines.append("[rsync Anonymous Modules (:873)]")
+            for m in h.rsync_modules:
+                lines.append(f"  {m}")
+            lines.append("")
+        if h.wsdd:
+            lines.append("[WS-Discovery / ONVIF (UDP 3702)]")
+            for k, v in h.wsdd.items():
+                if v:
+                    lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.mndp:
+            lines.append("[MikroTik MNDP (UDP 5678)]")
+            for k, v in h.mndp.items():
+                lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.smart_device:
+            lines.append(f"[Smart Device / Appliance ({h.smart_device.get('type', '')})]")
+            for k, v in h.smart_device.items():
+                if v and k != "type":
+                    lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.game_server:
+            lines.append(f"[Game / Voice Server ({h.game_server.get('type', '')})]")
+            for k, v in h.game_server.items():
+                if v and k != "type":
+                    lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.db_info:
+            lines.append("[Databases & Caches]")
+            for d in h.db_info:
+                lines.append(f"  {d.get('engine')} :{d.get('port')} {d.get('version', '')} {'[UNAUTH!]' if d.get('unauth') else ''}".strip())
+            lines.append("")
+        if h.rtsp_sip:
+            lines.append("[RTSP / VoIP SIP]")
+            for k, v in h.rtsp_sip.items():
+                lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.dns_version or h.ntp_info:
+            lines.append("[DNS / NTP Server Info]")
+            if h.dns_version:
+                lines.append(f"  version.bind: {h.dns_version}")
+            if h.ntp_info:
+                lines.append(f"  NTP stratum {h.ntp_info.get('stratum')} (ref: {h.ntp_info.get('refid')})")
+            lines.append("")
+        if h.dhcp_server_info:
+            lines.append("[DHCP Server Detected (UDP 67)]")
+            for k, v in h.dhcp_server_info.items():
+                lines.append(f"  {k}: {v}")
+            lines.append("")
+        if h.lldp_info:
+            lines.append("[LLDP / CDP Layer-2 Switch Neighbor]")
+            for l_it in h.lldp_info:
+                lines.append(f"  {l_it}")
             lines.append("")
         if h.avahi or h.mdns:
             lines.append("[mDNS / Avahi]")

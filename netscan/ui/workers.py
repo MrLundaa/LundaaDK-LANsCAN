@@ -44,7 +44,7 @@ class DeepScanWorker(QThread):
     finished_host = Signal(object, bool)
     error = Signal(str)
 
-    def __init__(self, host: HostRecord, port_range: str = "1-35000", parent=None) -> None:
+    def __init__(self, host: HostRecord, port_range: str = "1-65535", parent=None) -> None:
         super().__init__(parent)
         self.host = copy.deepcopy(host)
         self.port_range = port_range

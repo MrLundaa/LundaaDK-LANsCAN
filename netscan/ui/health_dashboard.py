@@ -291,6 +291,30 @@ class HealthDashboardWidget(QWidget):
         else:
             lines.append("[Multi-IP / Shared MAC Addresses]\n  None detected.")
 
+        lines.append("")
+        dhcp_srvs = health.get("dhcp_servers", [])
+        if dhcp_srvs:
+            warn = " ⚠ MULTIPLE/ROGUE DHCP ALERT!" if len(dhcp_srvs) > 1 else ""
+            lines.append(f"[DHCP Servers Detected ({len(dhcp_srvs)}){warn}]")
+            for d in dhcp_srvs:
+                lines.append(
+                    f"  {d.get('server_ip')}  offered={d.get('offered_ip')}  gw={d.get('router')}  dns={','.join(d.get('dns', []))}  domain={d.get('domain', '')}"
+                )
+        else:
+            lines.append("[DHCP Servers]\n  Run Aggressive (Root) mode to check for active / rogue DHCP servers.")
+
+        lines.append("")
+        lldp_sw = health.get("lldp_switches", [])
+        if lldp_sw:
+            lines.append(f"[LLDP / CDP Switch Neighbors ({len(lldp_sw)})]")
+            for sw in lldp_sw:
+                lines.append(
+                    f"  [{sw.get('protocol')}] {sw.get('system_name') or sw.get('host_name')} "
+                    f"({sw.get('mgmt_ip') or sw.get('host_ip')}) port={sw.get('port_id', '')} {sw.get('platform') or sw.get('system_desc', '')[:60]}"
+                )
+        else:
+            lines.append("[LLDP / CDP Switch Neighbors]\n  Run Aggressive (Root) mode to sniff Layer-2 LLDP/CDP switch frames.")
+
         self.dns_summary_text.setPlainText("\n".join(lines))
         self._update_dns_fix_box()
 
