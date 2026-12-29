@@ -11,8 +11,12 @@ build/
 netscan/assets/lanscan.ico
 netscan/assets/oui.txt
 android/.gradle/
+android/.idea/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
+*.iml
+.idea/
 *.jks
 *.keystore

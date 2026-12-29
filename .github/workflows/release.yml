@@ -128,8 +128,6 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
       - name: Build Android FOSS APK & Google Play AAB
         working-directory: android
         env:
@@ -143,7 +141,7 @@ jobs:
             export ANDROID_KEYSTORE_PATH="/tmp/lanscan-release.jks"
           fi
           VER="$(tr -d '[:space:]' < ../VERSION)"
-          gradle assembleFossRelease bundlePlayRelease --no-daemon
+          ./gradlew assembleFossRelease bundlePlayRelease --no-daemon
           rm -f /tmp/lanscan-release.jks
           mkdir -p ../dist
           cp app/build/outputs/apk/foss/release/app-foss-release*.apk "../dist/LANsCAN-${VER}-android.apk"

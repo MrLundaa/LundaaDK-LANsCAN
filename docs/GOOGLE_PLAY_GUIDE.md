@@ -133,7 +133,7 @@ Everything required in your repository is **already in place**:
 
 ### How to Apply (5 Minutes)
 1. Ensure **2FA** is enabled on your GitHub account (`MrLundaa`).
-2. Apply at **[https://signpath.org/open-source](https://signpath.org/open-source)** with these details:
+2. Apply at **[https://signpath.org/apply](https://signpath.org/apply)** (overview at **[https://signpath.org/](https://signpath.org/)**) with these details:
    - **Project Name:** `LANsCAN`
    - **Repository URL:** `https://github.com/MrLundaa/LundaaDK-LANsCAN`
    - **License:** `GPL-3.0-or-later`

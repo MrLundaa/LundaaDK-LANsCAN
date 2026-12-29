@@ -75,8 +75,6 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
       - name: Compile Android FOSS & Play flavors
         working-directory: android
-        run: gradle assembleFossDebug assemblePlayDebug --no-daemon
+        run: ./gradlew assembleFossDebug assemblePlayDebug --no-daemon
