@@ -1,4 +1,4 @@
-"""Multi-layer local network discovery, fingerprinting, and classification engine."""
+"""Multi-layer local network discovery, protocol probing, security auditing, and classification engine."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,17 @@ from typing import Any, Callable
 
 from .models import HostRecord, ScanConfig, ServiceInfo
 from .network_env import parse_target_ips
+from .probes import (
+    check_unauth_services,
+    get_ipv6_neighbors,
+    probe_favicon_hash,
+    probe_ipp_printer,
+    probe_nfs,
+    probe_smb,
+    probe_snmp,
+    probe_tls_detailed,
+)
+from .security import classify_firewall_posture, evaluate_host_security, run_nse_scripts
 
 # Raw printer spooler ports (LPD + JetDirect/AppSocket) — NEVER send HTTP/TLS/banner
 # probes to these ports or network printers will print pages of raw protocol garbage!
@@ -63,6 +75,7 @@ APP_SIGNATURES: list[tuple[str, str]] = [
     (r"Overseerr|Jellyseerr", "Overseerr/Jellyseerr"),
     (r"Tautulli", "Tautulli"),
     (r"qBittorrent", "qBittorrent"),
+    (r"Transmission", "Transmission"),
     (r"SABnzbd", "SABnzbd"),
     (r"NZBGet", "NZBGet"),
     (r"Portainer", "Portainer"),
@@ -131,13 +144,15 @@ APP_SIGNATURES: list[tuple[str, str]] = [
     (r"Tandoor", "Tandoor"),
     (r"Kavita|Komga", "Kavita/Komga"),
     (r"Jackett", "Jackett"),
-    (r"Deluge|Transmission", "Torrent Client"),
+    (r"Deluge", "Deluge"),
     (r"WireGuard|wg-easy", "WireGuard"),
     (r"Technitium", "Technitium DNS"),
     (r"Caddy", "Caddy"),
     (r"Headscale", "Headscale"),
     (r"WordPress", "WordPress"),
     (r"Ghost", "Ghost"),
+    (r"CUPS", "CUPS Print Server"),
+    (r"Embedded Web Server|HP LaserJet|Brother|Epson|Canon", "Printer Web UI"),
 ]
 
 
@@ -205,7 +220,6 @@ def lookup_vendor(mac: str, oui: dict[str, str]) -> str:
 
 
 def _parse_mdns_txt(txt: str) -> dict[str, str]:
-    """Parse Avahi quoted key=value TXT records into a dict."""
     out: dict[str, str] = {}
     for m in re.finditer(r'"([^"]+)"', txt):
         pair = decode_avahi_escapes(m.group(1))
@@ -216,7 +230,7 @@ def _parse_mdns_txt(txt: str) -> dict[str, str]:
 
 
 class NetworkScanner:
-    """Thread-safe, cancellable multi-layer network scanner."""
+    """Thread-safe, cancellable multi-layer network discovery & security audit scanner."""
 
     def __init__(self) -> None:
         self.oui = load_oui_db()
@@ -237,7 +251,7 @@ class NetworkScanner:
     def cancelled(self) -> bool:
         return self._cancel_event.is_set()
 
-    def _run_subprocess(self, cmd: list[str], timeout: float = 120.0) -> tuple[int, str, str]:
+    def _run_subprocess(self, cmd: list[str], timeout: float = 180.0) -> tuple[int, str, str]:
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -260,40 +274,99 @@ class NetworkScanner:
                     self._active_procs.remove(proc)
 
     # ------------------------------------------------------------------
-    # Phase 1: Host Discovery (Ping + TCP connect + UDP nudge + ARP)
+    # Privileged Helper (Single pkexec Auth for ARP + SYN + OS + UDP)
     # ------------------------------------------------------------------
-    def _probe_ip(self, ip: str, local_ip: str, ping_timeout: int) -> tuple[str, bool, str]:
-        if self.cancelled:
-            return (ip, False, "")
-        if ip == local_ip:
-            return (ip, True, "local")
+    def _run_privileged_bundle(
+        self,
+        action: str,
+        iface: str,
+        targets: list[str],
+        port_spec: str = "",
+        os_fp: bool = True,
+        udp: bool = True,
+        min_rate: int = 1200,
+    ) -> dict[str, Any] | None:
+        if not shutil.which("pkexec") or self.cancelled:
+            return None
+        helper_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "priv_helper.py")
+        fd, out_json = tempfile.mkstemp(prefix="lanscan_priv_", suffix=".json")
+        os.close(fd)
+        # Ensure pkexec root process can write and our user can read
+        os.chmod(out_json, 0o644)
+        try:
+            cmd = [
+                "pkexec", sys.executable, helper_path,
+                "--action", action,
+                "--iface", iface or "",
+                "--ports", port_spec,
+                "--min-rate", str(min_rate),
+                "--out", out_json,
+            ]
+            if os_fp:
+                cmd.append("--os-fp")
+            if udp:
+                cmd.append("--udp")
+            cmd.extend(targets)
+            rc, _, _ = self._run_subprocess(cmd, timeout=300.0)
+            if rc != 0 or not os.path.exists(out_json) or os.path.getsize(out_json) == 0:
+                return None
+            with open(out_json, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+        finally:
+            try:
+                os.remove(out_json)
+            except Exception:
+                pass
 
-        # 1) ICMP ping
+    # ------------------------------------------------------------------
+    # Phase 1: Host Discovery (Ping + RTT/TTL + TCP connect + UDP + ARP)
+    # ------------------------------------------------------------------
+    def _probe_ip(self, ip: str, local_ip: str, ping_timeout: int) -> tuple[str, bool, str, float | None, int | None]:
+        if self.cancelled:
+            return (ip, False, "", None, None)
+        if ip == local_ip:
+            return (ip, True, "local", 0.0, 64)
+
+        # 1) ICMP ping (also parses RTT in ms & TTL!)
         try:
             p = subprocess.run(
                 ["ping", "-c", "1", "-W", str(ping_timeout), ip],
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                text=True,
+                errors="ignore",
                 timeout=ping_timeout + 1.5,
             )
             if p.returncode == 0:
-                return (ip, True, "ping")
+                rtt = None
+                ttl = None
+                m_rtt = re.search(r"time[=<]\s*([\d.]+)\s*ms", p.stdout, re.I)
+                if m_rtt:
+                    rtt = round(float(m_rtt.group(1)), 2)
+                m_ttl = re.search(r"ttl[=]\s*(\d+)", p.stdout, re.I)
+                if m_ttl:
+                    ttl = int(m_ttl.group(1))
+                return (ip, True, "ping", rtt, ttl)
         except Exception:
             pass
 
         if self.cancelled:
-            return (ip, False, "")
+            return (ip, False, "", None, None)
 
         # 2) Fast TCP connect probes (0=open or 111=ECONNREFUSED => host is alive!)
         for port in (80, 443, 22, 8008, 8006, 445, 53, 8080, 5000, 62078):
             if self.cancelled:
-                return (ip, False, "")
+                return (ip, False, "", None, None)
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(0.22)
+            t0 = time.monotonic()
             try:
                 err = s.connect_ex((ip, port))
                 if err == 0 or err == 111:
-                    return (ip, True, f"tcp:{port}:{'open' if err == 0 else 'refused'}")
+                    rtt = round((time.monotonic() - t0) * 1000.0, 2)
+                    return (ip, True, f"tcp:{port}:{'open' if err == 0 else 'refused'}", rtt, None)
             except Exception:
                 pass
             finally:
@@ -306,7 +379,7 @@ class NetworkScanner:
             u.close()
         except Exception:
             pass
-        return (ip, False, "")
+        return (ip, False, "", None, None)
 
     def _get_arp_table(self, target_set: set[str], iface: str = "") -> dict[str, dict[str, str]]:
         cmd = ["ip", "-4", "neigh", "show"]
@@ -365,7 +438,6 @@ class NetworkScanner:
                             "txt": decode_avahi_escapes(txt_raw)[:240],
                             "kv": parsed_txt,
                         }
-                        # Avoid exact duplicate services (IPv4/IPv6 dual reports)
                         key = (svc_name, svc_type, port)
                         if not any((s["name"], s["type"], s["port"]) == key for s in entry["services"]):
                             entry["services"].append(svc_obj)
@@ -414,7 +486,7 @@ class NetworkScanner:
                 if self.cancelled:
                     break
                 try:
-                    req = urllib.request.Request(loc, headers={"User-Agent": "NetScan/1.0"})
+                    req = urllib.request.Request(loc, headers={"User-Agent": "LANsCAN/2.0"})
                     with urllib.request.urlopen(req, timeout=2.0) as resp:
                         xml_bytes = resp.read(65536)
                     root = ET.fromstring(xml_bytes)
@@ -441,7 +513,6 @@ class NetworkScanner:
         return results
 
     def _discover_ubnt(self, ips: list[str]) -> dict[str, dict[str, Any]]:
-        """Query Ubiquiti Discovery Protocol (v1 & v2) on UDP 10001."""
         results: dict[str, dict[str, Any]] = {}
         if self.cancelled:
             return results
@@ -499,7 +570,7 @@ class NetworkScanner:
         return results
 
     def _resolve_host_names(self, ip: str, resolvers: list[tuple[str, str | None]]) -> tuple[str, dict[str, Any]]:
-        info: dict[str, Any] = {"ptr": {}, "avahi": "", "netbios": [], "cast": None}
+        info: dict[str, Any] = {"ptr": {}, "avahi": "", "netbios": [], "cast": None, "snmp": None}
         if self.cancelled:
             return ip, info
 
@@ -527,7 +598,6 @@ class NetworkScanner:
             except Exception:
                 pass
 
-        # avahi-resolve
         if shutil.which("avahi-resolve") and not self.cancelled:
             try:
                 out = subprocess.check_output(
@@ -540,7 +610,6 @@ class NetworkScanner:
             except Exception:
                 pass
 
-        # nmblookup
         if shutil.which("nmblookup") and not self.cancelled:
             try:
                 out = subprocess.check_output(
@@ -557,7 +626,7 @@ class NetworkScanner:
             except Exception:
                 pass
 
-        # Google Cast / Chromecast check on :8008
+        # Google Cast / Chromecast on :8008
         if not self.cancelled:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(0.35)
@@ -579,24 +648,30 @@ class NetworkScanner:
                 except Exception:
                     pass
 
+        # Pure-Python SNMP v2c quick check (UDP 161)
+        if not self.cancelled:
+            info["snmp"] = probe_snmp(ip)
+
         return ip, info
 
     # ------------------------------------------------------------------
-    # Phase 3: Port Scanning & Service Fingerprinting
+    # Phase 3: Port Scanning (returns open ports + firewall state counts!)
     # ------------------------------------------------------------------
-    def _run_nmap_ports(self, ips: list[str], port_spec: str, min_rate: int = 700) -> dict[str, list[dict[str, Any]]]:
+    def _run_nmap_ports(
+        self, ips: list[str], port_spec: str, min_rate: int = 700
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, int]]]:
         if not ips or self.cancelled:
-            return {}
+            return {}, {}
 
         if not shutil.which("nmap"):
-            # Pure-Python fallback for curated port list
-            return self._python_port_scan(ips, HOMELAB_PORTS)
+            return self._python_port_scan(ips, HOMELAB_PORTS), {}
 
-        fd, xml_path = tempfile.mkstemp(prefix="netscan_", suffix=".xml")
+        fd, xml_path = tempfile.mkstemp(prefix="lanscan_", suffix=".xml")
         os.close(fd)
         try:
+            # Note: omitting --open lets us collect extraports (closed vs filtered) for Firewall Posture!
             cmd = [
-                "nmap", "-sT", "-Pn", "-n", "-T4", "--open",
+                "nmap", "-sT", "-Pn", "-n", "-T4",
                 "--min-rate", str(min_rate), "--max-retries", "1",
                 "--exclude-ports", "515,9100-9107",
                 "-p", port_spec,
@@ -604,29 +679,45 @@ class NetworkScanner:
             ] + ips
             self._run_subprocess(cmd, timeout=240.0)
             if self.cancelled or not os.path.exists(xml_path) or os.path.getsize(xml_path) == 0:
-                return {}
+                return {}, {}
             tree = ET.parse(xml_path)
             root = tree.getroot()
             open_ports: dict[str, list[dict[str, Any]]] = {}
+            port_states: dict[str, dict[str, int]] = {}
             for host in root.findall("host"):
                 addr_el = host.find("address[@addrtype='ipv4']")
                 if addr_el is None:
                     continue
                 ip = addr_el.attrib["addr"]
                 ports: list[dict[str, Any]] = []
+                states = {"open": 0, "closed": 0, "filtered": 0}
                 ports_el = host.find("ports")
                 if ports_el is not None:
+                    for extra in ports_el.findall("extraports"):
+                        est = extra.attrib.get("state", "")
+                        cnt = int(extra.attrib.get("count", "0") or 0)
+                        if "filtered" in est:
+                            states["filtered"] += cnt
+                        elif est == "closed":
+                            states["closed"] += cnt
                     for p in ports_el.findall("port"):
-                        st = p.find("state")
-                        if st is not None and st.attrib.get("state") == "open":
+                        st_el = p.find("state")
+                        st = st_el.attrib.get("state", "") if st_el is not None else ""
+                        if st == "open":
                             pid = int(p.attrib["portid"])
                             svc = p.find("service")
                             sname = svc.attrib.get("name", "") if svc is not None else ""
                             ports.append({"port": pid, "service": sname})
+                            states["open"] += 1
+                        elif "filtered" in st:
+                            states["filtered"] += 1
+                        elif st == "closed":
+                            states["closed"] += 1
                 open_ports[ip] = sorted(ports, key=lambda x: x["port"])
-            return open_ports
+                port_states[ip] = states
+            return open_ports, port_states
         except Exception:
-            return {}
+            return {}, {}
         finally:
             try:
                 os.remove(xml_path)
@@ -638,7 +729,7 @@ class NetworkScanner:
 
         def check_one(pair: tuple[str, int]) -> tuple[str, int] | None:
             ip, port = pair
-            if self.cancelled:
+            if self.cancelled or port in RAW_PRINTER_PORTS:
                 return None
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(0.25)
@@ -660,38 +751,6 @@ class NetworkScanner:
             res[ip].sort(key=lambda x: x["port"])
         return res
 
-    def _get_tls_info(self, ip: str, port: int) -> dict[str, Any] | None:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        try:
-            with socket.create_connection((ip, port), timeout=1.5) as raw:
-                with ctx.wrap_socket(raw, server_hostname=ip) as ssock:
-                    der = ssock.getpeercert(binary_form=True)
-                    if not der:
-                        return None
-                    if shutil.which("openssl"):
-                        p = subprocess.run(
-                            ["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-ext", "subjectAltName"],
-                            input=der,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            timeout=2.0,
-                        )
-                        txt = p.stdout.decode("utf-8", errors="ignore").strip()
-                        cn = ""
-                        sans: list[str] = []
-                        m = re.search(r"CN\s*=\s*([^,\n/]+)", txt)
-                        if m:
-                            cn = m.group(1).strip()
-                        for m2 in re.finditer(r"DNS:([^,\s]+)", txt):
-                            if m2.group(1) not in sans:
-                                sans.append(m2.group(1))
-                        return {"cn": cn, "sans": sans[:8]}
-        except Exception:
-            return None
-        return None
-
     def _probe_http(self, ip: str, port: int, use_https: bool = False) -> dict[str, Any] | None:
         scheme = "https" if use_https else "http"
         url = f"{scheme}://{ip}:{port}/"
@@ -704,7 +763,7 @@ class NetworkScanner:
                 return None
 
         opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ctx))
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NetScan/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 LANsCAN/2.0"})
         status: int | None = None
         headers: dict[str, str] = {}
         body = ""
@@ -724,12 +783,13 @@ class NetworkScanner:
             return None
 
         loc = headers.get("location", "")
+        auth_h = headers.get("www-authenticate", "")
+        powered = headers.get("x-powered-by", "")
         title = ""
         m = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
         if m:
             title = re.sub(r"\s+", " ", m.group(1)).strip()[:120]
 
-        # Follow one redirect if title is missing or generic ("Redirecting...")
         if (not title or "redirect" in title.lower()) and status in (301, 302, 303, 307, 308) and loc:
             try:
                 next_url = (
@@ -737,7 +797,7 @@ class NetworkScanner:
                     else f"{scheme}://{ip}:{port}{loc if loc.startswith('/') else '/' + loc}"
                 )
                 opener2 = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
-                req2 = urllib.request.Request(next_url, headers={"User-Agent": "Mozilla/5.0 NetScan/1.0"})
+                req2 = urllib.request.Request(next_url, headers={"User-Agent": "Mozilla/5.0 LANsCAN/2.0"})
                 with opener2.open(req2, timeout=2.0) as r2:
                     b2 = r2.read(32768).decode("utf-8", errors="ignore")
                     m2 = re.search(r"<title[^>]*>(.*?)</title>", b2, re.IGNORECASE | re.DOTALL)
@@ -746,6 +806,8 @@ class NetworkScanner:
                     body = body + "\n" + b2
             except urllib.error.HTTPError as e2:
                 try:
+                    if not auth_h and e2.headers.get("WWW-Authenticate"):
+                        auth_h = e2.headers.get("WWW-Authenticate", "")
                     b2 = e2.read(16384).decode("utf-8", errors="ignore")
                     m2 = re.search(r"<title[^>]*>(.*?)</title>", b2, re.IGNORECASE | re.DOTALL)
                     if m2:
@@ -756,15 +818,20 @@ class NetworkScanner:
             except Exception:
                 pass
 
-        # Extract meta description if available
+        # Extract Basic Auth realm if title is empty/generic (identifies Transmission, routers, etc.!)
+        realm = ""
+        if auth_h:
+            mr = re.search(r'realm="([^"]+)"', auth_h, re.I)
+            if mr:
+                realm = mr.group(1).strip()
+
         meta_desc = ""
         mm = re.search(r'<meta[^>]+name=["\'](?:application-name|description)["\'][^>]+content=["\']([^"\']+)', body, re.I)
         if mm:
             meta_desc = re.sub(r"\s+", " ", mm.group(1)).strip()[:120]
 
-        # Match app hints
         hints: list[str] = []
-        haystack = f"{body}\n{title}\n{loc}\n{meta_desc}"
+        haystack = f"{body}\n{title}\n{loc}\n{meta_desc}\n{realm}\n{powered}"
         for pat, label in APP_SIGNATURES:
             if re.search(pat, haystack, re.IGNORECASE) and label not in hints:
                 hints.append(label)
@@ -772,16 +839,25 @@ class NetworkScanner:
         res: dict[str, Any] = {"scheme": scheme, "status": status}
         if title:
             res["title"] = title
+        elif realm:
+            res["title"] = f"Auth: {realm}"
         if meta_desc:
             res["meta"] = meta_desc
         if headers.get("server"):
             res["server"] = headers["server"]
+        if powered:
+            res["powered_by"] = powered[:60]
         if loc:
             res["location"] = loc[:120]
-        if headers.get("www-authenticate"):
-            res["auth"] = headers["www-authenticate"][:80]
+        if auth_h:
+            res["auth"] = auth_h[:80]
         if hints:
             res["hints"] = hints
+        # Grab favicon hash for unidentified web apps (helps differentiate mystery consoles)
+        if not hints and status in (200, 301, 302, 401, 403):
+            fh = probe_favicon_hash(ip, port, scheme)
+            if fh:
+                res["favicon_hash"] = fh
         return res
 
     def _grab_banner(self, ip: str, port: int) -> str:
@@ -797,7 +873,7 @@ class NetworkScanner:
 
     def _probe_cockpit(self, ip: str) -> dict[str, Any] | None:
         res: dict[str, Any] = {}
-        tls = self._get_tls_info(ip, 9090)
+        tls = probe_tls_detailed(ip, 9090)
         if tls:
             res["cert_cn"] = tls.get("cn", "")
         ctx = ssl.create_default_context()
@@ -829,7 +905,7 @@ class NetworkScanner:
     def _probe_klipper(self, ip: str, port: int = 80) -> dict[str, Any] | None:
         try:
             url = f"http://{ip}:{port}/printer/info"
-            req = urllib.request.Request(url, headers={"User-Agent": "NetScan/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "LANsCAN/2.0"})
             with urllib.request.urlopen(req, timeout=2.0) as r:
                 data = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
                 res = data.get("result", {})
@@ -856,7 +932,7 @@ class NetworkScanner:
             return svc
 
         if port in TLS_LIKELY_PORTS:
-            svc.tls = self._get_tls_info(ip, port)
+            svc.tls = probe_tls_detailed(ip, port)
             h = self._probe_http(ip, port, use_https=True)
             if h:
                 svc.http = h
@@ -868,14 +944,14 @@ class NetworkScanner:
             h = self._probe_http(ip, port, use_https=False)
             if h:
                 if h.get("status") == 400 and "https" in (h.get("title", "") + "").lower():
-                    svc.tls = self._get_tls_info(ip, port)
+                    svc.tls = probe_tls_detailed(ip, port)
                     h2 = self._probe_http(ip, port, use_https=True)
                     if h2:
                         svc.http = h2
                 else:
                     svc.http = h
             else:
-                tls = self._get_tls_info(ip, port)
+                tls = probe_tls_detailed(ip, port)
                 if tls:
                     svc.tls = tls
                     h2 = self._probe_http(ip, port, use_https=True)
@@ -889,6 +965,7 @@ class NetworkScanner:
         services: list[ServiceInfo] = []
         has_cockpit_port = False
         klipper_port: int | None = None
+        open_set = {p["port"] for p in ports}
 
         for pinfo in ports:
             if self.cancelled:
@@ -916,12 +993,34 @@ class NetworkScanner:
             if kl:
                 host.klipper = kl
 
+        # Safe IPP Printer attribute query on :631 (NEVER touches 9100!)
+        if 631 in open_set and not self.cancelled:
+            ipp = probe_ipp_printer(host.ip, 631)
+            if ipp:
+                host.ipp = ipp
+
+        # SMB anonymous share check on :445
+        if 445 in open_set and not self.cancelled:
+            smb = probe_smb(host.ip)
+            if smb:
+                host.smb = smb
+
+        # NFS export check on :2049 / :111
+        if (2049 in open_set or 111 in open_set) and not self.cancelled:
+            nfs = probe_nfs(host.ip)
+            if nfs:
+                host.nfs_exports = nfs
+
+        # Unauthenticated high-risk service checks (Redis, Docker, VNC, MQTT, FTP)
+        extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
+        host.firewall_status = classify_firewall_posture(host)
+        evaluate_host_security(host, extra_findings=extra_findings)
+
     # ------------------------------------------------------------------
-    # Smart Synthesis: Best Name, Discovery Tags, DNS Check & Category
+    # Smart Synthesis: Best Name, Discovery Tags, OS Hint & Category
     # ------------------------------------------------------------------
     @staticmethod
     def enrich_host_classification(host: HostRecord) -> None:
-        """Compute best_name, discovery_tags, dns_mismatch, category, and summary."""
         tags: list[str] = []
 
         # 1) DNS / PTR + mismatch check
@@ -937,16 +1036,12 @@ class NetworkScanner:
         if ptr_all:
             tags.append("dns")
 
-        # Check if multiple resolvers exist and disagree (e.g. gw returned PTR, dns2 didn't)
         host.dns_mismatch = False
         if len(non_sys_ptrs) >= 2:
             vals_list = [sorted(v) for v in non_sys_ptrs.values()]
             if any(v != vals_list[0] for v in vals_list[1:]):
                 host.dns_mismatch = True
                 tags.append("dns_mismatch")
-        elif ptr_all and len(host.ptr) == 1 and "sys" not in host.ptr:
-            # Only one of multiple queried DNS servers answered
-            pass
 
         # 2) mDNS / Avahi + Cast info from mDNS TXT
         mdns_cast_name = ""
@@ -966,7 +1061,7 @@ class NetworkScanner:
                     if not mdns_cast_model:
                         mdns_cast_model = kv.get("md") or kv.get("m") or ""
 
-        # 3) Google Cast (merge mDNS TXT model/name as fallback)
+        # 3) Google Cast
         cast_name = ""
         cast_model = ""
         if host.cast and (host.cast.get("name") or host.cast.get("model")):
@@ -986,23 +1081,26 @@ class NetworkScanner:
             ubnt_model = host.ubnt.get("model_full") or host.ubnt.get("model_short") or ""
             tags.append("ubnt")
 
-        # 5) SSDP
+        # 5) SSDP / NetBIOS / SNMP / IPP / SMB-NFS / Cockpit
         ssdp_friendly = host.ssdp.get("friendly", []) if host.ssdp else []
         if ssdp_friendly or (host.ssdp and host.ssdp.get("servers")):
             tags.append("ssdp")
-
-        # 6) NetBIOS
         if host.netbios:
             tags.append("netbios")
+        if host.snmp:
+            tags.append("snmp")
+        if host.ipp:
+            tags.append("ipp")
+        if host.smb or host.nfs_exports:
+            tags.append("smb_nfs")
 
-        # 7) Cockpit
         cockpit_name = ""
         if host.cockpit:
             cockpit_name = host.cockpit.get("hostname") or host.cockpit.get("cert_cn") or ""
             if cockpit_name:
                 tags.append("cockpit")
 
-        # 8) HTTP / TLS
+        # 6) HTTP / TLS / UDP / IPv6 / OS FP
         http_titles: list[str] = []
         http_hints: list[str] = []
         tls_cns: list[str] = []
@@ -1012,7 +1110,11 @@ class NetworkScanner:
             if s.http:
                 has_http = True
                 t = s.http.get("title", "")
-                if t and t.lower() not in ("login", "loading...", "301 moved permanently", "302 found", "400 bad request") and not t.lower().startswith("redirecting"):
+                if (
+                    t
+                    and t.lower() not in ("login", "loading...", "301 moved permanently", "302 found", "400 bad request")
+                    and not t.lower().startswith("redirecting")
+                ):
                     if t not in http_titles:
                         http_titles.append(t)
                 for h in s.http.get("hints", []):
@@ -1032,11 +1134,36 @@ class NetworkScanner:
             tags.append("tls")
         if has_http:
             tags.append("http")
-
+        if host.udp_services:
+            tags.append("udp")
+        if host.ipv6_addrs:
+            tags.append("ipv6")
+        if host.os_guess and host.os_accuracy > 0:
+            tags.append("os_fp")
         if not host.alive_probe and host.mac:
             tags.append("arp_only")
 
         host.discovery_tags = tags
+
+        # Passive OS hint from SSH banner / TTL if nmap -O wasn't run
+        if not host.os_guess:
+            for s in host.services:
+                if s.port == 22 and s.banner:
+                    bl = s.banner.lower()
+                    if "ubuntu" in bl:
+                        host.os_guess = "Ubuntu Linux (SSH)"
+                    elif "debian" in bl:
+                        host.os_guess = "Debian Linux (SSH)"
+                    elif "dropbear" in bl:
+                        host.os_guess = "Embedded Linux (Dropbear)"
+                    break
+            if not host.os_guess and host.ttl is not None:
+                if host.ttl <= 64:
+                    host.os_guess = "Linux / Unix / Mobile (TTL≤64)"
+                elif host.ttl <= 128:
+                    host.os_guess = "Windows (TTL≤128)"
+                else:
+                    host.os_guess = "Network Device / Appliance (TTL≤255)"
 
         # --- Synthesize Best Human-Readable Name ---
         candidates: list[str] = []
@@ -1044,17 +1171,20 @@ class NetworkScanner:
             candidates.append(host.local_hostname)
         if ubnt_name:
             candidates.append(ubnt_name)
+        if host.snmp and host.snmp.get("sysName"):
+            candidates.append(host.snmp["sysName"])
         if cast_name:
             candidates.append(cast_name)
         if cockpit_name and cockpit_name.lower() not in ("localhost",):
             candidates.append(cockpit_name)
         if host.klipper and host.klipper.get("hostname"):
             candidates.append(f"{host.klipper['hostname']} (Klipper 3D Printer)")
+        if host.ipp and (host.ipp.get("make_model") or host.ipp.get("info")):
+            candidates.append(host.ipp.get("make_model") or host.ipp.get("info"))
         if ptr_all:
             candidates.append(ptr_all[0])
         if host.netbios:
             candidates.append(host.netbios[0])
-        # Non-UUID mDNS hostnames
         for mh in mdns_hosts:
             short = mh.removesuffix(".local")
             if not re.fullmatch(r"[0-9a-fA-F\-]{12,}", short) and not re.fullmatch(r"[0-9A-Fa-f]{12}", short):
@@ -1062,9 +1192,8 @@ class NetworkScanner:
                 break
         if ssdp_friendly:
             candidates.append(ssdp_friendly[0].split(" / ")[0])
-        # Detect dashboard pages that link to many different apps in their HTML body
-        is_multi_app_dashboard = len(http_hints) >= 3
 
+        is_multi_app_dashboard = len(http_hints) >= 3
         if tls_cns:
             candidates.append(tls_cns[0])
         if is_multi_app_dashboard and http_titles:
@@ -1076,7 +1205,6 @@ class NetworkScanner:
         if http_hints:
             candidates.append(http_hints[0])
         if host.vendor:
-            # Helpful fallback name like "Ubiquiti Device" or "Proxmox LXC/VM"
             vl = host.vendor.lower()
             if "ubiquiti" in vl:
                 candidates.append("UniFi Device")
@@ -1095,9 +1223,9 @@ class NetworkScanner:
 
         host.best_name = candidates[0] if candidates else ""
 
-        # Detect printer advertisements via mDNS (safe passive detection without touching port 9100/515)
+        # Detect printer advertisements via mDNS / IPP
         mdns_types_l = " ".join(s.get("type", "") for s in (host.mdns.get("services", []) if host.mdns else [])).lower()
-        is_mdns_printer = any(
+        is_mdns_printer = bool(host.ipp) or any(
             k in mdns_types_l for k in ("printer", "_ipp.", "_ipps.", "_pdl-datastream", "_print-caps")
         )
 
@@ -1122,7 +1250,6 @@ class NetworkScanner:
             or "nginx proxy manager" in name_l
             or "traefik" in name_l
             or "camera" in name_l
-            or "g5-ultra" in name_l
             or (53 in open_ports and (80 in open_ports or 443 in open_ports))
         ):
             host.category = "network"
@@ -1148,8 +1275,9 @@ class NetworkScanner:
             or "signify" in vendor_l
             or "hue" in name_l
             or "home assistant" in name_l
-            or "samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or "tv" in name_l)
+            or ("samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or "tv" in name_l))
             or "lg electronics" in vendor_l
+            or "lg innotek" in vendor_l
             or "nintendo" in vendor_l
             or "playstation" in name_l
             or "xbox" in name_l
@@ -1171,7 +1299,6 @@ class NetworkScanner:
             or "shelly" in name_l
             or "tasmota" in name_l
             or "printer" in name_l
-            or 9100 in open_ports
             or 631 in open_ports
             or "bambu" in vendor_l
             or "flashforge" in name_l
@@ -1187,7 +1314,10 @@ class NetworkScanner:
             or 8007 in open_ports
             or bool(http_hints)
             or (22 in open_ports and len(open_ports) >= 2)
-            or any(p in open_ports for p in (25, 3306, 5432, 6379, 8000, 8080, 8090, 8840, 9000, 9090, 11434, 26000, 27015, 27016, 27017, 27019, 28016))
+            or any(
+                p in open_ports
+                for p in (25, 3306, 5432, 6379, 8000, 8080, 8090, 8840, 9000, 9090, 9091, 11434, 26000, 27015, 27016, 27017, 27019, 28016)
+            )
         ):
             host.category = "server"
         elif (
@@ -1211,10 +1341,12 @@ class NetworkScanner:
         else:
             host.category = "unknown"
 
-        # --- Build concise Services / Notes summary ---
+        # --- Concise Services / Notes summary ---
         parts: list[str] = []
         if ubnt_model:
             parts.append(f"UniFi {ubnt_model}")
+        if host.ipp and host.ipp.get("make_model"):
+            parts.append(host.ipp["make_model"])
         if cast_model:
             parts.append(cast_model)
         if host.klipper:
@@ -1227,7 +1359,8 @@ class NetworkScanner:
             parts.append(http_titles[0][:45])
         if host.cockpit and "Cockpit" not in " ".join(parts):
             parts.append("Cockpit")
-        # Game server port hints (ignore on routers / network infrastructure with port forwards)
+        if host.snmp and host.snmp.get("sysDescr") and not parts:
+            parts.append(host.snmp["sysDescr"][:45])
         if host.category != "network":
             if 27015 in open_ports or 27016 in open_ports or 27017 in open_ports or 27019 in open_ports:
                 parts.append("Valve/Source Game Server")
@@ -1237,7 +1370,6 @@ class NetworkScanner:
                 parts.append("Game Server (:7777)")
             if 10011 in open_ports or 30033 in open_ports:
                 parts.append("TeamSpeak")
-        # OS hint from SSH banner
         for s in host.services:
             if s.port == 22 and s.banner:
                 bl = s.banner.lower()
@@ -1253,7 +1385,6 @@ class NetworkScanner:
         if not host.alive_probe and host.mac:
             parts.append("ICMP blocked (ARP only)")
 
-        # Deduplicate preserving order
         dedup: list[str] = []
         for p in parts:
             if p and p not in dedup:
@@ -1284,55 +1415,76 @@ class NetworkScanner:
         if not ips:
             raise ValueError("No valid IP addresses in target range.")
         target_set = set(ips)
+        use_priv = bool(config.privileged or config.mode == "aggressive")
+        priv_data: dict[str, Any] | None = None
 
-        # ---- Phase 1: Sweep & ARP ----
-        emit_progress(5, f"Phase 1/3: Sweeping {len(ips)} IPs (ICMP + TCP + ARP)...")
-        probe_res: dict[str, tuple[bool, str]] = {}
+        # ---- Optional Single-Auth Privileged Bundle (ARP + SYN + OS + UDP) ----
+        if use_priv and not self.cancelled:
+            port_spec = config.deep_port_range if config.mode == "deep" else ",".join(str(p) for p in HOMELAB_PORTS)
+            emit_progress(5, "Privileged mode: requesting elevation (pkexec) for ARP sweep, SYN, OS FP & UDP...")
+            priv_data = self._run_privileged_bundle(
+                action="full",
+                iface=config.interface,
+                targets=[config.target_range] if ("/" in config.target_range or "-" in config.target_range) else ips,
+                port_spec=port_spec,
+                os_fp=True,
+                udp=(config.mode in ("aggressive", "audit")),
+                min_rate=1200,
+            )
+            if priv_data is None and not self.cancelled:
+                emit_progress(8, "Elevation skipped/cancelled — falling back to standard rootless scan...")
+
+        # ---- Phase 1: Ping (RTT/TTL) + TCP + ARP + IPv6 ----
+        emit_progress(12, f"Phase 1/4: Sweeping {len(ips)} IPs (ICMP RTT/TTL + TCP + ARP + IPv6)...")
+        probe_res: dict[str, tuple[bool, str, float | None, int | None]] = {}
         completed = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=config.max_workers) as ex:
             futs = {ex.submit(self._probe_ip, ip, config.local_ip, config.ping_timeout_sec): ip for ip in ips}
             for fut in concurrent.futures.as_completed(futs):
                 if self.cancelled:
                     break
-                ip, alive, how = fut.result()
-                probe_res[ip] = (alive, how)
+                ip, alive, how, rtt, ttl = fut.result()
+                probe_res[ip] = (alive, how, rtt, ttl)
                 completed += 1
-                if completed % 25 == 0 or completed == len(ips):
-                    pct = 5 + int((completed / len(ips)) * 25)
-                    emit_progress(pct, f"Phase 1/3: Probed {completed}/{len(ips)} IPs...")
+                if completed % 30 == 0 or completed == len(ips):
+                    pct = 12 + int((completed / len(ips)) * 20)
+                    emit_progress(pct, f"Phase 1/4: Probed {completed}/{len(ips)} IPs...")
 
         if self.cancelled:
             return []
 
-        emit_progress(32, "Phase 1/3: Inspecting kernel ARP table...")
-        time.sleep(0.9)
+        time.sleep(0.7)
         arp = self._get_arp_table(target_set, config.interface)
+        ipv6_by_mac = get_ipv6_neighbors(config.interface)
+        priv_arp = (priv_data or {}).get("arp", {})
 
-        # Re-probe STALE/DELAY ARP entries that didn't answer first sweep
-        stale_ips = [ip for ip, a in arp.items() if a.get("mac") and not probe_res.get(ip, (False, ""))[0]]
+        stale_ips = [ip for ip, a in arp.items() if a.get("mac") and not probe_res.get(ip, (False, "", None, None))[0]]
         if stale_ips and not self.cancelled:
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
-                for ip, alive, how in ex.map(lambda x: self._probe_ip(x, config.local_ip, 1), stale_ips):
+                for ip, alive, how, rtt, ttl in ex.map(lambda x: self._probe_ip(x, config.local_ip, 1), stale_ips):
                     if alive:
-                        probe_res[ip] = (alive, how)
-            time.sleep(0.5)
+                        probe_res[ip] = (alive, how, rtt, ttl)
+            time.sleep(0.4)
             arp = self._get_arp_table(target_set, config.interface)
 
         hosts: dict[str, HostRecord] = {}
         for ip in ips:
-            alive, how = probe_res.get(ip, (False, ""))
+            alive, how, rtt, ttl = probe_res.get(ip, (False, "", None, None))
             a = arp.get(ip, {})
-            mac = config.local_mac if ip == config.local_ip else a.get("mac", "")
-            state = "LOCAL" if ip == config.local_ip else a.get("state", "")
-            if alive or (mac and state not in ("FAILED", "INCOMPLETE")):
+            mac = config.local_mac if ip == config.local_ip else (priv_arp.get(ip) or a.get("mac", ""))
+            state = "LOCAL" if ip == config.local_ip else (a.get("state", "") or ("ARP-SCAN" if ip in priv_arp else ""))
+            if alive or ip in priv_arp or (mac and state not in ("FAILED", "INCOMPLETE")):
                 rec = HostRecord(
                     ip=ip,
                     alive_probe=alive,
-                    probe_method=how,
+                    probe_method=how or ("arp-scan" if ip in priv_arp else ""),
                     arp_state=state,
                     mac=mac,
                     vendor=lookup_vendor(mac, self.oui),
                     local_hostname=config.local_hostname if ip == config.local_ip else "",
+                    rtt_ms=rtt,
+                    ttl=ttl,
+                    ipv6_addrs=ipv6_by_mac.get(mac.lower(), []) if mac else [],
                 )
                 self.enrich_host_classification(rec)
                 hosts[ip] = rec
@@ -1343,9 +1495,8 @@ class NetworkScanner:
             return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
 
         # ---- Phase 2: Multi-Protocol Name & Device Discovery ----
-        emit_progress(40, f"Phase 2/3: Found {len(hosts)} hosts. Running DNS/PTR, mDNS, SSDP, NetBIOS, Cast, UBNT...")
+        emit_progress(38, f"Phase 2/4: Found {len(hosts)} hosts. Running DNS/PTR, mDNS, SSDP, NetBIOS, Cast, UBNT, SNMP...")
 
-        # Build list of DNS resolvers to query (detects inconsistencies!)
         resolvers: list[tuple[str, str | None]] = [("sys", None)]
         seen_srv: set[str] = set()
         if config.gateway_ip and config.gateway_ip not in seen_srv:
@@ -1362,7 +1513,6 @@ class NetworkScanner:
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
             f_ubnt = ex.submit(self._discover_ubnt, host_ips)
 
-            # Resolve PTR / Avahi / NetBIOS / Cast concurrently across hosts
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
                 for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
                     if self.cancelled:
@@ -1372,6 +1522,8 @@ class NetworkScanner:
                     h.avahi = info["avahi"]
                     h.netbios = info["netbios"]
                     h.cast = info["cast"]
+                    if info.get("snmp"):
+                        h.snmp = info["snmp"]
 
             mdns = f_mdns.result()
             ssdp = f_ssdp.result()
@@ -1389,24 +1541,49 @@ class NetworkScanner:
         emit_hosts(hosts)
 
         if config.mode == "quick" or self.cancelled:
+            for h in hosts.values():
+                evaluate_host_security(h)
             emit_progress(100, f"Quick scan complete — {len(hosts)} active hosts.")
             return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
 
-        # ---- Phase 3: Port Scan & Deep Service Fingerprinting ----
-        if config.mode == "deep":
-            port_spec = config.deep_port_range or "1-35000"
-            min_rate = 1500
-            emit_progress(62, f"Phase 3/3: Deep port scanning {len(hosts)} hosts ({port_spec})...")
-        else:
-            port_spec = ",".join(str(p) for p in HOMELAB_PORTS)
-            min_rate = 700
-            emit_progress(62, f"Phase 3/3: Scanning {len(HOMELAB_PORTS)} homelab/common ports on {len(hosts)} hosts...")
+        # ---- Phase 3: Port Scan, Firewall Mapping & Deep Service Fingerprinting ----
+        open_ports: dict[str, list[dict[str, Any]]] = {}
+        port_states: dict[str, dict[str, int]] = {}
 
-        open_ports = self._run_nmap_ports(host_ips, port_spec, min_rate=min_rate)
+        if priv_data and priv_data.get("tcp"):
+            emit_progress(58, "Phase 3/4: Importing privileged SYN + OS Fingerprint + UDP results...")
+            for ip, entry in priv_data.get("tcp", {}).items():
+                open_ports[ip] = entry.get("ports", [])
+                port_states[ip] = entry.get("port_states", {})
+                if ip in hosts:
+                    if entry.get("os_guess"):
+                        hosts[ip].os_guess = entry["os_guess"]
+                        hosts[ip].os_accuracy = int(entry.get("os_accuracy", 0))
+            for ip, uentry in priv_data.get("udp", {}).items():
+                if ip in hosts:
+                    hosts[ip].udp_services = [
+                        ServiceInfo(port=p["port"], proto="udp", nmap_svc=p.get("service", ""))
+                        for p in uentry.get("ports", [])
+                    ]
+        else:
+            if config.mode == "deep":
+                port_spec = config.deep_port_range or "1-35000"
+                min_rate = 1500
+                emit_progress(58, f"Phase 3/4: Deep port scanning {len(hosts)} hosts ({port_spec})...")
+            else:
+                port_spec = ",".join(str(p) for p in HOMELAB_PORTS)
+                min_rate = 750
+                emit_progress(58, f"Phase 3/4: Scanning {len(HOMELAB_PORTS)} ports & firewall states on {len(hosts)} hosts...")
+            open_ports, port_states = self._run_nmap_ports(host_ips, port_spec, min_rate=min_rate)
+
         if self.cancelled:
             return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
 
-        emit_progress(78, f"Phase 3/3: Fingerprinting HTTP titles, TLS certs, Cockpit, banners...")
+        for ip, ps in port_states.items():
+            if ip in hosts:
+                hosts[ip].port_states = ps
+
+        emit_progress(72, "Phase 3/4: Fingerprinting HTTP, TLS expiry, IPP, SMB/NFS, Cockpit & exposure checks...")
         done_fp = 0
 
         def fp_worker(ip: str) -> str:
@@ -1424,9 +1601,22 @@ class NetworkScanner:
                 fut.result()
                 done_fp += 1
                 if done_fp % 8 == 0 or done_fp == len(host_ips):
-                    pct = 78 + int((done_fp / len(host_ips)) * 20)
-                    emit_progress(pct, f"Phase 3/3: Fingerprinted {done_fp}/{len(host_ips)} hosts...")
+                    pct = 72 + int((done_fp / len(host_ips)) * 18)
+                    emit_progress(pct, f"Phase 3/4: Fingerprinted {done_fp}/{len(host_ips)} hosts...")
                     emit_hosts(hosts)
+
+        # ---- Phase 4: Nmap NSE Security Audit (in Audit mode) ----
+        if config.mode == "audit" and not self.cancelled:
+            audit_ips = [ip for ip in host_ips if hosts[ip].services]
+            if audit_ips:
+                emit_progress(92, f"Phase 4/4: Running NSE security checks on {len(audit_ips)} hosts (SSH, SMB, TLS, HTTP)...")
+                ports_map = {ip: hosts[ip].open_ports_list() for ip in audit_ips}
+                nse_res = run_nse_scripts(audit_ips, ports_map, include_vulns=False, run_subprocess_fn=self._run_subprocess)
+                for ip, scripts in nse_res.items():
+                    if ip in hosts:
+                        hosts[ip].nse_scripts.update(scripts)
+                        hosts[ip].audited = True
+                        evaluate_host_security(hosts[ip], extra_findings=hosts[ip].security_findings)
 
         ordered = sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
         emit_progress(100, f"Scan complete — {len(ordered)} active hosts identified.")
@@ -1439,6 +1629,7 @@ class NetworkScanner:
         self,
         host: HostRecord,
         port_range: str = "1-35000",
+        privileged: bool = False,
         on_progress: Callable[[int, str], None] | None = None,
     ) -> HostRecord:
         self._cancel_event.clear()
@@ -1448,12 +1639,14 @@ class NetworkScanner:
                 on_progress(pct, msg)
 
         emit(10, f"Deep scanning {host.ip} (ports {port_range})...")
-        open_ports = self._run_nmap_ports([host.ip], port_range, min_rate=2000)
+        open_ports, port_states = self._run_nmap_ports([host.ip], port_range, min_rate=2000)
         if self.cancelled:
             return host
 
+        if host.ip in port_states:
+            host.port_states = port_states[host.ip]
+
         ports = open_ports.get(host.ip, [])
-        # Preserve any previously discovered ports too
         known = {p["port"]: p for p in ports}
         for s in host.services:
             if s.port not in known:
@@ -1463,7 +1656,6 @@ class NetworkScanner:
         emit(55, f"Fingerprinting {len(merged_ports)} open ports on {host.ip}...")
         self._fingerprint_host_services(host, merged_ports)
 
-        # Run lightweight nmap -sV on mystery ports (no HTTP/TLS/banner yet)
         safe_skip = {53, 111, 135, 139, 445, 631, 2049} | RAW_PRINTER_PORTS
         mystery_ports = [
             s.port for s in host.services
@@ -1472,10 +1664,14 @@ class NetworkScanner:
         if mystery_ports and shutil.which("nmap") and not self.cancelled:
             emit(80, f"Running nmap service probe on {len(mystery_ports)} mystery port(s)...")
             pstr = ",".join(str(p) for p in mystery_ports[:15])
-            fd, xml_path = tempfile.mkstemp(prefix="netscan_sv_", suffix=".xml")
+            fd, xml_path = tempfile.mkstemp(prefix="lanscan_sv_", suffix=".xml")
             os.close(fd)
             try:
-                cmd = ["nmap", "-sT", "-Pn", "-n", "-sV", "--version-light", "-p", pstr, "-oX", xml_path, host.ip]
+                cmd = [
+                    "nmap", "-sT", "-Pn", "-n", "-sV", "--version-light",
+                    "--exclude-ports", "515,9100-9107",
+                    "-p", pstr, "-oX", xml_path, host.ip,
+                ]
                 self._run_subprocess(cmd, timeout=45.0)
                 if os.path.exists(xml_path) and os.path.getsize(xml_path) > 0:
                     tree = ET.parse(xml_path)
@@ -1504,4 +1700,45 @@ class NetworkScanner:
         host.deep_scanned = True
         self.enrich_host_classification(host)
         emit(100, f"Deep scan of {host.ip} finished ({len(host.services)} open ports).")
+        return host
+
+    # ------------------------------------------------------------------
+    # On-Demand Single-Host Security & Vulnerability Audit (NSE + Vuln)
+    # ------------------------------------------------------------------
+    def security_audit_host(
+        self,
+        host: HostRecord,
+        on_progress: Callable[[int, str], None] | None = None,
+    ) -> HostRecord:
+        self._cancel_event.clear()
+
+        def emit(pct: int, msg: str) -> None:
+            if on_progress:
+                on_progress(pct, msg)
+
+        emit(15, f"Running Security & NSE Vulnerability Audit on {host.ip}...")
+        ports = host.open_ports_list()
+        if not ports:
+            open_ports, port_states = self._run_nmap_ports([host.ip], ",".join(str(p) for p in HOMELAB_PORTS), min_rate=1000)
+            if host.ip in port_states:
+                host.port_states = port_states[host.ip]
+            self._fingerprint_host_services(host, open_ports.get(host.ip, []))
+            ports = host.open_ports_list()
+
+        emit(45, f"Running NSE scripts (SSH, SMB, TLS ciphers, HTTP headers, vuln) on {host.ip}...")
+        nse_res = run_nse_scripts(
+            [host.ip],
+            {host.ip: ports},
+            include_vulns=True,
+            run_subprocess_fn=self._run_subprocess,
+        )
+        if host.ip in nse_res:
+            host.nse_scripts.update(nse_res[host.ip])
+
+        host.audited = True
+        host.firewall_status = classify_firewall_posture(host)
+        extra = check_unauth_services(host.ip, set(ports))
+        evaluate_host_security(host, extra_findings=extra)
+        self.enrich_host_classification(host)
+        emit(100, f"Security audit of {host.ip} complete — Risk: {host.risk_level.upper()} ({len(host.security_findings)} finding(s)).")
         return host

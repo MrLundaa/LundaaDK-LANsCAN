@@ -1,0 +1,322 @@
+"""Network Health & Security Dashboard tab (Findings, TLS Certs, Firewall/OS, DNS Fix Generator)."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..models import HostRecord
+from ..security import analyze_network_health
+from .color_utils import contrast_text
+
+
+class HealthDashboardWidget(QWidget):
+    """Unified Network Health & Security dashboard for the scanned subnet."""
+
+    jump_to_host_requested = Signal(str)  # ip
+
+    def __init__(self, get_colors_fn, parent=None) -> None:
+        super().__init__(parent)
+        self._get_colors = get_colors_fn
+        self._health_data: dict = {}
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(10)
+
+        # ---- Top Summary KPI Cards ----
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(10)
+        self.card_hosts = self._make_kpi_card("Active Hosts", "0", "#3b82f6")
+        self.card_risks = self._make_kpi_card("Security Findings", "0", "#ef4444")
+        self.card_certs = self._make_kpi_card("TLS Certs (Expiring)", "0", "#f59e0b")
+        self.card_dns = self._make_kpi_card("rDNS Coverage", "—", "#10b981")
+        self.card_dups = self._make_kpi_card("Multi-IP MACs", "0", "#8b5cf6")
+        for c in (self.card_hosts, self.card_risks, self.card_certs, self.card_dns, self.card_dups):
+            kpi_row.addWidget(c[0], 1)
+        root.addLayout(kpi_row)
+
+        # ---- Sub-tabs ----
+        self.tabs = QTabWidget()
+
+        # Tab 1: Security Findings
+        f_tab = QWidget()
+        f_lay = QVBoxLayout(f_tab)
+        f_lay.setContentsMargins(4, 6, 4, 4)
+        self.findings_table = QTableWidget(0, 6)
+        self.findings_table.setHorizontalHeaderLabels(["Severity", "IP", "Host", "Port", "Category", "Finding & Details"])
+        self.findings_table.verticalHeader().setVisible(False)
+        self.findings_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.findings_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.findings_table.setAlternatingRowColors(True)
+        fh = self.findings_table.horizontalHeader()
+        for c in range(5):
+            fh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        fh.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.findings_table.doubleClicked.connect(self._on_finding_double_click)
+        f_lay.addWidget(self.findings_table)
+        f_lay.addWidget(QLabel("<small style='opacity:0.7'>Tip: Double-click any finding to jump to that host in the Hosts tab.</small>"))
+        self.tabs.addTab(f_tab, "Security Findings")
+
+        # Tab 2: TLS Certificates
+        c_tab = QWidget()
+        c_lay = QVBoxLayout(c_tab)
+        c_lay.setContentsMargins(4, 6, 4, 4)
+        self.certs_table = QTableWidget(0, 8)
+        self.certs_table.setHorizontalHeaderLabels(["IP", "Host", "Port", "CN", "Issuer", "TLS", "Self-Signed", "Days Left / Expiry"])
+        self.certs_table.verticalHeader().setVisible(False)
+        self.certs_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.certs_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.certs_table.setAlternatingRowColors(True)
+        ch = self.certs_table.horizontalHeader()
+        for c in range(7):
+            ch.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        ch.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        self.certs_table.doubleClicked.connect(self._on_cert_double_click)
+        c_lay.addWidget(self.certs_table)
+        self.tabs.addTab(c_tab, "TLS Certificates")
+
+        # Tab 3: Firewall & OS Posture
+        fw_tab = QWidget()
+        fw_lay = QVBoxLayout(fw_tab)
+        fw_lay.setContentsMargins(4, 6, 4, 4)
+        self.fw_table = QTableWidget(0, 7)
+        self.fw_table.setHorizontalHeaderLabels(["IP", "Host", "RTT", "OS Guess", "Firewall Posture", "Open / Filt / Closed", "Risk"])
+        self.fw_table.verticalHeader().setVisible(False)
+        self.fw_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.fw_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.fw_table.setAlternatingRowColors(True)
+        fwh = self.fw_table.horizontalHeader()
+        for c in (0, 1, 2, 5, 6):
+            fwh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        fwh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        fwh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.fw_table.doubleClicked.connect(self._on_fw_double_click)
+        fw_lay.addWidget(self.fw_table)
+        self.tabs.addTab(fw_tab, "Firewall && OS Posture")
+
+        # Tab 4: DNS Health & Fix Generator + Duplicate MACs
+        dns_tab = QWidget()
+        dns_lay = QVBoxLayout(dns_tab)
+        dns_lay.setContentsMargins(4, 6, 4, 4)
+        dns_split = QSplitter(Qt.Orientation.Horizontal)
+
+        # Left: DNS stats + mismatches + duplicate MACs
+        left_w = QWidget()
+        lw_lay = QVBoxLayout(left_w)
+        lw_lay.setContentsMargins(0, 0, 4, 0)
+        lw_lay.addWidget(QLabel("<b>DNS Resolver Summary & Duplicate MACs</b>"))
+        self.dns_summary_text = QPlainTextEdit()
+        self.dns_summary_text.setReadOnly(True)
+        mono = QFont("Monospace", 9)
+        mono.setStyleHint(QFont.StyleHint.TypeWriter)
+        self.dns_summary_text.setFont(mono)
+        lw_lay.addWidget(self.dns_summary_text, 1)
+        dns_split.addWidget(left_w)
+
+        # Right: Copy-pasteable DNS / PTR Rewrite Generator
+        right_w = QWidget()
+        rw_lay = QVBoxLayout(right_w)
+        rw_lay.setContentsMargins(4, 0, 0, 0)
+        gen_bar = QHBoxLayout()
+        gen_bar.addWidget(QLabel("<b>Missing-PTR DNS Generator:</b>"))
+        self.dns_fmt_combo = QComboBox()
+        self.dns_fmt_combo.addItem("AdGuard Home Rewrites (YAML)", "adguard")
+        self.dns_fmt_combo.addItem("/etc/hosts / Pi-hole", "hosts")
+        self.dns_fmt_combo.addItem("dnsmasq host-record", "dnsmasq")
+        self.dns_fmt_combo.currentIndexChanged.connect(self._update_dns_fix_box)
+        gen_bar.addWidget(self.dns_fmt_combo)
+        copy_btn = QPushButton("Copy")
+        copy_btn.clicked.connect(self._copy_dns_fix)
+        gen_bar.addWidget(copy_btn)
+        rw_lay.addLayout(gen_bar)
+
+        self.dns_fix_text = QPlainTextEdit()
+        self.dns_fix_text.setReadOnly(True)
+        self.dns_fix_text.setFont(mono)
+        rw_lay.addWidget(self.dns_fix_text, 1)
+        dns_split.addWidget(right_w)
+        dns_split.setSizes([480, 520])
+        dns_lay.addWidget(dns_split)
+
+        self.tabs.addTab(dns_tab, "DNS Health && Fixes")
+        root.addWidget(self.tabs, 1)
+
+    @staticmethod
+    def _make_kpi_card(title: str, value: str, accent_hex: str) -> tuple[QFrame, QLabel, QLabel]:
+        frame = QFrame()
+        frame.setFrameShape(QFrame.Shape.StyledPanel)
+        frame.setStyleSheet(f"QFrame {{ border-left: 5px solid {accent_hex}; padding: 4px; }}")
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(2)
+        t_lbl = QLabel(f"<span style='opacity:0.75; font-size: 9pt;'>{title}</span>")
+        v_lbl = QLabel(value)
+        f = QFont()
+        f.setPointSize(15)
+        f.setBold(True)
+        v_lbl.setFont(f)
+        lay.addWidget(t_lbl)
+        lay.addWidget(v_lbl)
+        return frame, t_lbl, v_lbl
+
+    def update_data(self, hosts: list[HostRecord], dns_domain: str = "") -> None:
+        health = analyze_network_health(hosts, dns_domain=dns_domain)
+        self._health_data = health
+        colors = self._get_colors()
+        risk_colors = colors.get("risk", {})
+
+        total = health["total_online"]
+        findings = health["findings"]
+        certs = health["certs"]
+        expiring = sum(1 for c in certs if isinstance(c["days_left"], int) and c["days_left"] <= 30)
+        ptr_present = total - health["missing_ptr_count"]
+        pct_ptr = int((ptr_present / total) * 100) if total else 0
+
+        self.card_hosts[2].setText(str(total))
+        hi_cnt = sum(1 for f in findings if f["severity"] in ("critical", "high"))
+        self.card_risks[2].setText(f"{len(findings)}" + (f" ({hi_cnt} high+)" if hi_cnt else ""))
+        self.card_certs[2].setText(f"{len(certs)}" + (f" ({expiring} ≤30d)" if expiring else ""))
+        self.card_dns[2].setText(f"{ptr_present}/{total} ({pct_ptr}%)")
+        self.card_dups[2].setText(str(len(health["dup_macs"])))
+
+        # 1) Populate Security Findings
+        self.findings_table.setRowCount(len(findings))
+        for r, f in enumerate(findings):
+            sev = f["severity"]
+            sev_item = QTableWidgetItem(sev.upper())
+            sev_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            bg_hex = risk_colors.get(sev, "#6b7280")
+            sev_item.setBackground(QColor(bg_hex))
+            sev_item.setForeground(QColor(contrast_text(bg_hex)))
+            sev_item.setData(Qt.ItemDataRole.UserRole, f["ip"])
+
+            self.findings_table.setItem(r, 0, sev_item)
+            self.findings_table.setItem(r, 1, QTableWidgetItem(f["ip"]))
+            self.findings_table.setItem(r, 2, QTableWidgetItem(f["name"]))
+            self.findings_table.setItem(r, 3, QTableWidgetItem(str(f["port"]) if f.get("port") else "—"))
+            self.findings_table.setItem(r, 4, QTableWidgetItem(f["category"]))
+            self.findings_table.setItem(r, 5, QTableWidgetItem(f"{f['title']} — {f['detail']}"))
+        self.tabs.setTabText(0, f"Security Findings ({len(findings)})")
+
+        # 2) Populate TLS Certs
+        self.certs_table.setRowCount(len(certs))
+        for r, c in enumerate(certs):
+            ip_it = QTableWidgetItem(c["ip"])
+            ip_it.setData(Qt.ItemDataRole.UserRole, c["ip"])
+            self.certs_table.setItem(r, 0, ip_it)
+            self.certs_table.setItem(r, 1, QTableWidgetItem(c["name"]))
+            self.certs_table.setItem(r, 2, QTableWidgetItem(str(c["port"])))
+            self.certs_table.setItem(r, 3, QTableWidgetItem(c["cn"] or "—"))
+            self.certs_table.setItem(r, 4, QTableWidgetItem((c["issuer"] or "—")[:35]))
+            self.certs_table.setItem(r, 5, QTableWidgetItem(c["tls_version"] or "—"))
+            self.certs_table.setItem(r, 6, QTableWidgetItem("Yes" if c["self_signed"] else "No"))
+
+            dl = c["days_left"]
+            if isinstance(dl, int):
+                txt = f"EXPIRED ({abs(dl)}d ago) — {c['not_after']}" if dl < 0 else f"{dl}d left — {c['not_after']}"
+            else:
+                txt = c["not_after"] or "—"
+            exp_it = QTableWidgetItem(txt)
+            if isinstance(dl, int) and dl < 0:
+                exp_it.setForeground(QColor("#ef4444"))
+            elif isinstance(dl, int) and dl <= 30:
+                exp_it.setForeground(QColor("#f59e0b"))
+            self.certs_table.setItem(r, 7, exp_it)
+        self.tabs.setTabText(1, f"TLS Certificates ({len(certs)})")
+
+        # 3) Populate Firewall & OS Posture
+        online = [h for h in hosts if h.diff_status != "offline"]
+        self.fw_table.setRowCount(len(online))
+        for r, h in enumerate(online):
+            ip_it = QTableWidgetItem(h.ip)
+            ip_it.setData(Qt.ItemDataRole.UserRole, h.ip)
+            self.fw_table.setItem(r, 0, ip_it)
+            self.fw_table.setItem(r, 1, QTableWidgetItem(h.display_name()))
+            rtt_s = f"{h.rtt_ms:.1f} ms" if h.rtt_ms is not None else "—"
+            self.fw_table.setItem(r, 2, QTableWidgetItem(rtt_s))
+            os_s = f"{h.os_guess} ({h.os_accuracy}%)" if h.os_accuracy else (h.os_guess or "—")
+            self.fw_table.setItem(r, 3, QTableWidgetItem(os_s))
+            self.fw_table.setItem(r, 4, QTableWidgetItem(h.firewall_status or "—"))
+            ps = h.port_states or {}
+            p_counts = f"{ps.get('open', len(h.services))} / {ps.get('filtered', 0)} / {ps.get('closed', 0)}"
+            self.fw_table.setItem(r, 5, QTableWidgetItem(p_counts))
+
+            rk_it = QTableWidgetItem(h.risk_level.upper())
+            rk_it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            rk_hex = risk_colors.get(h.risk_level, "#6b7280")
+            rk_it.setBackground(QColor(rk_hex))
+            rk_it.setForeground(QColor(contrast_text(rk_hex)))
+            self.fw_table.setItem(r, 6, rk_it)
+
+        # 4) Populate DNS Summary & Duplicate MACs
+        lines: list[str] = [f"Local DNS Domain: {health['dns_domain']}", ""]
+        lines.append("[Reverse DNS (PTR) Coverage per Resolver]")
+        if health["resolver_counts"]:
+            for k, cnt in sorted(health["resolver_counts"].items()):
+                lines.append(f"  {k:<20}: {cnt} / {total} hosts")
+        else:
+            lines.append("  No PTR records returned.")
+        lines.append("")
+
+        if health["mismatches"]:
+            lines.append(f"[DNS Resolver Mismatches ({len(health['mismatches'])})]")
+            for m in health["mismatches"]:
+                detail = " | ".join(f"{k}={','.join(v)}" for k, v in m["ptr"].items() if k != "sys")
+                lines.append(f"  {m['ip']:<15} ({m['name']}): {detail}")
+            lines.append("")
+
+        if health["dup_macs"]:
+            lines.append(f"[Multi-IP / Shared MAC Addresses ({len(health['dup_macs'])})]")
+            for dm in health["dup_macs"]:
+                lines.append(f"  {dm['mac']} ({dm['vendor'] or 'Unknown'}): {', '.join(dm['ips'])}")
+        else:
+            lines.append("[Multi-IP / Shared MAC Addresses]\n  None detected.")
+
+        self.dns_summary_text.setPlainText("\n".join(lines))
+        self._update_dns_fix_box()
+
+    def _update_dns_fix_box(self) -> None:
+        if not self._health_data:
+            self.dns_fix_text.setPlainText("")
+            return
+        fmt = self.dns_fmt_combo.currentData()
+        key = {"adguard": "dns_fix_adguard", "hosts": "dns_fix_hosts", "dnsmasq": "dns_fix_dnsmasq"}.get(fmt, "dns_fix_hosts")
+        txt = self._health_data.get(key, "")
+        self.dns_fix_text.setPlainText(txt or "# All named hosts already have PTR records (or run a scan first).")
+
+    def _copy_dns_fix(self) -> None:
+        QApplication.clipboard().setText(self.dns_fix_text.toPlainText())
+
+    def _on_finding_double_click(self, idx) -> None:
+        it = self.findings_table.item(idx.row(), 0)
+        if it and it.data(Qt.ItemDataRole.UserRole):
+            self.jump_to_host_requested.emit(it.data(Qt.ItemDataRole.UserRole))
+
+    def _on_cert_double_click(self, idx) -> None:
+        it = self.certs_table.item(idx.row(), 0)
+        if it and it.data(Qt.ItemDataRole.UserRole):
+            self.jump_to_host_requested.emit(it.data(Qt.ItemDataRole.UserRole))
+
+    def _on_fw_double_click(self, idx) -> None:
+        it = self.fw_table.item(idx.row(), 0)
+        if it and it.data(Qt.ItemDataRole.UserRole):
+            self.jump_to_host_requested.emit(it.data(Qt.ItemDataRole.UserRole))

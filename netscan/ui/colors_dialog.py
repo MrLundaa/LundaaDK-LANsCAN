@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..models import CATEGORIES, DEFAULT_COLORS, DIFF_STATUSES, DISCOVERY_TYPES
+from ..models import CATEGORIES, DEFAULT_COLORS, DIFF_STATUSES, DISCOVERY_TYPES, RISK_LEVELS
 from .color_utils import contrast_text
 
 COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
@@ -45,9 +45,15 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
             "ubnt": "#38bdf8",
             "ssdp": "#c084fc",
             "netbios": "#facc15",
+            "snmp": "#a3e635",
+            "ipp": "#22d3ee",
+            "smb_nfs": "#fbbf24",
             "cockpit": "#f87171",
             "tls": "#818cf8",
             "http": "#7dd3fc",
+            "udp": "#bef264",
+            "ipv6": "#d8b4fe",
+            "os_fp": "#f9a8d4",
             "arp_only": "#fb7185",
             "dns_mismatch": "#fdba74",
         },
@@ -55,6 +61,13 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
             "new": "#4ade80",
             "changed": "#fbbf24",
             "offline": "#f87171",
+        },
+        "risk": {
+            "clean": "#4ade80",
+            "low": "#7dd3fc",
+            "medium": "#fbbf24",
+            "high": "#fb923c",
+            "critical": "#f87171",
         },
     },
     "Nord / Cool": {
@@ -74,9 +87,15 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
             "ubnt": "#81a1c1",
             "ssdp": "#b48ead",
             "netbios": "#ebcb8b",
+            "snmp": "#a3be8c",
+            "ipp": "#88c0d0",
+            "smb_nfs": "#d08770",
             "cockpit": "#bf616a",
             "tls": "#5e81ac",
             "http": "#88c0d0",
+            "udp": "#8fbcbb",
+            "ipv6": "#b48ead",
+            "os_fp": "#d08770",
             "arp_only": "#bf616a",
             "dns_mismatch": "#d08770",
         },
@@ -84,6 +103,13 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
             "new": "#a3be8c",
             "changed": "#ebcb8b",
             "offline": "#bf616a",
+        },
+        "risk": {
+            "clean": "#a3be8c",
+            "low": "#88c0d0",
+            "medium": "#ebcb8b",
+            "high": "#d08770",
+            "critical": "#bf616a",
         },
     },
     "High Contrast": {
@@ -103,9 +129,15 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
             "ubnt": "#0284c7",
             "ssdp": "#9333ea",
             "netbios": "#ca8a04",
+            "snmp": "#65a30d",
+            "ipp": "#0891b2",
+            "smb_nfs": "#b45309",
             "cockpit": "#dc2626",
             "tls": "#4f46e5",
             "http": "#0369a1",
+            "udp": "#4d7c0f",
+            "ipv6": "#7e22ce",
+            "os_fp": "#be185d",
             "arp_only": "#e11d48",
             "dns_mismatch": "#f97316",
         },
@@ -113,6 +145,13 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
             "new": "#16a34a",
             "changed": "#d97706",
             "offline": "#dc2626",
+        },
+        "risk": {
+            "clean": "#16a34a",
+            "low": "#0284c7",
+            "medium": "#d97706",
+            "high": "#ea580c",
+            "critical": "#dc2626",
         },
     },
 }
@@ -181,11 +220,12 @@ class ColorsDialog(QDialog):
         tint_layout.addWidget(self.alpha_label)
         layout.addWidget(tint_box)
 
-        # Tabs for Categories, Discovery Protocols, and Diff Status
+        # Tabs for Categories, Discovery Protocols, Diff Status, and Security Risk
         tabs = QTabWidget()
         tabs.addTab(self._make_section_tab("categories", CATEGORIES), "Device Categories")
         tabs.addTab(self._make_section_tab("discoveries", DISCOVERY_TYPES), "Discovery Protocols")
-        tabs.addTab(self._make_section_tab("status", DIFF_STATUSES), "Diff / Change Status")
+        tabs.addTab(self._make_section_tab("risk", RISK_LEVELS), "Security Risk")
+        tabs.addTab(self._make_section_tab("status", DIFF_STATUSES), "Diff / Status")
         layout.addWidget(tabs, 1)
 
         # OK / Cancel

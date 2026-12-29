@@ -1,48 +1,29 @@
-# LundaaDK-LANsCAN
+# LANsCAN
 
-A native Linux/KDE Qt6 (PySide6) local network scanner that combines multi-layer host discovery, protocol resolution, and homelab service fingerprinting — without requiring root (`sudo`).
+A native Linux Qt6 (PySide6) local network scanner and security auditor — designed to be faster, smarter, and far more thorough than traditional IP scanners.
 
-## Why LundaaDK-LANsCAN?
+## Highlights
 
-Traditional scanners like Angry IP Scanner rely mostly on ICMP ping and a single reverse DNS (PTR) lookup. On modern homelabs and smart-home networks, many devices block pings or have no PTR records.
-
-**LundaaDK-LANsCAN** runs a 3-phase multi-protocol discovery pipeline:
-
-1. **Multi-Method Host Discovery**
-   - Parallel ICMP ping + TCP connect probes (open *or* `ECONNREFUSED` confirms a live host) + UDP nudge to populate the kernel ARP cache.
-   - Kernel ARP table (`ip neigh`) inspection to catch ICMP-blocking devices.
-   - Local IEEE/Nmap OUI vendor lookup + randomized/locally-administered MAC detection.
-2. **Multi-Protocol Name & Device Identification**
-   - Reverse DNS (PTR) queried against system resolver, gateway, and all configured local DNS servers (automatically flags rDNS mismatches between resolvers).
-   - mDNS / Avahi (`avahi-browse` & `avahi-resolve`) with full UTF-8 escape decoding.
-   - Google Cast API (`:8008`) & Cast mDNS TXT extraction.
-   - Ubiquiti Discovery Protocol (`UDP 10001` v1/v2 TLV parser).
-   - NetBIOS (`nmblookup`) and SSDP/UPnP XML device description parsing.
-3. **Port Scanning & Deep Service Fingerprinting**
-   - Fast curated homelab/common port scan (~130 ports via `nmap`, with pure-Python TCP fallback).
-   - HTTP/HTTPS title, redirect-following, `Server` header, and 90+ homelab app fingerprints (Proxmox, AdGuard Home, Vaultwarden, Navidrome, Nginx Proxy Manager, WatchYourLAN, iVentoy, Klipper/Fluidd, etc.).
-   - TLS certificate Subject CN & SAN inspection (`openssl`).
-   - Cockpit (`:9090`) hostname extraction and Klipper/Moonraker (`/printer/info`) probing.
-   - On-demand **Deep Scan (ports 1–35000 + `nmap -sV`)** on any selected host.
-
-## GUI Features
-
-- **Native KDE/Qt6 look** (follows Breeze Dark / Light automatically).
-- **User-customizable color coding** for Device Categories, Discovery Protocol Badges, and Diff Statuses, plus presets and row-tint opacity controls.
-- **Smart filter bar**: instant search across IPs/names/vendors/MACs/ports/notes, clickable category filter chips, and toggles for Web UI / SSH / DNS Mismatch / New & Changed / Offline.
-- **Right-hand Host Inspector & Quick Actions**: one-click Open Web UI (dropdown for multiple ports), SSH in Konsole, Ping in Konsole, Deep Scan Host, Copy IP/MAC, and persistent custom labels/notes (keyed by MAC).
-- **Scan History & Diff**: saves snapshots in `~/.config/netscan/history/` and highlights newly appeared, changed, or offline hosts against any baseline.
-- **Export**: grouped Markdown report (`.md`), CSV (`.csv`), or full JSON (`.json`).
+- **100% Portable & Network-Agnostic:** Auto-detects active interfaces, subnets, gateways, DNS servers, and local search domains on any LAN. Works out of the box without root (`sudo`), with optional one-click `pkexec` elevation for deeper Layer-2 & OS scans.
+- **Multi-Layer Discovery Pipeline:**
+  1. **Host Sweep:** Parallel ICMP ping (with **RTT latency in ms & TTL**), TCP connect probes (`open` or `ECONNREFUSED`), UDP ARP-nudges, kernel ARP inspection, and **IPv6 neighbor mapping**.
+  2. **Multi-Protocol Naming & Device ID:** Multi-resolver Reverse DNS (flags PTR discrepancies), mDNS/Avahi (UTF-8 decoded), Google Cast, Ubiquiti Discovery (`UDP 10001`), **pure-Python SNMP v2c**, **safe IPP printer queries (`:631`, never touches raw print spooler ports `515`/`9100–9107`)**, NetBIOS, SSDP/UPnP, Cockpit (`:9090`), and Klipper/Moonraker.
+  3. **Port, Firewall & Service Fingerprinting:** Curated ~130-port scan with **firewall state counts (`open` / `filtered` / `closed`)**, HTTP/HTTPS title & Basic Auth realm extraction, 95+ app fingerprints, favicon hashing, SMB anonymous share checks, NFS export discovery, and full **TLS certificate expiry & cipher inspection**.
+  4. **Privileged Aggressive Mode (`pkexec`):** Single elevation prompt for Layer-2 `arp-scan`, TCP SYN (`-sS`), OS/kernel fingerprinting (`-O`), and top LAN UDP services (`-sU`).
+  5. **Security Auditing & Risk Scoring:** Per-host risk levels (`Clean` → `Critical`), unauthenticated service checks (Redis, Docker API, VNC, MQTT, anonymous FTP), expired/expiring TLS alerts, and Nmap **NSE security & vulnerability audits** (globally or right-click per host).
+- **Network Health & Security Dashboard Tab:**
+  - Unified Security Findings list, TLS Certificate Expiry Tracker, Firewall & OS Posture view, Duplicate/Multi-IP MAC detection, and a generic **Missing-PTR DNS Fix Generator** (AdGuard Home YAML, `/etc/hosts` / Pi-hole, and `dnsmasq`).
+- **Customizable Color-Coded GUI:**
+  - Customize colors for Device Categories, Discovery Protocol Badges, Security Risk Levels, and Diff Statuses, plus presets and row-tint controls.
+  - Right-click quick actions (Open Web UI, SSH in terminal, Ping, Deep Scan `1–35000`, Security Audit NSE, Copy IP/MAC), persistent MAC-keyed labels/notes, scan history & diffing, and Markdown / CSV / JSON exports.
 
 ## Requirements
 
 - Python 3.10+ with `PySide6`
-- Optional (recommended, auto-detected): `nmap`, `avahi-browse`, `avahi-resolve`, `dig`, `nmblookup`, `openssl`, `konsole`
+- Recommended (auto-detected with graceful fallbacks): `nmap`, `arp-scan`, `avahi-browse`, `avahi-resolve`, `dig`, `nmblookup`, `openssl`, `smbclient`, `showmount`, `pkexec`, `konsole`
 
 ## Running
 
 ```bash
 ./netscan.sh
 ```
-
-Or launch **LundaaDK-LANsCAN** directly from your KDE Application Menu / KRunner.

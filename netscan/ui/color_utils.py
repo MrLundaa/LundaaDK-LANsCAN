@@ -50,9 +50,15 @@ SHORT_TAG_NAMES: dict[str, str] = {
     "ubnt": "UBNT",
     "ssdp": "SSDP",
     "netbios": "SMB",
+    "snmp": "SNMP",
+    "ipp": "IPP",
+    "smb_nfs": "Share",
     "cockpit": "Cockpit",
     "tls": "TLS",
     "http": "HTTP",
+    "udp": "UDP",
+    "ipv6": "IPv6",
+    "os_fp": "OS",
     "arp_only": "ARP",
     "dns_mismatch": "DNS!",
 }
@@ -280,6 +286,54 @@ class StatusBadgeDelegate(QStyledItemDelegate):
             painter.drawText(option.rect.adjusted(6, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
         else:
             bg_hex = self._get_colors()["status"].get(status, "#6b7280")
+            tw = fm.horizontalAdvance(text)
+            w = min(option.rect.width() - 8, tw + 12)
+            h = min(option.rect.height() - 10, fm.height() + 5)
+            x = option.rect.left() + 5
+            y = option.rect.top() + (option.rect.height() - h) // 2
+            r = QRect(x, y, w, h)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(QBrush(QColor(bg_hex)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(r, 4, 4)
+            painter.setPen(QColor(contrast_text(bg_hex)))
+            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+
+        painter.restore()
+
+
+class RiskBadgeDelegate(QStyledItemDelegate):
+    """Draws a color-coded security risk level badge (CLEAN / LOW / MEDIUM / HIGH / CRITICAL)."""
+
+    def __init__(self, get_colors_fn, parent=None) -> None:
+        super().__init__(parent)
+        self._get_colors = get_colors_fn
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        painter.save()
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = opt.widget.style() if opt.widget else None
+        if style:
+            opt.text = ""
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+        risk = index.data(Qt.ItemDataRole.UserRole + 5) or "clean"
+        text = risk.upper()
+
+        font = QFont(option.font)
+        font.setPointSize(max(7, option.font.pointSize() - 1))
+        font.setBold(risk != "clean")
+        painter.setFont(font)
+        fm = QFontMetrics(font)
+
+        if risk == "clean":
+            c = option.palette.text().color()
+            c.setAlpha(135)
+            painter.setPen(c)
+            painter.drawText(option.rect.adjusted(6, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "Clean")
+        else:
+            bg_hex = self._get_colors().get("risk", {}).get(risk, "#f59e0b")
             tw = fm.horizontalAdvance(text)
             w = min(option.rect.width() - 8, tw + 12)
             h = min(option.rect.height() - 10, fm.height() + 5)

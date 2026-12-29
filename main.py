@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NetScan GUI entry point."""
+"""LANsCAN GUI entry point."""
 
 from __future__ import annotations
 
@@ -14,10 +14,9 @@ from netscan.ui.main_window import MainWindow
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("LundaaDK-LANsCAN")
-    app.setApplicationDisplayName("LundaaDK-LANsCAN")
-    app.setOrganizationName("LundaaDK")
-    # Proper Wayland/KDE taskbar icon & grouping matching netscan.desktop
+    app.setApplicationName("LANsCAN")
+    app.setApplicationDisplayName("LANsCAN")
+    app.setOrganizationName("LANsCAN")
     QGuiApplication.setDesktopFileName("netscan")
 
     base_dir = os.path.dirname(os.path.abspath(__file__))

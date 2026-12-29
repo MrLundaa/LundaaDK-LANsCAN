@@ -23,9 +23,10 @@ def export_json(hosts: list[HostRecord], path: str, meta: dict[str, Any] | None 
 
 def export_csv(hosts: list[HostRecord], path: str) -> None:
     fieldnames = [
-        "ip", "status", "display_name", "custom_label", "best_name", "category",
-        "mac", "vendor", "ptr_records", "mdns", "discovery_sources",
-        "open_ports", "summary", "notes", "diff_details",
+        "ip", "status", "risk_level", "risk_score", "display_name", "custom_label", "best_name", "category",
+        "mac", "vendor", "rtt_ms", "os_guess", "firewall_status", "ipv6",
+        "ptr_records", "mdns", "discovery_sources",
+        "open_ports", "summary", "security_findings", "notes", "diff_details",
     ]
     with open(path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -35,17 +36,24 @@ def export_csv(hosts: list[HostRecord], path: str) -> None:
             writer.writerow({
                 "ip": h.ip,
                 "status": h.diff_status,
+                "risk_level": h.risk_level,
+                "risk_score": h.risk_score,
                 "display_name": h.display_name(),
                 "custom_label": h.custom_label,
                 "best_name": h.best_name,
                 "category": CATEGORY_LABELS.get(h.category, h.category),
                 "mac": h.mac,
                 "vendor": h.vendor,
+                "rtt_ms": "" if h.rtt_ms is None else f"{h.rtt_ms:.1f}",
+                "os_guess": h.os_guess,
+                "firewall_status": h.firewall_status,
+                "ipv6": "; ".join(h.ipv6_addrs),
                 "ptr_records": "; ".join(ptrs),
                 "mdns": h.avahi or "; ".join(h.mdns.get("hostnames", [])),
                 "discovery_sources": "; ".join(DISCOVERY_LABELS.get(t, t) for t in h.discovery_tags),
                 "open_ports": ", ".join(str(p) for p in h.open_ports_list()),
                 "summary": h.summary,
+                "security_findings": "; ".join(f"[{f['severity'].upper()}] {f['title']}" for f in h.security_findings),
                 "notes": h.notes,
                 "diff_details": h.diff_details,
             })

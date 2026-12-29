@@ -1,4 +1,4 @@
-"""Data models, categories, and default customizable color palettes."""
+"""Data models, categories, risk levels, and customizable color palettes."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ CATEGORIES = [
 
 CATEGORY_LABELS = dict(CATEGORIES)
 
-# Discovery protocol / evidence types (also user-customizable!)
+# Discovery protocol / evidence types (user-customizable!)
 DISCOVERY_TYPES = [
     ("dns", "DNS / PTR"),
     ("mdns", "mDNS / Avahi"),
@@ -27,9 +27,15 @@ DISCOVERY_TYPES = [
     ("ubnt", "Ubiquiti"),
     ("ssdp", "SSDP / UPnP"),
     ("netbios", "NetBIOS / SMB"),
+    ("snmp", "SNMP"),
+    ("ipp", "IPP Printer"),
+    ("smb_nfs", "SMB / NFS"),
     ("cockpit", "Cockpit"),
     ("tls", "TLS Cert"),
     ("http", "HTTP / Web"),
+    ("udp", "UDP Service"),
+    ("ipv6", "IPv6"),
+    ("os_fp", "OS Fingerprint"),
     ("arp_only", "ARP Only (No Ping)"),
     ("dns_mismatch", "DNS Mismatch"),
 ]
@@ -44,6 +50,18 @@ DIFF_STATUSES = [
 ]
 
 DIFF_LABELS = dict(DIFF_STATUSES)
+
+# Security risk levels
+RISK_LEVELS = [
+    ("clean", "Clean"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("critical", "Critical"),
+]
+
+RISK_LABELS = dict(RISK_LEVELS)
+RISK_ORDER = {"clean": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 DEFAULT_COLORS: dict[str, dict[str, str]] = {
     "categories": {
@@ -62,9 +80,15 @@ DEFAULT_COLORS: dict[str, dict[str, str]] = {
         "ubnt": "#0ea5e9",         # Sky blue
         "ssdp": "#a855f7",         # Violet
         "netbios": "#eab308",      # Yellow
+        "snmp": "#84cc16",         # Lime
+        "ipp": "#06b6d4",          # Cyan
+        "smb_nfs": "#d97706",      # Amber-brown
         "cockpit": "#ef4444",      # Red
         "tls": "#6366f1",          # Indigo
         "http": "#38bdf8",         # Light blue
+        "udp": "#a3e635",          # Bright lime
+        "ipv6": "#c084fc",         # Lavender
+        "os_fp": "#f472b6",        # Rose pink
         "arp_only": "#f43f5e",     # Rose
         "dns_mismatch": "#fb923c", # Warning orange
     },
@@ -72,6 +96,13 @@ DEFAULT_COLORS: dict[str, dict[str, str]] = {
         "new": "#22c55e",          # Bright green
         "changed": "#f59e0b",      # Amber
         "offline": "#ef4444",      # Red
+    },
+    "risk": {
+        "clean": "#22c55e",        # Green
+        "low": "#38bdf8",          # Sky blue
+        "medium": "#f59e0b",       # Amber
+        "high": "#f97316",         # Orange
+        "critical": "#ef4444",     # Red
     },
 }
 
@@ -92,14 +123,16 @@ class NetworkInterfaceInfo:
 
 @dataclass
 class ScanConfig:
-    target_range: str                     # e.g. "10.10.0.1-10.10.0.254" or "10.10.0.0/24"
-    interface: str = ""                   # e.g. "enp5s0"
+    target_range: str                     # e.g. "192.168.1.1-192.168.1.254" or "192.168.1.0/24"
+    interface: str = ""
     local_ip: str = ""
     local_mac: str = ""
     local_hostname: str = ""
     gateway_ip: str = ""
     dns_servers: list[str] = field(default_factory=list)
-    mode: str = "full"                    # "quick" | "full" | "deep"
+    dns_domain: str = ""
+    mode: str = "full"                    # "quick" | "full" | "aggressive" | "audit" | "deep"
+    privileged: bool = False              # Use pkexec for ARP sweep, SYN, OS FP, UDP, ACK firewall mapping
     deep_port_range: str = "1-35000"
     ping_timeout_sec: int = 1
     max_workers: int = 64
@@ -108,6 +141,7 @@ class ScanConfig:
 @dataclass
 class ServiceInfo:
     port: int
+    proto: str = "tcp"
     nmap_svc: str = ""
     banner: str = ""
     tls: dict[str, Any] | None = None
@@ -120,6 +154,7 @@ class ServiceInfo:
     def from_dict(cls, d: dict[str, Any]) -> "ServiceInfo":
         return cls(
             port=int(d.get("port", 0)),
+            proto=d.get("proto", "tcp"),
             nmap_svc=d.get("nmap_svc", ""),
             banner=d.get("banner", ""),
             tls=d.get("tls"),
@@ -136,6 +171,14 @@ class HostRecord:
     mac: str = ""
     vendor: str = ""
     local_hostname: str = ""
+    rtt_ms: float | None = None
+    ttl: int | None = None
+    ipv6_addrs: list[str] = field(default_factory=list)
+    os_guess: str = ""
+    os_accuracy: int = 0
+    firewall_status: str = ""
+    port_states: dict[str, int] = field(default_factory=dict)
+
     ptr: dict[str, list[str]] = field(default_factory=dict)
     avahi: str = ""
     mdns: dict[str, Any] = field(default_factory=dict)
@@ -143,10 +186,17 @@ class HostRecord:
     ssdp: dict[str, Any] = field(default_factory=dict)
     cast: dict[str, Any] | None = None
     ubnt: dict[str, Any] | None = None
+    snmp: dict[str, Any] | None = None
+    ipp: dict[str, Any] | None = None
+    smb: dict[str, Any] | None = None
+    nfs_exports: list[str] = field(default_factory=list)
     cockpit: dict[str, Any] | None = None
     klipper: dict[str, Any] | None = None
     services: list[ServiceInfo] = field(default_factory=list)
+    udp_services: list[ServiceInfo] = field(default_factory=list)
+    nse_scripts: dict[str, str] = field(default_factory=dict)
     deep_scanned: bool = False
+    audited: bool = False
 
     # Derived / UI fields
     best_name: str = ""
@@ -154,8 +204,11 @@ class HostRecord:
     category: str = "unknown"
     discovery_tags: list[str] = field(default_factory=list)
     dns_mismatch: bool = False
+    security_findings: list[dict[str, Any]] = field(default_factory=list)
+    risk_level: str = "clean"
+    risk_score: int = 0
 
-    # User annotations & diff state (populated by storage/UI)
+    # User annotations & diff state
     custom_label: str = ""
     notes: str = ""
     diff_status: str = "online"   # "online" | "new" | "changed" | "offline"
@@ -202,14 +255,19 @@ class HostRecord:
     def open_ports_list(self) -> list[int]:
         return sorted({s.port for s in self.services})
 
+    def all_services(self) -> list[ServiceInfo]:
+        return list(self.services) + list(self.udp_services)
+
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["services"] = [s.to_dict() for s in self.services]
+        d["udp_services"] = [s.to_dict() for s in self.udp_services]
         return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "HostRecord":
         svcs = [ServiceInfo.from_dict(s) for s in d.get("services", [])]
+        udp_svcs = [ServiceInfo.from_dict(s) for s in d.get("udp_services", [])]
         return cls(
             ip=d.get("ip", ""),
             alive_probe=bool(d.get("alive_probe", False)),
@@ -218,6 +276,13 @@ class HostRecord:
             mac=d.get("mac", ""),
             vendor=d.get("vendor", ""),
             local_hostname=d.get("local_hostname", ""),
+            rtt_ms=d.get("rtt_ms"),
+            ttl=d.get("ttl"),
+            ipv6_addrs=d.get("ipv6_addrs", []) or [],
+            os_guess=d.get("os_guess", ""),
+            os_accuracy=int(d.get("os_accuracy", 0) or 0),
+            firewall_status=d.get("firewall_status", ""),
+            port_states=d.get("port_states", {}) or {},
             ptr=d.get("ptr", {}) or {},
             avahi=d.get("avahi", ""),
             mdns=d.get("mdns", {}) or {},
@@ -225,15 +290,25 @@ class HostRecord:
             ssdp=d.get("ssdp", {}) or {},
             cast=d.get("cast"),
             ubnt=d.get("ubnt"),
+            snmp=d.get("snmp"),
+            ipp=d.get("ipp"),
+            smb=d.get("smb"),
+            nfs_exports=d.get("nfs_exports", []) or [],
             cockpit=d.get("cockpit"),
             klipper=d.get("klipper"),
             services=svcs,
+            udp_services=udp_svcs,
+            nse_scripts=d.get("nse_scripts", {}) or {},
             deep_scanned=bool(d.get("deep_scanned", False)),
+            audited=bool(d.get("audited", False)),
             best_name=d.get("best_name", ""),
             summary=d.get("summary", ""),
             category=d.get("category", "unknown"),
             discovery_tags=d.get("discovery_tags", []) or [],
             dns_mismatch=bool(d.get("dns_mismatch", False)),
+            security_findings=d.get("security_findings", []) or [],
+            risk_level=d.get("risk_level", "clean"),
+            risk_score=int(d.get("risk_score", 0) or 0),
             custom_label=d.get("custom_label", ""),
             notes=d.get("notes", ""),
             diff_status=d.get("diff_status", "online"),
