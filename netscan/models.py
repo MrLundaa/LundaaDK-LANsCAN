@@ -33,6 +33,7 @@ DISCOVERY_TYPES = [
     ("cockpit", "Cockpit"),
     ("tls", "TLS Cert"),
     ("http", "HTTP / Web"),
+    ("mail", "Mail (SMTP/IMAP)"),
     ("udp", "UDP Service"),
     ("ipv6", "IPv6"),
     ("os_fp", "OS Fingerprint"),
@@ -86,6 +87,7 @@ DEFAULT_COLORS: dict[str, dict[str, str]] = {
         "cockpit": "#ef4444",      # Red
         "tls": "#6366f1",          # Indigo
         "http": "#38bdf8",         # Light blue
+        "mail": "#ec4899",         # Pink/magenta
         "udp": "#a3e635",          # Bright lime
         "ipv6": "#c084fc",         # Lavender
         "os_fp": "#f472b6",        # Rose pink

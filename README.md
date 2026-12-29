@@ -3,7 +3,7 @@
 A native Linux Qt6 (PySide6) local network scanner, service fingerprinter, and security auditor — designed to be faster, smarter, and far more thorough than traditional IP scanners.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `0.0.3` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `0.0.4` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 

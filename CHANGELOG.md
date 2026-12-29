@@ -7,6 +7,11 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.0.4] - 2026-12-29
+
+### Changed
+- Added full mail server detection: scanned SMTP/SMTPS/Submission/IMAP/IMAPS/POP3/POP3S/ManageSieve ports (25, 110, 143, 465, 587, 993, 995, 4190), TLS banner - Version bump to 0.0.4. cert grabbing, automatic FQDN hostname extraction from SMTP 220 banners, mail software fingerprinting (Stalwart, Postfix, Dovecot, Exim, Exchange, etc.), and a customizable Mail discovery badge.
+
 ## [0.0.3] - 2026-12-29
 
 ### Changed

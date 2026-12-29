@@ -56,6 +56,7 @@ SHORT_TAG_NAMES: dict[str, str] = {
     "cockpit": "Cockpit",
     "tls": "TLS",
     "http": "HTTP",
+    "mail": "Mail",
     "udp": "UDP",
     "ipv6": "IPv6",
     "os_fp": "OS",
