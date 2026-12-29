@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __app_name__, __license__, __repo_url__, __version__
 from ..exporters import export_csv, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import detect_interfaces
@@ -271,7 +272,7 @@ class HostFilterProxy(QSortFilterProxyModel):
 class MainWindow(QMainWindow):
     def __init__(self, icon_path: str = "") -> None:
         super().__init__()
-        self.setWindowTitle("LANsCAN — Smart Network Scanner & Security Auditor")
+        self.setWindowTitle(f"{__app_name__} v{__version__} — Smart Network Scanner & Security Auditor")
         self.resize(1480, 860)
         if icon_path and os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
@@ -370,6 +371,11 @@ class MainWindow(QMainWindow):
         exp_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
         self.export_btn.setMenu(exp_menu)
         top_bar.addWidget(self.export_btn)
+
+        self.about_btn = QPushButton("About")
+        self.about_btn.setToolTip(f"About {__app_name__} v{__version__}, License & Legal Notices")
+        self.about_btn.clicked.connect(self._on_about)
+        top_bar.addWidget(self.about_btn)
 
         root.addLayout(top_bar)
 
@@ -533,7 +539,10 @@ class MainWindow(QMainWindow):
         self.status_left = QLabel("Ready.")
         self.status_right = QLabel("")
         self.status_bar.addWidget(self.status_left, 1)
+        self.status_ver = QLabel(f"v{__version__}")
+        self.status_ver.setStyleSheet("opacity: 0.7; padding-right: 6px;")
         self.status_bar.addPermanentWidget(self.status_right)
+        self.status_bar.addPermanentWidget(self.status_ver)
 
     # ------------------------------------------------------------------
     # Interface Setup & Initial Load
@@ -835,6 +844,23 @@ class MainWindow(QMainWindow):
         self.proxy_model.show_offline = checked
         self.proxy_model.invalidateFilter()
         self._update_status_summary()
+
+    def _on_about(self) -> None:
+        QMessageBox.about(
+            self,
+            f"About {__app_name__}",
+            f"<h3>{__app_name__} v{__version__}</h3>"
+            "<p>Multi-layer local network scanner, service fingerprinter, and security auditor.</p>"
+            f"<p><b>License:</b> GNU General Public License v3.0 or later (<code>{__license__}</code>)<br>"
+            "This program comes with <b>ABSOLUTELY NO WARRANTY</b>. You are welcome to redistribute "
+            "it under the terms of the GNU GPLv3.</p>"
+            "<p><b>Third-Party Notices:</b> Built with PySide6 / Qt for Python (LGPL-3.0-only). "
+            "Optional external CLI tools (nmap, arp-scan, avahi, dig, samba, openssl, pkexec) are "
+            "invoked as separate OS processes and are not bundled.</p>"
+            "<p><b>Authorized Use Only:</b> Only scan networks and hosts you own or have explicit "
+            "permission to test.</p>"
+            f"<p><a href='{__repo_url__}'>{__repo_url__}</a></p>",
+        )
 
     def _on_open_colors(self) -> None:
         dlg = ColorsDialog(

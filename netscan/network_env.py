@@ -157,7 +157,7 @@ def detect_interfaces() -> list[NetworkInterfaceInfo]:
 
 
 def parse_target_ips(target: str) -> list[str]:
-    """Parse CIDR ('10.10.0.0/24'), dash range ('10.10.0.1-10.10.0.254' or '10.10.0.1-254'), or comma-separated IPs."""
+    """Parse CIDR ('192.168.1.0/24'), dash range ('192.168.1.1-192.168.1.254' or '192.168.1.1-254'), or comma-separated IPs."""
     target = target.strip()
     if not target:
         return []
@@ -186,7 +186,7 @@ def parse_target_ips(target: str) -> list[str]:
             if "." in right:
                 end_ip = ipaddress.IPv4Address(right.strip())
             else:
-                # Shorthand like 10.10.0.1-254
+                # Shorthand like 192.168.1.1-254
                 prefix = ".".join(left.strip().split(".")[:3])
                 end_ip = ipaddress.IPv4Address(f"{prefix}.{right.strip()}")
             if int(end_ip) < int(start_ip):

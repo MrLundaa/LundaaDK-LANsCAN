@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lanscan"
+version = "0.0.1"
+description = "Multi-layer local network scanner, service fingerprinter, and security auditor with a customizable Qt6 GUI"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+authors = [
+    { name = "LANsCAN Contributors" }
+]
+keywords = ["network", "scanner", "lan", "security", "audit", "pyside6", "qt6", "nmap", "mdns"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Information Technology",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Networking",
+    "Topic :: System :: Networking :: Monitoring",
+    "Topic :: Security",
+]
+dependencies = [
+    "PySide6>=6.5",
+]
+
+[project.urls]
+Homepage = "https://github.com/MrLundaa/LundaaDK-LANsCAN"
+Repository = "https://github.com/MrLundaa/LundaaDK-LANsCAN"
+Issues = "https://github.com/MrLundaa/LundaaDK-LANsCAN/issues"
+
+[project.gui-scripts]
+lanscan = "netscan.app:main"
+
+[tool.setuptools.packages.find]
+include = ["netscan*"]
+
+[tool.setuptools.package-data]
+netscan = ["assets/*.svg"]

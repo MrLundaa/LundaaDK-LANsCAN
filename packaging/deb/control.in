@@ -1,0 +1,14 @@
+Package: lanscan
+Version: 0.0.1
+Section: net
+Priority: optional
+Architecture: all
+Maintainer: LANsCAN Contributors <noreply@github.com>
+Homepage: https://github.com/MrLundaa/LundaaDK-LANsCAN
+Depends: python3 (>= 3.10), python3-pyside6.qtwidgets | python3-pyside6
+Recommends: nmap, arp-scan, avahi-utils, dnsutils, samba-common-bin, smbclient, nfs-common, openssl, polkitd | policykit-1
+Description: Multi-layer local network scanner and security auditor (Qt6 GUI)
+ LANsCAN discovers devices across local networks using ICMP RTT/TTL, TCP/ARP
+ sweeps, IPv6 neighbors, multi-resolver reverse DNS, mDNS/Avahi, Google Cast,
+ Ubiquiti Discovery, SNMP, safe IPP printer queries, SMB/NFS, HTTP/TLS
+ fingerprinting, and optional privileged OS/UDP/NSE security auditing.

@@ -1,0 +1,33 @@
+app-id: io.github.mrlundaa.LANsCAN
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+base: io.qt.PySide.BaseApp
+base-version: '6.8'
+command: lanscan
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.Avahi
+  - --talk-name=org.freedesktop.Flatpak
+  - --filesystem=xdg-documents:create
+modules:
+  - name: lanscan
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/lanscan /app/bin
+      - cp -r netscan main.py /app/lib/lanscan/
+      - chmod 755 /app/lib/lanscan/main.py /app/lib/lanscan/netscan/priv_helper.py
+      - printf '#!/usr/bin/env bash\nexec python3 /app/lib/lanscan/main.py "$@"\n' > /app/bin/lanscan
+      - chmod 755 /app/bin/lanscan
+      - install -Dm644 packaging/lanscan.desktop /app/share/applications/io.github.mrlundaa.LANsCAN.desktop
+      - install -Dm644 assets/netscan.svg /app/share/icons/hicolor/scalable/apps/io.github.mrlundaa.LANsCAN.svg
+      - install -Dm644 packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml /app/share/metainfo/io.github.mrlundaa.LANsCAN.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/lanscan/LICENSE
+      - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/lanscan/THIRD_PARTY_LICENSES.md
+    sources:
+      - type: dir
+        path: ../..

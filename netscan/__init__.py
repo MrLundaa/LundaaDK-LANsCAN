@@ -1,3 +1,6 @@
-"""NetScan — Multi-layer local network discovery & fingerprinting tool."""
+"""LANsCAN — Multi-layer local network discovery & security auditing tool."""
 
-__version__ = "1.0.0"
+__app_name__ = "LANsCAN"
+__version__ = "0.0.1"
+__license__ = "GPL-3.0-or-later"
+__repo_url__ = "https://github.com/MrLundaa/LundaaDK-LANsCAN"

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check version consistency across packaging files
+        run: |
+          python3 - <<'EOF'
+          import re
+          ver = open("VERSION").read().strip()
+          assert re.fullmatch(r"\d+\.\d+\.\d+", ver), f"Bad SemVer: {ver}"
+          checks = [
+              ("netscan/__init__.py", f'__version__ = "{ver}"'),
+              ("pyproject.toml", f'version = "{ver}"'),
+              ("packaging/arch/PKGBUILD", f"pkgver={ver}"),
+              ("packaging/deb/control.in", f"Version: {ver}"),
+              ("packaging/rpm/lanscan.spec", f"Version:        {ver}"),
+          ]
+          for path, expected in checks:
+              txt = open(path).read()
+              assert expected in txt, f"{path} missing {expected!r}"
+          print(f"All packaging files match VERSION {ver}")
+          EOF
+
+      - name: Compile check & CLI version test
+        run: |
+          python3 -m compileall -q netscan main.py scripts
+          python3 main.py --version
+
+      - name: Verify Debian package build
+        run: |
+          chmod +x scripts/build_deb.sh
+          ./scripts/build_deb.sh
+          dpkg-deb --info dist/lanscan_*.deb
+          dpkg-deb --contents dist/lanscan_*.deb

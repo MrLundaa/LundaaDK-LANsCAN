@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Semantic version bumper for LANsCAN (MAJOR.MINOR.PATCH).
+
+Usage:
+    python3 scripts/bump_version.py --patch          # 0.0.1 -> 0.0.2
+    python3 scripts/bump_version.py --minor          # 0.0.1 -> 0.1.0
+    python3 scripts/bump_version.py --major          # 0.0.1 -> 1.0.0
+    python3 scripts/bump_version.py --set 0.2.0      # explicit version
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def read_current_version() -> str:
+    vpath = os.path.join(ROOT, "VERSION")
+    with open(vpath, "r", encoding="utf-8") as f:
+        v = f.read().strip()
+    if not SEMVER_RE.match(v):
+        raise ValueError(f"Invalid current VERSION: {v!r}")
+    return v
+
+
+def compute_next(current: str, part: str | None, explicit: str | None) -> str:
+    if explicit:
+        if not SEMVER_RE.match(explicit):
+            raise ValueError(f"Invalid SemVer: {explicit!r} (expected MAJOR.MINOR.PATCH)")
+        return explicit
+    major, minor, patch = (int(x) for x in current.split("."))
+    if part == "major":
+        return f"{major + 1}.0.0"
+    if part == "minor":
+        return f"{major}.{minor + 1}.0"
+    if part == "patch":
+        return f"{major}.{minor}.{patch + 1}"
+    raise ValueError("Specify --major, --minor, --patch, or --set X.Y.Z")
+
+
+def replace_in_file(rel_path: str, pattern: str, replacement: str) -> bool:
+    full = os.path.join(ROOT, rel_path)
+    if not os.path.exists(full):
+        return False
+    with open(full, "r", encoding="utf-8") as f:
+        old = f.read()
+    new, count = re.subn(pattern, replacement, old, count=1, flags=re.MULTILINE)
+    if count == 0:
+        return False
+    if new != old:
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(new)
+    return True
+
+
+def update_changelog(new_ver: str) -> None:
+    cpath = os.path.join(ROOT, "CHANGELOG.md")
+    if not os.path.exists(cpath):
+        return
+    with open(cpath, "r", encoding="utf-8") as f:
+        txt = f.read()
+    if f"## [{new_ver}]" in txt:
+        return
+    today = datetime.date.today().isoformat()
+    entry = f"## [{new_ver}] - {today}\n\n### Changed\n- Version bump to {new_ver}.\n\n"
+    m = re.search(r"^## \[", txt, flags=re.MULTILINE)
+    if m:
+        txt = txt[:m.start()] + entry + txt[m.start():]
+    else:
+        txt = txt.rstrip() + "\n\n" + entry
+    with open(cpath, "w", encoding="utf-8") as f:
+        f.write(txt)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Bump LANsCAN semantic version across all code and packaging files.")
+    grp = parser.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--major", action="store_true", help="Increment MAJOR (X.0.0)")
+    grp.add_argument("--minor", action="store_true", help="Increment MINOR (0.X.0)")
+    grp.add_argument("--patch", action="store_true", help="Increment PATCH (0.0.X)")
+    grp.add_argument("--set", dest="explicit", help="Set explicit MAJOR.MINOR.PATCH")
+    parser.add_argument("--no-changelog", action="store_true", help="Do not prepend entry to CHANGELOG.md")
+    args = parser.parse_args()
+
+    cur = read_current_version()
+    part = "major" if args.major else ("minor" if args.minor else ("patch" if args.patch else None))
+    nxt = compute_next(cur, part, args.explicit)
+
+    with open(os.path.join(ROOT, "VERSION"), "w", encoding="utf-8") as f:
+        f.write(nxt + "\n")
+
+    targets = [
+        ("netscan/__init__.py", r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{nxt}"'),
+        ("pyproject.toml", r'^version\s*=\s*"[^"]+"', f'version = "{nxt}"'),
+        ("packaging/arch/PKGBUILD", r"^pkgver=.*$", f"pkgver={nxt}"),
+        ("packaging/rpm/lanscan.spec", r"^Version:\s*.*$", f"Version:        {nxt}"),
+        ("packaging/deb/control.in", r"^Version:\s*.*$", f"Version: {nxt}"),
+        (
+            "packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml",
+            r'<release version="[^"]+" date="[^"]+"/>',
+            f'<release version="{nxt}" date="{datetime.date.today().isoformat()}"/>',
+        ),
+    ]
+    updated = ["VERSION"]
+    for rel, pat, rep in targets:
+        if replace_in_file(rel, pat, rep):
+            updated.append(rel)
+
+    if not args.no_changelog:
+        update_changelog(nxt)
+        updated.append("CHANGELOG.md")
+
+    print(f"Bumped LANsCAN version: {cur} -> {nxt}")
+    for u in updated:
+        print(f"  updated: {u}")
+    print(f"\nNext steps:\n  git add -A && git commit -m 'Release v{nxt}' && git tag v{nxt} && git push origin main --tags")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

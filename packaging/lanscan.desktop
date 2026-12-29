@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=LANsCAN
+GenericName=Smart Network Scanner & Auditor
+Comment=Multi-layer LAN discovery, security auditing, and color-coded device inventory
+Exec=lanscan
+Icon=lanscan
+Terminal=false
+Categories=Network;System;Monitor;Security;
+Keywords=network;scanner;ip;lan;nmap;mdns;arp;security;audit;
+StartupNotify=true
+StartupWMClass=lanscan

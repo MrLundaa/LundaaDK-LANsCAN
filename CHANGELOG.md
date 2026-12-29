@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to **LANsCAN** will be documented in this file.
+
+This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
+- **MAJOR** (`X.0.0`): Major releases, architecture changes, or breaking updates.
+- **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
+- **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
+
+## [0.0.1] - 2026-12-29
+
+### Added
+- Multi-layer LAN discovery engine (ICMP RTT/TTL, TCP connect, UDP ARP-nudge, kernel ARP, IPv6 neighbors).
+- Multi-protocol naming & fingerprinting: multi-resolver reverse DNS (with mismatch detection), mDNS/Avahi UTF-8 decoding, Google Cast, Ubiquiti Discovery (UDP 10001), pure-Python SNMP v2c, safe IPP printer queries (`:631`), NetBIOS, SSDP/UPnP, Cockpit (`:9090`), Klipper/Moonraker, SMB/NFS share detection, HTTP titles/Basic Auth realms/favicon hashing, and full TLS certificate expiry & cipher inspection.
+- Privileged Aggressive Mode via single `pkexec` prompt (`arp-scan`, TCP SYN, OS fingerprinting, top UDP ports).
+- Security Audit & Risk Scoring (`Clean` → `Critical`), firewall posture mapping (`open`/`filtered`/`closed`), unauthenticated service exposure checks (Redis, Docker API, VNC, MQTT, anonymous FTP), and Nmap NSE auditing.
+- Native Qt6 (PySide6) GUI with customizable color coding, filter chips, right-hand Host Inspector, Quick Actions, persistent MAC-keyed notes, scan history & baseline diffing, and Markdown/CSV/JSON export.
+- Health & Security Dashboard tab with Security Findings, TLS Expiry Tracker, Firewall & OS Posture, Duplicate MAC detection, and generic Missing-PTR DNS Fix Generator.
+- Multi-distro Linux packaging (Python wheel/pyproject, Arch `PKGBUILD`, Debian/Ubuntu `.deb`, Fedora/RHEL/openSUSE `.rpm` spec, Flatpak manifest, AppImage builder, and universal `install.sh`).
+- GPL-3.0-or-later license, `THIRD_PARTY_LICENSES.md`, and `SECURITY.md`.

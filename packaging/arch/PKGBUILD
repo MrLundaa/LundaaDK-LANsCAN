@@ -1,0 +1,49 @@
+# Maintainer: LANsCAN Contributors
+pkgname=lanscan
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="Multi-layer local network scanner, service fingerprinter, and security auditor with a Qt6 GUI"
+arch=('any')
+url="https://github.com/MrLundaa/LundaaDK-LANsCAN"
+license=('GPL-3.0-or-later')
+depends=('python' 'pyside6')
+optdepends=(
+    'nmap: port scanning, OS fingerprinting, UDP probes, and NSE security auditing'
+    'arp-scan: Layer-2 ARP host discovery in privileged mode'
+    'avahi: mDNS / Bonjour host and service discovery'
+    'bind: multi-resolver reverse DNS (dig) lookups'
+    'samba: NetBIOS (nmblookup) and SMB share discovery (smbclient)'
+    'nfs-utils: NFS export discovery (showmount)'
+    'openssl: X.509 TLS certificate expiry and SAN inspection'
+    'polkit: graphical privilege elevation (pkexec) for Aggressive Mode'
+    'konsole: integrated SSH and Ping terminal quick actions'
+)
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+
+    # Application package directory
+    install -d "${pkgdir}/usr/lib/lanscan"
+    cp -r netscan "${pkgdir}/usr/lib/lanscan/"
+    install -Dm755 main.py "${pkgdir}/usr/lib/lanscan/main.py"
+    chmod 755 "${pkgdir}/usr/lib/lanscan/netscan/priv_helper.py"
+
+    # Executable wrapper in /usr/bin/lanscan
+    install -d "${pkgdir}/usr/bin"
+    cat > "${pkgdir}/usr/bin/lanscan" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/python3 /usr/lib/lanscan/main.py "$@"
+EOF
+    chmod 755 "${pkgdir}/usr/bin/lanscan"
+
+    # Desktop entry, icon, Polkit policy, and license docs
+    install -Dm644 packaging/lanscan.desktop "${pkgdir}/usr/share/applications/lanscan.desktop"
+    install -Dm644 assets/netscan.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/lanscan.svg"
+    install -Dm644 packaging/polkit/org.lanscan.priv-helper.policy "${pkgdir}/usr/share/polkit-1/actions/org.lanscan.priv-helper.policy"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 THIRD_PARTY_LICENSES.md "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_LICENSES.md"
+    install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+    install -Dm644 CHANGELOG.md "${pkgdir}/usr/share/doc/${pkgname}/CHANGELOG.md"
+}
