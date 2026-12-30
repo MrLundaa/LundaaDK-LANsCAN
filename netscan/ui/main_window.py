@@ -302,6 +302,9 @@ class MainWindow(QMainWindow):
         self._ping_worker: PingWorker | None = None
         self._update_worker: UpdateCheckWorker | None = None
         self._latest_update_info: dict | None = None
+        self._update_retry_used: bool = False
+        self._update_periodic_timer = QTimer(self)
+        self._update_periodic_timer.timeout.connect(self._on_periodic_update_check)
         self._cat_buttons: dict[str, QPushButton] = {}
         self._show_all_categories = False
         self._active_network_meta: dict | None = None
@@ -323,6 +326,7 @@ class MainWindow(QMainWindow):
         self._refresh_all_views()
         if self.storage.settings.get("check_updates_on_startup", True):
             QTimer.singleShot(2000, lambda: self._start_update_check(manual=False))
+            self._update_periodic_timer.start(4 * 60 * 60 * 1000)  # Re-check every 4 hours while running
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -1192,6 +1196,13 @@ class MainWindow(QMainWindow):
         elif clicked == star_btn:
             self._open_url(__repo_url__)
 
+    def _on_periodic_update_check(self) -> None:
+        if not self.storage.settings.get("check_updates_on_startup", True):
+            return
+        if self._latest_update_info and self.update_banner.isVisible():
+            return
+        self._start_update_check(manual=False)
+
     def _start_update_check(self, manual: bool = False) -> None:
         if self._update_worker and self._update_worker.isRunning():
             return
@@ -1205,6 +1216,7 @@ class MainWindow(QMainWindow):
         self._update_worker.start()
 
     def _on_update_checked(self, info: dict, manual: bool) -> None:
+        self._update_retry_used = False
         self.update_btn.setEnabled(True)
         self.update_btn.setText("Updates")
         latest = info.get("latest_version", "")
@@ -1220,6 +1232,7 @@ class MainWindow(QMainWindow):
                 self.update_banner.setVisible(True)
                 self.update_btn.setText(f"Update v{latest}!")
                 self.update_btn.setStyleSheet("QPushButton { color: #2563eb; font-weight: 700; }")
+                self.status_bar.showMessage(f"Update available: {__app_name__} v{latest}", 8000)
             if manual:
                 self._show_update_dialog()
         elif manual:
@@ -1238,6 +1251,10 @@ class MainWindow(QMainWindow):
                 "Update Check Failed",
                 f"Could not reach GitHub Releases:\n{err}\n\nYou can check manually at:\n{__repo_url__}/releases",
             )
+        elif not self._update_retry_used:
+            # Retry once after 15s in case Wi-Fi was still connecting at startup
+            self._update_retry_used = True
+            QTimer.singleShot(15000, lambda: self._start_update_check(manual=False))
 
     def _show_update_dialog(self) -> None:
         info = self._latest_update_info
@@ -1768,6 +1785,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._watch_timer.stop()
+        self._update_periodic_timer.stop()
         if self._tray_icon:
             self._tray_icon.hide()
         for w in (self._scan_worker, self._deep_worker, self._audit_worker, self._ping_worker):

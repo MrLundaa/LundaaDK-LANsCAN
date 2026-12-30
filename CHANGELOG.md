@@ -7,6 +7,13 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.5.1] - 2026-12-30
+
+### Fixed & Improved (Automatic Update Notifications on Android & Desktop)
+- **Android Warm-Resume & Startup Update Detection:** Added a `Lifecycle.Event.ON_RESUME` observer in `LanScanApp` so opening or returning to LANsCAN from Recents/Launcher automatically checks GitHub Releases (when stale or if an earlier check failed), plus an 800ms startup settle delay, automatic 4s retry on transient failures, and 8s HTTP timeouts.
+- **Global Android Update Banner & Top-Bar Indicator:** Moved the Update Available banner & dialog to the top level of `LanScanApp` (visible across Hosts, Health, and Settings tabs) and added a `SystemUpdate` top-bar icon whenever an update is available.
+- **Desktop Startup Retry & Periodic Re-Check:** Added an automatic 15s retry if startup update checks fail transiently (e.g., before Wi-Fi reconnects), a 4-hour periodic background check for long-running Watch Mode sessions, and an 8s timeout.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added (Sysadmin Power Pack)

@@ -1,7 +1,7 @@
 """LANsCAN — Multi-layer local network discovery & security auditing tool."""
 
 __app_name__ = "LANsCAN"
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 __author__ = "MrLundaa (LundaaDK)"
 __author_url__ = "https://github.com/MrLundaa"
 __repo_url__ = "https://github.com/MrLundaa/LundaaDK-LANsCAN"

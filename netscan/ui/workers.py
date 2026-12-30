@@ -115,7 +115,7 @@ class UpdateCheckWorker(QThread):
 
     def run(self) -> None:
         try:
-            info = check_latest_release(self.current_version, timeout=6.0)
+            info = check_latest_release(self.current_version, timeout=8.0)
             self.update_checked.emit(info, self.manual)
         except Exception as e:
             self.check_failed.emit(str(e), self.manual)

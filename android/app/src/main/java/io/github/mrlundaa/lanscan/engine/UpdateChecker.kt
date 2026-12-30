@@ -46,8 +46,9 @@ object UpdateChecker {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(API_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = 8000
+                readTimeout = 8000
+                instanceFollowRedirects = true
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "LANsCAN-Android/$currentVersion")

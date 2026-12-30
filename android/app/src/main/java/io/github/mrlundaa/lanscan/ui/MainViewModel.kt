@@ -24,6 +24,7 @@ import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -117,6 +118,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AppPreferences(application)
     private val scanner = LanScanner(application)
     private var scanJob: Job? = null
+    private var lastUpdateCheckSuccessMs: Long = 0L
+    private var lastUpdateCheckAttemptMs: Long = 0L
 
     private val _state = MutableStateFlow(
         MainUiState(
@@ -133,8 +136,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshNetworkEnv()
         if (BuildConfig.ALLOW_SELF_UPDATE && prefs.autoCheckUpdates) {
-            checkForUpdates(manual = false)
+            checkForUpdatesIfStale(initialDelayMs = 800L)
         }
+    }
+
+    /** Called when the Activity returns to foreground (handles warm resumes where ViewModel.init does not re-run). */
+    fun onAppResumed() {
+        refreshNetworkEnv()
+        if (BuildConfig.ALLOW_SELF_UPDATE && prefs.autoCheckUpdates) {
+            checkForUpdatesIfStale(initialDelayMs = 400L)
+        }
+    }
+
+    fun checkForUpdatesIfStale(
+        minSuccessIntervalMs: Long = 15L * 60L * 1000L,
+        initialDelayMs: Long = 0L
+    ) {
+        if (!BuildConfig.ALLOW_SELF_UPDATE) return
+        val now = System.currentTimeMillis()
+        // Debounce rapid lifecycle events within 15 seconds
+        if (now - lastUpdateCheckAttemptMs < 15_000L) return
+        // Re-check if previous check never succeeded or is older than minSuccessIntervalMs
+        if (lastUpdateCheckSuccessMs > 0L && (now - lastUpdateCheckSuccessMs) < minSuccessIntervalMs) return
+        checkForUpdates(manual = false, initialDelayMs = initialDelayMs)
     }
 
     fun refreshNetworkEnv() {
@@ -227,12 +251,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(autoCheckUpdates = enabled) }
     }
 
-    fun checkForUpdates(manual: Boolean = true) {
+    fun checkForUpdates(manual: Boolean = true, initialDelayMs: Long = 0L) {
         if (!BuildConfig.ALLOW_SELF_UPDATE) return
         if (_state.value.checkingUpdates) return
+        lastUpdateCheckAttemptMs = System.currentTimeMillis()
         _state.update { it.copy(checkingUpdates = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val info = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            var info = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            // Retry once automatically on transient startup/resume network hiccups
+            if (info == null && !manual) {
+                delay(4000L)
+                info = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            }
+            if (info != null) {
+                lastUpdateCheckSuccessMs = System.currentTimeMillis()
+            }
             _state.update { st ->
                 if (info == null) {
                     st.copy(
@@ -241,16 +275,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else if (info.hasUpdate) {
                     val skipped = prefs.skippedUpdateVersion
+                    val isNewerThanShown = st.availableUpdate?.latestVersion != info.latestVersion
+                    val shouldDismiss = !manual && (skipped == info.latestVersion || (!isNewerThanShown && st.updateBannerDismissed))
                     st.copy(
                         checkingUpdates = false,
                         availableUpdate = info,
-                        updateBannerDismissed = !manual && skipped == info.latestVersion,
+                        updateBannerDismissed = shouldDismiss,
                         toastMessage = if (manual) "Update available: LANsCAN v${info.latestVersion}" else st.toastMessage
                     )
                 } else {
                     st.copy(
                         checkingUpdates = false,
                         availableUpdate = null,
+                        updateBannerDismissed = false,
                         toastMessage = if (manual) "You're up to date (v${BuildConfig.VERSION_NAME})" else st.toastMessage
                     )
                 }

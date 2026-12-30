@@ -75,6 +75,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -82,6 +83,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,10 +112,23 @@ import io.github.mrlundaa.lanscan.ui.theme.contrastOn
 fun LanScanApp(vm: MainViewModel) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Settings
     var preferredDetailTab by remember { mutableIntStateOf(0) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+
+    // Re-check network & updates whenever the user opens/resumes the app from background
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.toastMessage, state.errorMessage) {
         val msg = state.errorMessage ?: state.toastMessage
@@ -180,6 +197,15 @@ fun LanScanApp(vm: MainViewModel) {
                     }
                 },
                 actions = {
+                    if (BuildConfig.ALLOW_SELF_UPDATE && state.availableUpdate != null) {
+                        IconButton(onClick = { showUpdateDialog = true }) {
+                            Icon(
+                                Icons.Default.SystemUpdate,
+                                contentDescription = "Update Available",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     IconButton(onClick = {
                         val next = when (state.themeMode) {
                             ThemeMode.SYSTEM -> ThemeMode.DARK
@@ -255,35 +281,119 @@ fun LanScanApp(vm: MainViewModel) {
                 }
             }
 
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                when (activeTab) {
-                    0 -> HostsWorkspace(
-                        state = state,
-                        vm = vm,
-                        isTablet = isTablet,
-                        context = context,
-                        preferredDetailTab = preferredDetailTab,
-                        onSelectHostFromList = { ip ->
-                            preferredDetailTab = 0
-                            vm.selectHost(ip)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                // Global Update Available Banner (visible across Hosts, Health, and Settings tabs)
+                val upd = state.availableUpdate
+                if (BuildConfig.ALLOW_SELF_UPDATE && upd != null && !state.updateBannerDismissed) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Update available: v${upd.latestVersion}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(
+                                    "Installed: v${BuildConfig.VERSION_NAME} · Tap to view & download",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = { showUpdateDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("Update", fontSize = 11.5.sp)
+                            }
+                            TextButton(
+                                onClick = { vm.dismissUpdateBanner(skipVersion = false) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("Later", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+                if (showUpdateDialog && upd != null) {
+                    AlertDialog(
+                        onDismissRequest = { showUpdateDialog = false },
+                        title = { Text("LANsCAN v${upd.latestVersion} Available", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(
+                                Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Installed: v${BuildConfig.VERSION_NAME} → Latest: v${upd.latestVersion}" +
+                                        if (upd.publishedAt.isNotBlank()) " (${upd.publishedAt})" else "",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (upd.notes.isNotBlank()) {
+                                    Surface(tonalElevation = 2.dp, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Text(upd.notes.take(1000), fontSize = 11.5.sp, modifier = Modifier.padding(8.dp))
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                showUpdateDialog = false
+                                openUrl(context, upd.apkDownloadUrl)
+                            }) {
+                                Text(if (upd.assetName.isNotBlank()) "Download APK" else "Open Release")
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = {
+                                    showUpdateDialog = false
+                                    vm.dismissUpdateBanner(skipVersion = true)
+                                }) { Text("Skip") }
+                                TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                            }
                         }
                     )
-                    1 -> HealthDashboardScreen(
-                        state = state,
-                        vm = vm,
-                        onJumpToHost = { ip, focusSecurity ->
-                            preferredDetailTab = if (focusSecurity) 1 else 0
-                            vm.selectHost(ip)
-                            activeTab = 0
-                        },
-                        onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
-                    )
-                    2 -> SettingsAndSupportScreen(
-                        state = state,
-                        vm = vm,
-                        onOpenUrl = { openUrl(context, it) },
-                        onShareMd = { shareText(context, "LANsCAN Report", vm.exportMarkdown()) }
-                    )
+                }
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (activeTab) {
+                        0 -> HostsWorkspace(
+                            state = state,
+                            vm = vm,
+                            isTablet = isTablet,
+                            context = context,
+                            preferredDetailTab = preferredDetailTab,
+                            onSelectHostFromList = { ip ->
+                                preferredDetailTab = 0
+                                vm.selectHost(ip)
+                            }
+                        )
+                        1 -> HealthDashboardScreen(
+                            state = state,
+                            vm = vm,
+                            onJumpToHost = { ip, focusSecurity ->
+                                preferredDetailTab = if (focusSecurity) 1 else 0
+                                vm.selectHost(ip)
+                                activeTab = 0
+                            },
+                            onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
+                        )
+                        2 -> SettingsAndSupportScreen(
+                            state = state,
+                            vm = vm,
+                            onOpenUrl = { openUrl(context, it) },
+                            onShareMd = { shareText(context, "LANsCAN Report", vm.exportMarkdown()) }
+                        )
+                    }
                 }
             }
         }
@@ -355,89 +465,6 @@ private fun HostsWorkspace(
                     Text(state.progressMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        }
-
-        // ---- Update Available Notification Banner (FOSS builds only) ----
-        val upd = state.availableUpdate
-        var showUpdateDialog by remember { mutableStateOf(false) }
-        if (BuildConfig.ALLOW_SELF_UPDATE && upd != null && !state.updateBannerDismissed) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Update available: v${upd.latestVersion}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        Text(
-                            "Installed: v${BuildConfig.VERSION_NAME} · Tap to view & download",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Button(
-                        onClick = { showUpdateDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Text("Update", fontSize = 11.5.sp)
-                    }
-                    TextButton(
-                        onClick = { vm.dismissUpdateBanner(skipVersion = false) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Text("Later", fontSize = 11.5.sp)
-                    }
-                }
-            }
-        }
-        if (showUpdateDialog && upd != null) {
-            AlertDialog(
-                onDismissRequest = { showUpdateDialog = false },
-                title = { Text("LANsCAN v${upd.latestVersion} Available", fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(
-                        Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "Installed: v${BuildConfig.VERSION_NAME} → Latest: v${upd.latestVersion}" +
-                                if (upd.publishedAt.isNotBlank()) " (${upd.publishedAt})" else "",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (upd.notes.isNotBlank()) {
-                            Surface(tonalElevation = 2.dp, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Text(upd.notes.take(1000), fontSize = 11.5.sp, modifier = Modifier.padding(8.dp))
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        showUpdateDialog = false
-                        openUrl(context, upd.apkDownloadUrl)
-                    }) {
-                        Text(if (upd.assetName.isNotBlank()) "Download APK" else "Open Release")
-                    }
-                },
-                dismissButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = {
-                            showUpdateDialog = false
-                            vm.dismissUpdateBanner(skipVersion = true)
-                        }) { Text("Skip") }
-                        TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
-                    }
-                }
-            )
         }
 
         // ---- Color-Coded Granular Category Filter Chips (17 built-in + custom) ----
