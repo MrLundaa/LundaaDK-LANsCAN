@@ -13,6 +13,7 @@ import io.github.mrlundaa.lanscan.engine.SnmpTelemetry
 import io.github.mrlundaa.lanscan.engine.SpeedTest
 import io.github.mrlundaa.lanscan.engine.SpyCheck
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
+import io.github.mrlundaa.lanscan.engine.WatchdogJobService
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
 import io.github.mrlundaa.lanscan.engine.WifiHeatmap
 import io.github.mrlundaa.lanscan.model.DeviceCategory
@@ -864,5 +865,14 @@ class LanScanUnitTests {
         assertTrue(7860 in LanScanner.CURATED_PORTS)
         assertFalse(515 in LanScanner.CURATED_PORTS)
         for (p in 9100..9107) assertFalse(p in LanScanner.CURATED_PORTS)
+    }
+
+    @Test
+    fun wave6_watchdogQuietHours_handlesSameDayAndOvernightWrap() {
+        assertTrue(WatchdogJobService.isInQuietHours("02:00", "04:00", 3, 15))
+        assertFalse(WatchdogJobService.isInQuietHours("02:00", "04:00", 14, 0))
+        assertTrue(WatchdogJobService.isInQuietHours("23:00", "06:00", 23, 45))
+        assertTrue(WatchdogJobService.isInQuietHours("23:00", "06:00", 5, 30))
+        assertFalse(WatchdogJobService.isInQuietHours("23:00", "06:00", 12, 0))
     }
 }

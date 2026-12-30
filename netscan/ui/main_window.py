@@ -44,6 +44,7 @@ from ..exporters import export_csv, export_executive_html, export_json, export_m
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
 from ..security import evaluate_host_security
+from ..config_backup import DEVICE_CONFIG_PROFILES, backup_device_config_ssh
 from ..passive_sensor import PassiveTrafficSensor
 from ..ssh_inspector import (
     format_custom_command,
@@ -74,6 +75,7 @@ from .switch_panel_dialog import SwitchPanelDialog
 from .timeline_dialog import TimelineDialog
 from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
+from .enterprise_dialog import EnterpriseMonitorDialog
 from .heatmap_dialog import WifiHeatmapDialog
 from .wifi_dialog import WifiAnalyzerDialog
 from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
@@ -448,6 +450,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("Visual Switch Front-Panel (SNMPv2c/v3 & PoE)...", lambda: self._on_open_switch_panel(""))
         tools_menu.addAction("Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer...", self._on_open_wifi_analyzer)
         tools_menu.addAction("2D Wi-Fi Floorplan Signal Heatmap Painter...", self._on_open_wifi_heatmap)
+        tools_menu.addAction("Enterprise Monitor (mDNS / Syslog / Traps / NetFlow / AD / Quiet Hours)...", self._on_open_enterprise_monitor)
         tools_menu.addAction("Network Event Timeline & Uptime History...", self._on_open_timeline)
         self.passive_sensor_action = tools_menu.addAction("Start Real-Time Passive Traffic Sensor (Zero-Packet)")
         self.passive_sensor_action.triggered.connect(self._on_toggle_passive_sensor)
@@ -735,6 +738,7 @@ class MainWindow(QMainWindow):
         self.detail_panel.ssh_inspect_requested.connect(self._on_ssh_inspect_host)
         self.detail_panel.win_inspect_requested.connect(self._on_win_inspect_host)
         self.detail_panel.remote_power_requested.connect(self._on_remote_power_host)
+        self.detail_panel.config_backup_requested.connect(self._on_config_backup_host)
         self.detail_panel.switch_panel_requested.connect(lambda h: self._on_open_switch_panel(h.ip))
         self.detail_panel.custom_action_requested.connect(self._on_custom_action_host)
         self.detail_panel.rdp_requested.connect(self._launch_rdp)
@@ -1927,6 +1931,54 @@ class MainWindow(QMainWindow):
     def _on_open_wifi_heatmap(self) -> None:
         dlg = WifiHeatmapDialog(parent=self)
         dlg.exec()
+
+    def _on_open_enterprise_monitor(self) -> None:
+        dlg = EnterpriseMonitorDialog(
+            hosts=self.hosts,
+            storage=self.storage,
+            on_hosts_enriched=lambda: self.model.layoutChanged.emit(),
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_config_backup_host(self, host: HostRecord) -> None:
+        prof_keys = list(DEVICE_CONFIG_PROFILES.keys())
+        labels = [DEVICE_CONFIG_PROFILES[k][0] for k in prof_keys]
+        picked, ok = QInputDialog.getItem(
+            self,
+            f"Config Backup & Drift Diff — {host.ip}",
+            f"Choose device profile for {host.display_name()} ({host.ip}:{host.ssh_port()}):",
+            labels,
+            0,
+            False,
+        )
+        if not ok or not picked:
+            return
+        prof = prof_keys[labels.index(picked)]
+        user, ok2 = QInputDialog.getText(
+            self,
+            "SSH Username (Key Auth)",
+            f"SSH username for {host.ip} (uses ssh-agent keys, zero stored passwords):",
+            text=os.environ.get("USER") or os.environ.get("USERNAME") or "admin",
+        )
+        if not ok2:
+            return
+        self.status_bar.showMessage(f"Backing up config from {host.ip} ({prof})...", 4000)
+        QApplication.processEvents()
+        res = backup_device_config_ssh(host.ip, profile=prof, username=user.strip(), port=host.ssh_port())
+        if res.get("error"):
+            QMessageBox.warning(self, "Config Backup Failed", str(res["error"]))
+            return
+        drift = (
+            f"DRIFT DETECTED vs {res['previous_file']}:\n\n{res['diff'][:2500]}"
+            if res.get("changed_from_previous")
+            else ("No configuration drift since previous backup." if res.get("previous_file") else "Initial baseline snapshot saved.")
+        )
+        QMessageBox.information(
+            self,
+            f"Config Backup Saved — {host.ip}",
+            f"Saved: {res['path']}\nSize : {res['bytes']:,} bytes ({res['lines']} lines)\n\n{drift}",
+        )
 
     def _on_toggle_passive_sensor(self) -> None:
         sensor = getattr(self, "_passive_sensor", None)

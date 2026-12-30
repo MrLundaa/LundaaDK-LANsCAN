@@ -158,6 +158,46 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional Bearer token for authenticating to --sync-to Hub.",
     )
     cli.add_argument(
+        "--syslog-port",
+        type=int,
+        default=0,
+        help="Enable built-in Syslog UDP receiver inside --web (e.g. 5514 or 514).",
+    )
+    cli.add_argument(
+        "--trap-port",
+        type=int,
+        default=0,
+        help="Enable built-in SNMP Trap UDP receiver inside --web (e.g. 1162 or 162).",
+    )
+    cli.add_argument(
+        "--netflow-port",
+        type=int,
+        default=0,
+        help="Enable NetFlow v5 UDP bandwidth collector inside --web (e.g. 2055).",
+    )
+    cli.add_argument(
+        "--sflow-port",
+        type=int,
+        default=0,
+        help="Enable sFlow v5 UDP bandwidth collector inside --web (e.g. 6343).",
+    )
+    cli.add_argument(
+        "--report-schedule",
+        choices=("", "hourly", "daily", "weekly"),
+        default="",
+        help="Auto-generate scheduled Executive HTML/JSON audit reports inside --web.",
+    )
+    cli.add_argument(
+        "--report-dir",
+        default="",
+        help="Directory for scheduled reports (default: ~/.config/netscan/scheduled_reports).",
+    )
+    cli.add_argument("--smtp-host", default="", help="Optional SMTP host for emailing scheduled reports.")
+    cli.add_argument("--smtp-port", type=int, default=587, help="SMTP port (default: 587).")
+    cli.add_argument("--smtp-user", default="", help="Optional SMTP username.")
+    cli.add_argument("--smtp-pass", default="", help="Optional SMTP password.")
+    cli.add_argument("--smtp-to", default="", help="Optional recipient email for scheduled reports.")
+    cli.add_argument(
         "--mcp",
         action="store_true",
         help="Run the local Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.",
@@ -282,6 +322,13 @@ def run_cli(args: argparse.Namespace) -> int:
 
     if args.web:
         from .web_server import WebAgentState, create_web_server
+        smtp_cfg = {
+            "host": args.smtp_host,
+            "port": args.smtp_port,
+            "user": args.smtp_user,
+            "password": args.smtp_pass,
+            "to": args.smtp_to,
+        } if args.smtp_host and args.smtp_to else None
         agent = WebAgentState(
             storage=storage,
             target_range=args.target,
@@ -293,6 +340,13 @@ def run_cli(args: argparse.Namespace) -> int:
             sync_to=args.sync_to,
             site_name=args.site_name,
             sync_token=args.sync_token,
+            syslog_port=args.syslog_port,
+            trap_port=args.trap_port,
+            netflow_port=args.netflow_port,
+            sflow_port=args.sflow_port,
+            report_schedule=args.report_schedule,
+            report_dir=args.report_dir,
+            smtp_config=smtp_cfg,
         )
         httpd = create_web_server(agent, host=args.host, port=args.port)
         agent.start_background_loop()

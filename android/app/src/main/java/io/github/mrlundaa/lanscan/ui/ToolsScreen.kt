@@ -519,7 +519,7 @@ private fun NetToolsTab(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("DNS + Mail", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN & WAN Speed", "Wi-Fi & Heatmap").forEachIndexed { idx, lbl ->
+            listOf("DNS + Mail", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN & WAN Speed", "Wi-Fi & Heatmap", "mDNS Explorer").forEachIndexed { idx, lbl ->
                 FilterChip(selected = toolMode == idx, onClick = { toolMode = idx }, label = { Text(lbl, fontSize = 12.sp) })
             }
         }
@@ -962,6 +962,47 @@ private fun NetToolsTab(
                             }
                         }
                         Text("Walk room-to-room and tap your position on the floorplan grid above to pin live Wi-Fi dBm (vendor-neutral — works with any router/AP).", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            7 -> {
+                var mdnsFilter by remember { mutableStateOf("") }
+                val entries = remember(state.hosts, mdnsFilter) {
+                    val q = mdnsFilter.trim().lowercase()
+                    buildList {
+                        for (h in state.hosts) {
+                            val txtSummary = h.mdnsTxt.entries.take(8).joinToString(", ") { "${it.key}=${it.value}" }
+                            val svcs = if (h.mdnsServices.isNotEmpty()) h.mdnsServices else if (h.mdnsHosts.isNotEmpty()) listOf("mDNS Host (${h.mdnsHosts.first()})") else emptyList()
+                            for (svc in svcs) {
+                                val blob = "$svc ${h.displayName()} ${h.ip} $txtSummary".lowercase()
+                                if (q.isBlank() || q in blob) {
+                                    add(Triple(svc, "${h.displayName()} (${h.ip})", txtSummary))
+                                }
+                            }
+                        }
+                    }.sortedBy { it.first.lowercase() }
+                }
+                OutlinedTextField(
+                    value = mdnsFilter,
+                    onValueChange = { mdnsFilter = it },
+                    label = { Text("Filter mDNS / Bonjour services (_airplay, _matter, _http...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("${entries.size} advertised Bonjour / mDNS service(s) across ${state.hosts.size} hosts", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (entries.isEmpty()) {
+                    Card(shape = RoundedCornerShape(10.dp)) {
+                        Text("Run a LAN scan first to browse all advertised Bonjour / mDNS services and TXT records.", fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+                    }
+                } else {
+                    entries.take(80).forEach { (svc, hostLbl, txt) ->
+                        Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(svc, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                Text(hostLbl, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                if (txt.isNotBlank()) Text(txt, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
                 }
             }

@@ -1,25 +1,86 @@
-"""Continuous Watchdog Engine, Diff Evaluator, & Webhook Alerter (Discord/Slack/ntfy/Gotify/JSON)."""
+"""Continuous Watchdog Engine, Maintenance Windows, Diff Evaluator, & Webhook Alerter (Discord/Slack/ntfy/Gotify/JSON)."""
 
 from __future__ import annotations
 
+import datetime
 import json
+import time
 import urllib.request
 from typing import Any
 
 from .models import HostRecord
 
 
+def _parse_hhmm(hhmm: str) -> int | None:
+    parts = (hhmm or "").strip().split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        h, m = int(parts[0]), int(parts[1])
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except ValueError:
+        pass
+    return None
+
+
+def is_in_quiet_hours(
+    start_hhmm: str,
+    end_hhmm: str,
+    now_dt: datetime.datetime | None = None,
+) -> bool:
+    """Return True if current local time falls inside the configured quiet window (supports overnight wrap e.g. 23:00-06:00)."""
+    s = _parse_hhmm(start_hhmm)
+    e = _parse_hhmm(end_hhmm)
+    if s is None or e is None or s == e:
+        return False
+    dt = now_dt or datetime.datetime.now()
+    cur = dt.hour * 60 + dt.minute
+    if s < e:
+        return s <= cur < e
+    return cur >= s or cur < e
+
+
+def is_host_snoozed(
+    host_ip: str,
+    host_mac: str,
+    snoozed_map: dict[str, float] | None,
+    now_ts: float | None = None,
+) -> bool:
+    """Return True if this host IP or MAC is currently inside an active maintenance snooze window."""
+    if not snoozed_map:
+        return False
+    ts = now_ts if now_ts is not None else time.time()
+    for key in (host_ip.strip().lower(), (host_mac or "").strip().lower()):
+        if not key:
+            continue
+        until = snoozed_map.get(key)
+        if until is not None and float(until) > ts:
+            return True
+    return False
+
+
 def evaluate_watchdog_alerts(
     current_hosts: list[HostRecord],
     previous_hosts: list[HostRecord] | None = None,
+    snoozed_hosts: dict[str, float] | None = None,
+    quiet_start: str = "",
+    quiet_end: str = "",
+    quiet_enabled: bool = False,
+    now_dt: datetime.datetime | None = None,
 ) -> list[dict[str, str]]:
-    """Detect actionable Watchdog alerts: new guests, MAC changes/ARP spoofing, high-risk threats, shadow routers, & UPnP WAN forwards."""
+    """Detect actionable Watchdog alerts, respecting per-host maintenance snoozes & global quiet hours."""
+    if quiet_enabled and is_in_quiet_hours(quiet_start, quiet_end, now_dt=now_dt):
+        return []
     alerts: list[dict[str, str]] = []
     online = [h for h in current_hosts if h.diff_status != "offline"]
     prev_by_ip = {h.ip: h for h in (previous_hosts or []) if h.diff_status != "offline"}
     prev_macs = {h.mac.lower() for h in (previous_hosts or []) if h.mac}
+    now_ts = (now_dt.timestamp() if now_dt else time.time())
 
     for h in online:
+        if is_host_snoozed(h.ip, h.mac, snoozed_hosts, now_ts=now_ts):
+            continue
         # 1) New unknown host joined
         if previous_hosts and h.ip not in prev_by_ip and (not h.mac or h.mac.lower() not in prev_macs):
             alerts.append({

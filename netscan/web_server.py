@@ -26,13 +26,17 @@ from typing import Any
 from . import __app_name__, __version__
 from .engine import NetworkScanner
 from .exporters import _build_topology_svg, compute_security_grade
+from .flow_collector import FlowTopTalkersCollector
 from .models import HostRecord, ScanConfig
 from .network_env import detect_interfaces
 from .passive_sensor import PassiveTrafficSensor
+from .prometheus_exporter import render_prometheus_metrics
+from .report_scheduler import ReportScheduler
 from .security import analyze_network_health
 from .storage import StorageManager
+from .trap_syslog import SyslogAndTrapReceiver
 from .wan_diagnostics import IspOutageMonitor
-from .watchdog import evaluate_watchdog_alerts, send_webhook_alert
+from .watchdog import evaluate_watchdog_alerts, is_in_quiet_hours, send_webhook_alert
 
 
 def push_sync_snapshot(
@@ -84,6 +88,13 @@ class WebAgentState:
         sync_to: str = "",
         site_name: str = "",
         sync_token: str = "",
+        syslog_port: int = 0,
+        trap_port: int = 0,
+        netflow_port: int = 0,
+        sflow_port: int = 0,
+        report_schedule: str = "",
+        report_dir: str = "",
+        smtp_config: dict[str, Any] | None = None,
     ) -> None:
         self.storage = storage
         self.target_range = target_range
@@ -105,6 +116,9 @@ class WebAgentState:
         self._stop_event = threading.Event()
         self.passive_sensor: PassiveTrafficSensor | None = None
         self.isp_monitor: IspOutageMonitor | None = None
+        self.trap_receiver: SyslogAndTrapReceiver | None = None
+        self.flow_collector: FlowTopTalkersCollector | None = None
+        self.report_scheduler: ReportScheduler | None = None
 
         # Load remembered baseline immediately so dashboard has data before first scan completes
         ifaces = detect_interfaces()
@@ -125,6 +139,52 @@ class WebAgentState:
             )
         if self.enable_isp_monitor:
             self.isp_monitor = IspOutageMonitor(on_transition=self._on_isp_transition)
+        if syslog_port > 0 or trap_port > 0:
+            self.trap_receiver = SyslogAndTrapReceiver(
+                syslog_port=syslog_port,
+                trap_port=trap_port,
+                on_alert=self._on_trap_or_syslog_alert,
+            )
+        if netflow_port > 0 or sflow_port > 0:
+            self.flow_collector = FlowTopTalkersCollector(
+                netflow_port=netflow_port,
+                sflow_port=sflow_port,
+            )
+        if report_schedule:
+            self.report_scheduler = ReportScheduler(
+                schedule=report_schedule,
+                get_hosts_fn=self._snapshot_for_report,
+                output_dir=report_dir or None,
+                smtp_config=smtp_config,
+            )
+
+    def _snapshot_for_report(self) -> tuple[list[HostRecord], str, str]:
+        with self.lock:
+            return list(self.hosts), self.resolved_target, self.gateway_ip
+
+    def _in_quiet_window(self) -> bool:
+        m = self.storage.get_maintenance_config()
+        return bool(m.get("quiet_enabled")) and is_in_quiet_hours(str(m.get("quiet_start") or ""), str(m.get("quiet_end") or ""))
+
+    def _on_trap_or_syslog_alert(self, rec: dict[str, Any]) -> None:
+        sev = str(rec.get("severity", "low")).lower()
+        if sev in ("critical", "high"):
+            self.storage.append_custom_timeline_event(
+                event_type=str(rec.get("kind", "SYSLOG")),
+                severity=sev,
+                ip=str(rec.get("src_ip", "")),
+                name=str(rec.get("source_tag") or rec.get("trap_name") or rec.get("src_ip", "")),
+                detail=str(rec.get("message", "")),
+                network=self.resolved_target,
+            )
+            wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
+            if wh_url and not self._in_quiet_window():
+                send_webhook_alert(
+                    wh_url,
+                    f"LANsCAN {rec.get('kind')} Alert — {rec.get('src_ip')}",
+                    [f"• {rec.get('message')}"],
+                    sev,
+                )
 
     def _on_passive_event(self, ev: dict[str, Any]) -> None:
         self.storage.append_custom_timeline_event(
@@ -207,7 +267,15 @@ class WebAgentState:
 
             wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
             if wh_url and baseline:
-                alerts = evaluate_watchdog_alerts(results, baseline)
+                mcfg = self.storage.get_maintenance_config()
+                alerts = evaluate_watchdog_alerts(
+                    results,
+                    baseline,
+                    snoozed_hosts=mcfg.get("snoozed_hosts"),
+                    quiet_start=str(mcfg.get("quiet_start") or ""),
+                    quiet_end=str(mcfg.get("quiet_end") or ""),
+                    quiet_enabled=bool(mcfg.get("quiet_enabled")),
+                )
                 if alerts:
                     lines = [f"• {a['title']} ({a['detail']})" for a in alerts[:12]]
                     sev = "critical" if any(a["severity"] == "critical" for a in alerts) else "high"
@@ -241,6 +309,12 @@ class WebAgentState:
             self.passive_sensor.start()
         if self.isp_monitor:
             self.isp_monitor.start()
+        if self.trap_receiver:
+            self.trap_receiver.start()
+        if self.flow_collector:
+            self.flow_collector.start()
+        if self.report_scheduler:
+            self.report_scheduler.start()
 
         def _loop() -> None:
             self.run_scan_once()
@@ -257,6 +331,12 @@ class WebAgentState:
             self.passive_sensor.stop()
         if self.isp_monitor:
             self.isp_monitor.stop()
+        if self.trap_receiver:
+            self.trap_receiver.stop()
+        if self.flow_collector:
+            self.flow_collector.stop()
+        if self.report_scheduler:
+            self.report_scheduler.stop()
 
 
 def build_web_dashboard_html(state: WebAgentState) -> str:
@@ -444,6 +524,31 @@ def create_web_server(
                 self._send_json(state.passive_sensor.status_dict() if state.passive_sensor else {"running": False})
             elif path == "/api/isp":
                 self._send_json(state.isp_monitor.status_dict() if state.isp_monitor else {"running": False})
+            elif path == "/metrics":
+                with state.lock:
+                    hosts = list(state.hosts)
+                    tgt = state.resolved_target
+                prom_text = render_prometheus_metrics(
+                    hosts=hosts,
+                    target_range=tgt,
+                    uptimes=state.storage.get_host_uptime_map(tgt),
+                    passive_status=state.passive_sensor.status_dict() if state.passive_sensor else None,
+                    isp_status=state.isp_monitor.status_dict() if state.isp_monitor else None,
+                    remote_sites=state.storage.list_remote_sites(),
+                    trap_syslog_stats=state.trap_receiver.status_dict() if state.trap_receiver else None,
+                    flow_top_talkers=state.flow_collector.get_top_talkers(25) if state.flow_collector else None,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(prom_text)))
+                self.end_headers()
+                self.wfile.write(prom_text)
+            elif path == "/api/alerts-stream":
+                self._send_json(state.trap_receiver.status_dict() if state.trap_receiver else {"running": False, "recent": []})
+            elif path == "/api/flows":
+                self._send_json(state.flow_collector.status_dict() if state.flow_collector else {"running": False, "top_talkers": []})
+            elif path == "/api/reports":
+                self._send_json(state.report_scheduler.status_dict() if state.report_scheduler else {"running": False})
             elif path == "/api/nodes":
                 self._send_json(state.storage.list_remote_sites())
             else:

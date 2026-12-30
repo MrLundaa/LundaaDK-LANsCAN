@@ -47,6 +47,18 @@ class AppPreferences(context: Context) {
         get() = prefs.getInt("disclaimer_accepted_version", 0)
         set(value) = prefs.edit().putInt("disclaimer_accepted_version", value).apply()
 
+    var quietHoursEnabled: Boolean
+        get() = prefs.getBoolean("quiet_hours_enabled", false)
+        set(value) = prefs.edit().putBoolean("quiet_hours_enabled", value).apply()
+
+    var quietHoursStart: String
+        get() = prefs.getString("quiet_hours_start", "02:00") ?: "02:00"
+        set(value) = prefs.edit().putString("quiet_hours_start", value.trim().ifBlank { "02:00" }).apply()
+
+    var quietHoursEnd: String
+        get() = prefs.getString("quiet_hours_end", "04:00") ?: "04:00"
+        set(value) = prefs.edit().putString("quiet_hours_end", value.trim().ifBlank { "04:00" }).apply()
+
     fun getAnnotation(key: String): HostAnnotation {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
         return try {

@@ -876,3 +876,42 @@ class StorageManager:
     def save_custom_actions(self, actions: list[dict[str, str]]) -> None:
         self.settings["custom_actions"] = actions
         self.save_settings()
+
+    # ------------------------------------------------------------------
+    # Maintenance Windows & Alert Quiet Hours
+    # ------------------------------------------------------------------
+    def get_maintenance_config(self) -> dict[str, Any]:
+        raw = self.settings.get("maintenance")
+        if not isinstance(raw, dict):
+            raw = {}
+        snoozed = raw.get("snoozed_hosts")
+        if not isinstance(snoozed, dict):
+            snoozed = {}
+        return {
+            "quiet_enabled": bool(raw.get("quiet_enabled", False)),
+            "quiet_start": str(raw.get("quiet_start") or "02:00"),
+            "quiet_end": str(raw.get("quiet_end") or "04:00"),
+            "snoozed_hosts": {str(k).lower(): float(v) for k, v in snoozed.items()},
+        }
+
+    def save_maintenance_config(self, cfg: dict[str, Any]) -> None:
+        self.settings["maintenance"] = {
+            "quiet_enabled": bool(cfg.get("quiet_enabled", False)),
+            "quiet_start": str(cfg.get("quiet_start") or "02:00"),
+            "quiet_end": str(cfg.get("quiet_end") or "04:00"),
+            "snoozed_hosts": dict(cfg.get("snoozed_hosts") or {}),
+        }
+        self.save_settings()
+
+    def snooze_host_alerts(self, host_key: str, minutes: int) -> float:
+        import time as _t
+        cfg = self.get_maintenance_config()
+        key = (host_key or "").strip().lower()
+        until = _t.time() + max(0, int(minutes)) * 60.0
+        if key:
+            if minutes <= 0:
+                cfg["snoozed_hosts"].pop(key, None)
+            else:
+                cfg["snoozed_hosts"][key] = until
+            self.save_maintenance_config(cfg)
+        return until

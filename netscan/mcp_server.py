@@ -90,6 +90,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["domain"],
         },
     },
+    {
+        "name": "get_prometheus_metrics",
+        "description": "Export current LANsCAN inventory & security posture in Prometheus / OpenMetrics text format.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -189,6 +194,10 @@ def handle_mcp_request(req: dict[str, Any], storage: StorageManager | None = Non
                 smtp_h = str(args.get("smtp_host") or "")
                 smtp_res = check_smtp_starttls(smtp_h, int(args.get("smtp_port") or 587)) if smtp_h else None
                 payload = {"dkim": dkim, "smtp": smtp_res}
+            elif name == "get_prometheus_metrics":
+                from .prometheus_exporter import render_prometheus_metrics
+                hosts = _load_latest_hosts(st)
+                payload = render_prometheus_metrics(hosts, remote_sites=st.list_remote_sites())
             else:
                 return {
                     "jsonrpc": "2.0",

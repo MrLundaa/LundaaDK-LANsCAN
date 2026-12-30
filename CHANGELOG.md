@@ -7,6 +7,26 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.4.0] - 2026-12-30
+
+### Major Release — Prometheus `/metrics` & Grafana Dashboard, Syslog/SNMP Trap Receiver, NetFlow/sFlow Top-Talkers, Config Backup & Drift Diff, Maintenance Quiet Hours, Scheduled Reports, mDNS Explorer & AD/LDAP Enrichment
+
+#### Added
+- **Prometheus `/metrics` Exporter & Grafana Dashboard (`netscan/prometheus_exporter.py`, `packaging/grafana/lanscan_grafana_dashboard.json`):**
+  - Zero-config OpenMetrics/Prometheus endpoint on `--web` (`GET /metrics`) and MCP (`get_prometheus_metrics`) exporting host counts, security grade score, finding counts by severity, per-host status/RTT/open-ports/uptime %, ISP status, Syslog/Trap counters, and NetFlow bandwidth totals, plus a ready-to-import Grafana JSON dashboard.
+- **Built-In Syslog (RFC 3164/5424) & SNMP Trap (v1/v2c) Receiver (`netscan/trap_syslog.py`):**
+  - Pure-stdlib UDP receiver (`--syslog-port`, `--trap-port`, `GET /api/alerts-stream`, Desktop Enterprise Monitor) capturing real-time switch/router/UPS/NAS alerts (`linkDown`, `authenticationFailure`, hardware faults) directly into the Event Timeline & webhooks.
+- **Opt-In Router / Switch Config Backup & Drift Diff Tracker (`netscan/config_backup.py`, `host_detail.py`, `main_window.py`):**
+  - Pulls running configs via existing SSH keys (`BatchMode=yes`, zero stored passwords) for MikroTik, Cisco IOS, UniFi/EdgeOS, OPNsense/pfSense, and Linux, storing timestamped local snapshots with unified line-by-line drift diffs.
+- **NetFlow v5 (`:2055`) & sFlow v5 (`:6343`) Bandwidth Top-Talkers Collector (`netscan/flow_collector.py`):**
+  - Pure-stdlib UDP flow decoder ranking Top Bandwidth Talkers and active conversations in `--web` (`--netflow-port`, `--sflow-port`, `GET /api/flows`) and Desktop Enterprise Monitor.
+- **Maintenance Windows & Smart Alert Quiet Hours (`watchdog.py`, `storage.py`, `enterprise_dialog.py`, Android `AppPreferences.kt` & `WatchdogJobService.kt`):**
+  - Same-day and overnight Quiet Hours (`23:00–06:00`) plus per-host maintenance snooze (`1h` / `4h` / `24h`) to prevent planned reboot webhook spam.
+- **Scheduled Automated Executive Audit Reports (`netscan/report_scheduler.py`):**
+  - `--report-schedule hourly|daily|weekly` in `--web` auto-saves timestamped Executive HTML & JSON reports locally with optional opt-in SMTP STARTTLS email delivery.
+- **Live mDNS / Bonjour Service Explorer & Opt-In Active Directory / LDAPv3 Enrichment (`netscan/ldap_enrich.py`, `enterprise_dialog.py`, Android `ToolsScreen.kt`):**
+  - Pure-stdlib RFC 4511 LDAPv3 computer query enriching Windows hosts with AD OS, OU, and Description, plus a searchable mDNS / Bonjour TXT service explorer on both Desktop and Android.
+
 ## [1.3.0] - 2026-12-30
 
 ### Major Release — Passive Real-Time Traffic Sensor, SNMPv3 AES-128 & OID Explorer, Windows WinRM Inspector, 2D Wi-Fi Floorplan Heatmap, DHCP Pool Monitor, Multi-Site Sync Nodes, WAN Bufferbloat/ISP Outage & Shadow-AI Audit

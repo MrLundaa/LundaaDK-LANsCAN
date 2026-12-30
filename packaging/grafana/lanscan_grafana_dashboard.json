@@ -1,0 +1,70 @@
+{
+  "title": "LANsCAN — Live LAN Visibility, Security & Telemetry",
+  "uid": "lanscan-overview-v1",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "tags": ["lanscan", "network", "security", "homelab"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Online LAN Hosts",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 5},
+      "targets": [{"expr": "sum(lanscan_hosts_online)", "refId": "A"}]
+    },
+    {
+      "id": 2,
+      "type": "gauge",
+      "title": "Security Posture Score",
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 5},
+      "fieldConfig": {"defaults": {"min": 0, "max": 100, "unit": "percent"}},
+      "targets": [{"expr": "max(lanscan_security_grade_score)", "refId": "A"}]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "High & Critical Findings",
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 5},
+      "targets": [{"expr": "sum(lanscan_security_findings_total{severity=~\"high|critical\"})", "refId": "A"}]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "ISP WAN Online",
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 5},
+      "targets": [{"expr": "lanscan_isp_online", "refId": "A"}]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Online Hosts & Offline Baseline Over Time",
+      "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8},
+      "targets": [
+        {"expr": "lanscan_hosts_online", "legendFormat": "Online", "refId": "A"},
+        {"expr": "lanscan_hosts_offline", "legendFormat": "Offline Baseline", "refId": "B"}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Top Host Latency (ms)",
+      "gridPos": {"x": 12, "y": 5, "w": 12, "h": 8},
+      "targets": [{"expr": "topk(10, lanscan_host_rtt_ms)", "legendFormat": "{{name}} ({{ip}})", "refId": "A"}]
+    },
+    {
+      "id": 7,
+      "type": "barchart",
+      "title": "Hosts by Device Category",
+      "gridPos": {"x": 0, "y": 13, "w": 12, "h": 7},
+      "targets": [{"expr": "lanscan_hosts_by_category", "legendFormat": "{{category}}", "refId": "A"}]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "NetFlow / sFlow Top Bandwidth Talkers (bytes)",
+      "gridPos": {"x": 12, "y": 13, "w": 12, "h": 7},
+      "targets": [{"expr": "topk(10, rate(lanscan_netflow_bytes_total[5m]))", "legendFormat": "{{ip}}", "refId": "A"}]
+    }
+  ]
+}

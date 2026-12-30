@@ -54,6 +54,21 @@ class WatchdogJobService : JobService() {
             js.schedule(info)
         }
 
+        fun isInQuietHours(startHhMm: String, endHhMm: String, hour: Int, minute: Int): Boolean {
+            fun parse(s: String): Int? {
+                val p = s.trim().split(":")
+                if (p.size != 2) return null
+                val h = p[0].toIntOrNull() ?: return null
+                val m = p[1].toIntOrNull() ?: return null
+                return if (h in 0..23 && m in 0..59) h * 60 + m else null
+            }
+            val st = parse(startHhMm) ?: return false
+            val en = parse(endHhMm) ?: return false
+            if (st == en) return false
+            val cur = hour * 60 + minute
+            return if (st < en) cur in st until en else (cur >= st || cur < en)
+        }
+
         fun sendWebhookAlert(webhookUrl: String, title: String, lines: List<String>, severity: String = "high"): Pair<Boolean, String> {
             val url = webhookUrl.trim()
             if (!url.startsWith("http://") && !url.startsWith("https://")) return false to "Invalid URL"
@@ -127,7 +142,14 @@ class WatchdogJobService : JobService() {
                 val hosts = rawHosts.map { h ->
                     HostClassifier.enrich(h, gatewayIp = env.gatewayIp, knownDnsServers = env.dnsServers.toSet(), suppressedKeys = suppressed)
                 }
-                val alerts = evaluateAlerts(hosts, baseline?.hosts.orEmpty().map { it.ip to it.mac })
+                val cal = java.util.Calendar.getInstance()
+                val quiet = prefs.quietHoursEnabled && isInQuietHours(
+                    prefs.quietHoursStart,
+                    prefs.quietHoursEnd,
+                    cal.get(java.util.Calendar.HOUR_OF_DAY),
+                    cal.get(java.util.Calendar.MINUTE)
+                )
+                val alerts = if (quiet) emptyList() else evaluateAlerts(hosts, baseline?.hosts.orEmpty().map { it.ip to it.mac })
                 if (alerts.isNotEmpty()) {
                     val title = "LANsCAN Watchdog: ${alerts.size} network alert(s)"
                     postNotification(title, alerts.take(4).joinToString("\n"))
