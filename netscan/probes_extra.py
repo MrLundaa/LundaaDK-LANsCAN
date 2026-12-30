@@ -133,6 +133,124 @@ def discover_mndp(target_set: set[str], timeout: float = 2.0) -> dict[str, dict[
 
 
 # ------------------------------------------------------------------
+# Broadcast Discovery: iRobot Roomba/Braava (UDP 5678) & Xiaomi/Roborock MiIO (UDP 54321)
+# ------------------------------------------------------------------
+def describe_irobot_sku(sku: str) -> str:
+    s = (sku or "").strip().upper()
+    if not s:
+        return "iRobot Robot Vacuum"
+    if s.startswith(("Y01", "Y05")):
+        fam = "Roomba Combo Essential"
+    elif s.startswith(("C7", "C9")):
+        fam = "Roomba Combo"
+    elif len(s) >= 2 and s[0] == "R" and s[1] in "6789":
+        fam = f"Roomba {s[1]}00 Series"
+    elif len(s) >= 2 and s[0] == "I" and s[1].isdigit():
+        fam = "Roomba i-Series"
+    elif len(s) >= 2 and s[0] == "J" and s[1].isdigit():
+        fam = "Roomba j-Series"
+    elif len(s) >= 2 and s[0] == "S" and s[1].isdigit():
+        fam = "Roomba s-Series"
+    elif s.startswith("M6"):
+        fam = "Braava jet m6"
+    else:
+        fam = "iRobot Roomba"
+    return f"{fam} ({s})"
+
+
+def discover_roomba(target_set: set[str], timeout: float = 1.4) -> dict[str, dict[str, Any]]:
+    """Broadcast iRobot UDP 5678 'irobotmcs' discovery for Roomba & Braava robot vacuums."""
+    results: dict[str, dict[str, Any]] = {}
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.3)
+    try:
+        try:
+            sock.sendto(b"irobotmcs", ("255.255.255.255", 5678))
+        except Exception:
+            pass
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(4096)
+                ip = addr[0]
+                if target_set and ip not in target_set:
+                    continue
+                txt = data.decode("utf-8", errors="ignore").strip()
+                if not txt.startswith("{"):
+                    continue
+                j = json.loads(txt)
+                raw_name = str(j.get("robotname") or "").strip()
+                hostname = str(j.get("hostname") or "").strip()
+                sku = str(j.get("sku") or "").strip()
+                sw = str(j.get("sw") or "").strip()
+                mac = str(j.get("mac") or "").strip().lower()
+                if raw_name or hostname or sku or mac:
+                    model_desc = describe_irobot_sku(sku)
+                    if raw_name and raw_name.lower() != "irobot":
+                        disp = raw_name
+                    elif sku:
+                        disp = model_desc
+                    else:
+                        disp = raw_name or hostname
+                    full_model = f"{model_desc} · fw {sw}" if sw else model_desc
+                    results[ip] = {
+                        "type": "iRobot Vacuum",
+                        "name": disp,
+                        "model": full_model,
+                        "sku": sku,
+                        "sw": sw,
+                        "mac": mac,
+                    }
+            except socket.timeout:
+                continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return results
+
+
+def discover_miio(target_set: set[str], timeout: float = 1.2) -> dict[str, dict[str, Any]]:
+    """Broadcast 32-byte Xiaomi / Roborock / Dreame / Yeelight MiIO hello on UDP 54321."""
+    results: dict[str, dict[str, Any]] = {}
+    hello = b"\x21\x31\x00\x20" + b"\xff" * 28
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.28)
+    try:
+        try:
+            sock.sendto(hello, ("255.255.255.255", 54321))
+        except Exception:
+            pass
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(512)
+                ip = addr[0]
+                if target_set and ip not in target_set:
+                    continue
+                if len(data) >= 32 and data[:2] == b"\x21\x31":
+                    dev_id = struct.unpack("!I", data[8:12])[0]
+                    results[ip] = {
+                        "type": "Xiaomi / Roborock MiIO",
+                        "name": "",
+                        "model": f"MiIO Device (id {dev_id})",
+                    }
+            except socket.timeout:
+                continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return results
+
+
+# ------------------------------------------------------------------
 # Smart Home / AV / IoT Direct APIs (Sonos, Samsung TV, Roku, Hue, NUT UPS)
 # ------------------------------------------------------------------
 def probe_sonos(ip: str) -> dict[str, Any] | None:

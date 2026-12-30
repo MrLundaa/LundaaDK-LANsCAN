@@ -122,7 +122,7 @@ object HostClassifier {
             isDropbearNetDevPre -> "Managed Switch / AP"
             else -> null
         }
-        val bestName = listOfNotNull(
+        val rawBestName = listOfNotNull(
             h.ubntHostname.takeIf { it.isNotBlank() },
             h.snmpSysName.takeIf { it.isNotBlank() },
             h.castName.takeIf { it.isNotBlank() },
@@ -142,6 +142,16 @@ object HostClassifier {
             vendorFallbackName,
             h.bestName.takeIf { it.isNotBlank() }
         ).firstOrNull().orEmpty()
+        // Consistent FQDN naming: if local short name (e.g. Cockpit 'agh1') matches the prefix of DNS PTR ('agh1.lundaa.org'),
+        // prefer the full PTR FQDN so all hosts in the same domain are named consistently!
+        val firstPtr = allPtrs.firstOrNull().orEmpty()
+        val bestName = if (rawBestName.isNotBlank() && "." !in rawBestName && "." in firstPtr &&
+            firstPtr.substringBefore(".").equals(rawBestName, ignoreCase = true)
+        ) {
+            firstPtr
+        } else {
+            rawBestName
+        }
 
         val openPorts = h.openPorts().toSet()
         val effectiveHints = if (isDashboard) emptyList() else httpHints
@@ -202,8 +212,42 @@ object HostClassifier {
                 listOf("pi-hole", "pihole", "technitium", "unbound", "coredns").any { it in blob } ||
                 (53 in openPorts && 8006 !in openPorts && h.mndpInfo.isBlank() && h.ubntHostname.isBlank())
             )
-        val isLgAppliance = Regex("lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\\bhvac\\b|daikin|sensibo|tado").containsMatchIn(blob) ||
+        val isLgAppliance = Regex("lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\\bhvac\\b|daikin|melcloud|sensibo|tado|homeconnect|vaillant|nibe|ecobee|gree|midea|roborock|dreame|ecovacs|neato|dyson").containsMatchIn(blob) ||
             ("lg innotek" in vendorL && listOf("webos", "smart tv", "smarttv", "oled", "qned").none { it in blob })
+        // Universal Web Server & Reverse Proxy detection (Apache, Nginx, Caddy, IIS, LiteSpeed, Traefik, HAProxy, NPM, WordPress, CA-signed HTTPS)
+        var webServerSoftware = ""
+        var hasCaHttpsSite = false
+        for (s in h.services) {
+            if (s.port in setOf(80, 443, 8080, 8443)) {
+                val srvHdr = s.http?.server.orEmpty().lowercase()
+                if (srvHdr.isNotBlank() && webServerSoftware.isBlank()) {
+                    webServerSoftware = when {
+                        "apache" in srvHdr -> "Apache Web Server"
+                        "openresty" in srvHdr -> "OpenResty / Nginx"
+                        "nginx" in srvHdr -> "Nginx Web Server"
+                        "caddy" in srvHdr -> "Caddy Web Server"
+                        "microsoft-iis" in srvHdr || "iis/" in srvHdr -> "Microsoft IIS"
+                        "litespeed" in srvHdr -> "LiteSpeed Web Server"
+                        "lighttpd" in srvHdr -> "lighttpd Web Server"
+                        "haproxy" in srvHdr -> "HAProxy"
+                        "traefik" in srvHdr -> "Traefik"
+                        "envoy" in srvHdr -> "Envoy Proxy"
+                        "tomcat" in srvHdr || "coyote" in srvHdr -> "Apache Tomcat"
+                        else -> ""
+                    }
+                }
+            }
+            if (s.port == 443 && s.tls != null && !s.tls.selfSigned && (s.tls.cn.isNotBlank() || s.tls.sans.isNotEmpty())) {
+                hasCaHttpsSite = true
+            }
+        }
+        val isDedicatedWebServer = !hasMail &&
+            8006 !in openPorts &&
+            8007 !in openPorts &&
+            (
+                effectiveHints.any { it in setOf("Nginx Proxy Manager", "Traefik", "Caddy", "WordPress", "Ghost") } ||
+                    ((80 in openPorts || 443 in openPorts) && (webServerSoftware.isNotBlank() || hasCaHttpsSite))
+                )
         val isSmartDisplay = listOf("nest hub", "smart clock", "smart display", "echo show").any { it in blob }
         val isChromecastTv = listOf("chromecast", "eureka dongle", "google tv", "android tv", "shield tv", "fire tv", "apple tv").any { it in blob }
         val isSmartSpeaker = listOf(
@@ -269,6 +313,7 @@ object HostClassifier {
                 listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android").any { it in blob } ||
                 hasWord(blob, "phone", "tablet") -> DeviceCategory.MOBILE
             isDedicatedGameServer -> DeviceCategory.GAME_SERVER
+            isDedicatedWebServer -> DeviceCategory.WEB_SERVER
             h.cockpitHostname.isNotBlank() || hasMail || h.dbInfo.isNotEmpty() || h.gameServer.isNotBlank() ||
                 8006 in openPorts || 8007 in openPorts || 22 in openPorts || effectiveHints.isNotEmpty() || isDashboard ||
                 listOf("proxmox", "vmware", "qemu", "raspberry pi", "supermicro").any { it in vendorL } -> DeviceCategory.SERVER
@@ -304,7 +349,14 @@ object HostClassifier {
 
         val summaryParts = buildList {
             if (isAdguard && effectiveHints.none { "adguard" in it.lowercase() }) add("AdGuard Home (DNS)")
-            if (isLgAppliance && Regex("lge_ac|lg_ac").containsMatchIn(blob)) add("LG ThinQ Air Conditioner / Heat Pump")
+            if (isLgAppliance) {
+                when {
+                    Regex("lge_ac|lg_ac|lg_smart_ac").containsMatchIn(blob) || "lg innotek" in vendorL -> add("LG ThinQ Air Conditioner / Heat Pump")
+                    "daikin" in blob -> add("Daikin Air Conditioner / Heat Pump")
+                    Regex("varmepumpe|heatpump|aircon|\\bhvac\\b|melcloud|vaillant|nibe|gree|midea|sensibo|tado").containsMatchIn(blob) -> add("Smart HVAC / Heat Pump")
+                }
+            }
+            if (webServerSoftware.isNotBlank() && category == DeviceCategory.WEB_SERVER) add(webServerSoftware)
             if (isDirigera) add("IKEA Dirigera Smart Hub")
             if (kdeType.isNotBlank()) {
                 val extra = if (kdeName.isNotBlank() && kdeName.lowercase() !in bestName.lowercase()) ": $kdeName" else ""

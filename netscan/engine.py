@@ -60,7 +60,10 @@ def find_nmap_bin() -> str:
                 return candidate
     return ""
 from .probes_extra import (
+    describe_irobot_sku,
+    discover_miio,
     discover_mndp,
+    discover_roomba,
     discover_wsdd,
     merge_game_server_entries,
     probe_airplay,
@@ -1602,12 +1605,14 @@ class NetworkScanner:
                 seen_srv.add(srv)
 
         host_ips = list(hosts.keys())
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
             f_mdns = ex.submit(self._discover_mdns, target_set)
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
             f_ubnt = ex.submit(self._discover_ubnt, host_ips)
             f_wsdd = ex.submit(discover_wsdd, target_set)
             f_mndp = ex.submit(discover_mndp, target_set)
+            f_roomba = ex.submit(discover_roomba, target_set)
+            f_miio = ex.submit(discover_miio, target_set)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
                 for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
@@ -1626,6 +1631,8 @@ class NetworkScanner:
             ubnt = f_ubnt.result()
             wsdd = f_wsdd.result()
             mndp = f_mndp.result()
+            roomba = f_roomba.result()
+            miio = f_miio.result()
 
         # Attach privileged DHCP server & LLDP/CDP findings if available
         dhcp_list = (priv_data or {}).get("dhcp_servers", [])
@@ -1658,6 +1665,32 @@ class NetworkScanner:
                 h.wsdd = wsdd[ip]
             if ip in mndp:
                 h.mndp = mndp[ip]
+            if ip in roomba and not h.smart_device:
+                h.smart_device = roomba[ip]
+                if not h.mac and roomba[ip].get("mac"):
+                    h.mac = roomba[ip]["mac"]
+                    h.vendor = h.vendor or lookup_vendor(h.mac, self.oui) or "iRobot Corporation"
+            elif ip in miio and not h.smart_device:
+                h.smart_device = miio[ip]
+            # Also parse embedded irobotmcs JSON from _mqtt._tcp mDNS TXT if UDP 5678 missed it
+            if not h.smart_device and h.mdns:
+                for svc in h.mdns.get("services", []):
+                    raw_mcs = (svc.get("kv") or {}).get("irobotmcs", "")
+                    if raw_mcs and raw_mcs.startswith("{"):
+                        try:
+                            rj = json.loads(raw_mcs)
+                            rname = str(rj.get("robotname") or "").strip()
+                            rsku = str(rj.get("sku") or "").strip()
+                            rsw = str(rj.get("sw") or "").strip()
+                            md = describe_irobot_sku(rsku)
+                            h.smart_device = {
+                                "type": "iRobot Vacuum",
+                                "name": rname if (rname and rname.lower() != "irobot") else md,
+                                "model": f"{md} · fw {rsw}" if rsw else md,
+                            }
+                            break
+                        except Exception:
+                            pass
             self.enrich_host_classification(h, gateway_ip=config.gateway_ip)
 
         emit_hosts(hosts)

@@ -77,7 +77,7 @@ class LanScanUnitTests {
 
     @Test
     fun deviceCategory_countLegacyMigrationAndEffectiveKey() {
-        assertEquals(18, DeviceCategory.entries.size)
+        assertEquals(19, DeviceCategory.entries.size)
         assertEquals(DeviceCategory.ROUTER_GW, DeviceCategory.fromKey("network"))
         assertEquals(DeviceCategory.PRINTER, DeviceCategory.fromKey("iot_printer"))
         assertEquals(DeviceCategory.DNS_SERVER, DeviceCategory.fromKey("dns_server"))
@@ -157,6 +157,7 @@ class LanScanUnitTests {
             gatewayIp = "10.10.0.1"
         )
         assertEquals(DeviceCategory.DNS_SERVER, agh1.category)
+        assertEquals("agh1.lan", agh1.bestName)
         assertTrue(agh1.summary.contains("AdGuard Home", ignoreCase = true))
 
         // 2) KDE Connect Desktop & Fedora Laptop (must NOT false-positive on "deco")
@@ -309,6 +310,26 @@ class LanScanUnitTests {
         assertEquals(DeviceCategory.GAME_SERVER, gameHost.category)
         assertEquals(RiskLevel.LOW, gameHost.riskLevel)
         assertTrue(gameHost.securityFindings.any { "game server" in it.title.lowercase() })
+
+        // 11) Web Servers & Reverse Proxies -> WEB_SERVER
+        val webHost = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.241",
+                services = listOf(
+                    ServiceInfo(port = 22),
+                    ServiceInfo(port = 80, http = HttpProbeInfo(scheme = "http", server = "Apache/2.4.62 (Debian)", title = "lundaa.org")),
+                    ServiceInfo(port = 443, tls = TlsCertInfo(cn = "lundaa.org", selfSigned = false)),
+                    ServiceInfo(port = 3306)
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.WEB_SERVER, webHost.category)
+        assertTrue(webHost.summary.contains("Apache Web Server"))
+
+        // 12) iRobot SKU decoding
+        assertEquals("Roomba 600 Series (R694040)", ProtocolProbes.describeIrobotSku("R694040"))
+        assertEquals("Roomba Combo Essential (Y011040)", ProtocolProbes.describeIrobotSku("Y011040"))
     }
 
     @Test

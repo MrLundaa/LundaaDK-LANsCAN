@@ -6,6 +6,7 @@ enum class DeviceCategory(val key: String, val label: String, val shortLabel: St
     ROUTER_GW("router_gw", "Routers & Gateways", "Routers"),
     SWITCH_AP("switch_ap", "Switches & Wi-Fi APs", "Switches/APs"),
     DNS_SERVER("dns_server", "DNS Servers", "DNS Servers"),
+    WEB_SERVER("web_server", "Web Servers & Proxies", "Web Servers"),
     SERVER("server", "Servers, VMs & Containers", "Servers/VMs"),
     GAME_SERVER("game_server", "Game Servers", "Game Servers"),
     STORAGE("storage", "NAS & Storage", "NAS/Storage"),

@@ -11,7 +11,7 @@ from netscan.models import CATEGORIES, HostRecord, ServiceInfo, normalize_catego
 
 class TestClassification(unittest.TestCase):
     def test_builtin_categories_count_and_legacy_migration(self) -> None:
-        self.assertEqual(len(CATEGORIES), 18)
+        self.assertEqual(len(CATEGORIES), 19)
         self.assertEqual(normalize_category_key("network"), "router_gw")
         self.assertEqual(normalize_category_key("iot_printer"), "printer")
         self.assertEqual(normalize_category_key("dns_server"), "dns_server")
@@ -57,6 +57,7 @@ class TestClassification(unittest.TestCase):
         )
         enrich_host_classification(host, gateway_ip="10.10.0.1")
         self.assertEqual(host.category, "dns_server")
+        self.assertEqual(host.best_name, "agh1.lan")
         self.assertIn("AdGuard Home (DNS)", host.summary)
 
     def test_adguard_dns_raspberry_pi_agh2(self) -> None:
@@ -246,6 +247,50 @@ class TestClassification(unittest.TestCase):
         self.assertIsNotNone(gs_parsed)
         self.assertEqual(gs_parsed["game"], "ut2004")
         self.assertEqual(gs_parsed["players"], "4/16")
+
+    def test_web_servers_and_proxies_category(self) -> None:
+        apache_host = HostRecord(
+            ip="10.10.0.241",
+            vendor="Proxmox Server Solutions GmbH",
+            services=[
+                ServiceInfo(port=22),
+                ServiceInfo(port=80, http={"scheme": "http", "server": "Apache/2.4.62 (Debian)", "title": "lundaa.org", "hints": []}),
+                ServiceInfo(port=443, tls={"cn": "lundaa.org", "sans": ["www.lundaa.org"], "self_signed": False}),
+                ServiceInfo(port=3306),
+                ServiceInfo(port=9090),
+            ],
+        )
+        enrich_host_classification(apache_host, gateway_ip="10.10.0.1")
+        self.assertEqual(apache_host.category, "web_server")
+        self.assertIn("Apache Web Server", apache_host.summary)
+
+        npm_host = HostRecord(
+            ip="10.10.0.250",
+            services=[
+                ServiceInfo(port=80, http={"scheme": "http", "server": "openresty", "title": "Nginx Proxy Manager", "hints": ["Nginx Proxy Manager"]}),
+                ServiceInfo(port=443),
+            ],
+        )
+        enrich_host_classification(npm_host, gateway_ip="10.10.0.1")
+        self.assertEqual(npm_host.category, "web_server")
+
+        # Mail server exposing :443 webmail must NOT be misclassified as a plain web_server
+        mail_host = HostRecord(
+            ip="10.10.0.8",
+            services=[
+                ServiceInfo(port=25, banner="220 mail.example.org ESMTP Stalwart"),
+                ServiceInfo(port=443, tls={"cn": "mail.example.org", "self_signed": False}),
+            ],
+        )
+        enrich_host_classification(mail_host, gateway_ip="10.10.0.1")
+        self.assertEqual(mail_host.category, "server")
+
+    def test_irobot_sku_decoder(self) -> None:
+        from netscan.probes_extra import describe_irobot_sku
+
+        self.assertEqual(describe_irobot_sku("R694040"), "Roomba 600 Series (R694040)")
+        self.assertEqual(describe_irobot_sku("Y011040"), "Roomba Combo Essential (Y011040)")
+        self.assertEqual(describe_irobot_sku("m611040"), "Braava jet m6 (M611040)")
 
     def test_multi_app_dashboard_server_not_misclassified(self) -> None:
         host = HostRecord(

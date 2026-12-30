@@ -7,6 +7,20 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.8.0] - 2026-12-30
+
+### Added (Web Servers Category, Universal Smart Appliance/Vacuum Discovery & FQDN Consistency)
+- **New 19th Built-in Category — `Web Servers & Proxies` (`web_server`) on Desktop & Android:**
+  - Automatically classifies dedicated web servers & reverse proxies (**Apache**, **Nginx**, **OpenResty**, **Caddy**, **Microsoft IIS**, **LiteSpeed**, **lighttpd**, **HAProxy**, **Traefik**, **Envoy**, **Apache Tomcat**, **Nginx Proxy Manager**, **WordPress**, **Ghost**, and CA-signed HTTPS `:443` websites) with distinct colors across all 4 palettes and web-server software surfaced in the host summary, while keeping routers, DNS servers, mail servers, hypervisors, printers, cameras, smart-home hubs, and game servers cleanly in their dedicated categories.
+- **Universal Robot Vacuum, MiIO & Smart Appliance / HVAC Discovery (Desktop & Android Parity):**
+  - Added **iRobot Roomba / Braava UDP `5678` (`irobotmcs`)** broadcast discovery and **`_mqtt._tcp` `irobotmcs` TXT parsing** to **Desktop** (matching Android), with generic SKU family decoding (Roomba 600–900 / i / j / s / Combo / Combo Essential, Braava jet m6) and firmware version display on both platforms.
+  - Added **Xiaomi / Roborock / Dreame / Yeelight MiIO (`UDP 54321`)** broadcast discovery to both **Desktop** and **Android**.
+  - Expanded universal **Smart Appliance & HVAC** recognition (LG ThinQ, Daikin, Mitsubishi MELCloud, Bosch/Siemens Home Connect, Vaillant, NIBE, Tado, Sensibo, Ecobee, Gree, Midea, Roborock, Dreame, Ecovacs, Neato, Dyson) plus mDNS types `_mqtt._tcp`, `_coap._udp`, `_shelly._tcp`, `_wled._tcp`, `_daikin._tcp`, `_homeconnect._tcp` and Android vendor inference when ARP is restricted.
+
+### Fixed & Improved
+- **Consistent FQDN Naming Across Desktop & Android:** When a host's local short name (Cockpit/NetBIOS/mDNS) matches the prefix of its authoritative DNS PTR FQDN (e.g. `agh1` ↔ `agh1.example.org`), both Desktop and Android now consistently display the full PTR FQDN.
+- **Android DNS PTR Retry & Cockpit Parity:** Added automatic UDP retry to Android's reverse-DNS PTR probe to prevent Wi-Fi packet loss on quiet IoT devices, and fixed Android's `probeCockpit` to check `/cockpit/login`, `/`, and TLS cert CN fallback cleanly.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added (Universal Multi-Protocol Game Server Discovery & Authorized Use Notice)

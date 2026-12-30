@@ -266,7 +266,15 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         elif "philips" in vl or "signify" in vl:
             candidates.append("Philips Hue Bridge")
 
-    host.best_name = candidates[0] if candidates else ""
+    best_name = candidates[0] if candidates else ""
+    # Consistent FQDN naming: if the winning local name (e.g. Cockpit/mDNS/NetBIOS 'agh1')
+    # is simply the short host prefix of an authoritative DNS PTR FQDN ('agh1.lundaa.org'),
+    # consistently display the full PTR FQDN so all hosts in a DNS domain match!
+    if best_name and "." not in best_name and ptr_all:
+        first_ptr = ptr_all[0]
+        if "." in first_ptr and first_ptr.split(".", 1)[0].lower() == best_name.lower():
+            best_name = first_ptr
+    host.best_name = best_name
 
     # Detect printer advertisements via mDNS / IPP
     mdns_types_l = " ".join(s.get("type", "") for s in (host.mdns.get("services", []) if host.mdns else [])).lower()
@@ -329,10 +337,45 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         )
     )
 
-    # Smart HVAC / LG ThinQ appliance check (LG Innotek Wi-Fi modules are AC/Heat Pumps/Appliances, not TVs)
+    # Smart HVAC & Appliances (LG ThinQ, Daikin, Mitsubishi MELCloud, Panasonic, Bosch/Siemens Home Connect, Miele, Tado, Sensibo, Gree, Midea, Vaillant, NIBE)
     is_lg_appliance = (
-        bool(re.search(r"lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\bhvac\b|daikin|sensibo|tado", name_l))
+        bool(re.search(r"lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\bhvac\b|daikin|melcloud|sensibo|tado|homeconnect|vaillant|nibe|ecobee|gree|midea|roborock|dreame|ecovacs|neato|dyson", name_l))
         or ("lg innotek" in vendor_l and not any(k in name_l for k in ("webos", "smart tv", "smarttv", "oled", "qned")))
+    )
+    # Web Server & Reverse Proxy detection (Apache, Nginx, Caddy, IIS, LiteSpeed, Traefik, HAProxy, NPM, WordPress, Ghost, CA-signed HTTPS)
+    web_server_software = ""
+    has_ca_https_site = False
+    for s in host.services:
+        if s.port in (80, 443, 8080, 8443):
+            srv_hdr = str((s.http or {}).get("server", "")).strip()
+            if srv_hdr and not web_server_software:
+                for pat, label in (
+                    (r"apache", "Apache Web Server"),
+                    (r"openresty", "OpenResty / Nginx"),
+                    (r"nginx", "Nginx Web Server"),
+                    (r"caddy", "Caddy Web Server"),
+                    (r"microsoft-iis|\biis/", "Microsoft IIS"),
+                    (r"litespeed", "LiteSpeed Web Server"),
+                    (r"lighttpd", "lighttpd Web Server"),
+                    (r"haproxy", "HAProxy"),
+                    (r"traefik", "Traefik"),
+                    (r"envoy", "Envoy Proxy"),
+                    (r"tomcat|coyote", "Apache Tomcat"),
+                ):
+                    if re.search(pat, srv_hdr, re.IGNORECASE):
+                        web_server_software = label
+                        break
+        if s.port == 443 and s.tls and not s.tls.get("self_signed", True) and (s.tls.get("cn") or s.tls.get("sans")):
+            has_ca_https_site = True
+
+    is_dedicated_web_server = (
+        not has_mail
+        and 8006 not in open_ports
+        and 8007 not in open_ports
+        and (
+            any(h in ("Nginx Proxy Manager", "Traefik", "Caddy", "WordPress", "Ghost") for h in effective_hints)
+            or (bool(open_ports & {80, 443}) and (bool(web_server_software) or has_ca_https_site))
+        )
     )
     # Smart displays & smart-home voice assistants (Google Home/Nest Mini/Audio/Hub, Lenovo Smart Clock, Echo, HomePod) -> Smart Home
     is_smart_display = any(k in name_l for k in ("nest hub", "smart clock", "smart display", "echo show"))
@@ -503,6 +546,8 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         detected_cat = "mobile"
     elif is_dedicated_game_server:
         detected_cat = "game_server"
+    elif is_dedicated_web_server:
+        detected_cat = "web_server"
     elif (
         any(k in vendor_l for k in ("proxmox", "vmware", "qemu", "xen", "supermicro", "raspberry pi", "dell emc", "hewlett packard enterprise"))
         or host.cockpit is not None
@@ -540,8 +585,15 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     parts: list[str] = []
     if is_adguard and not any("adguard" in h.lower() for h in effective_hints):
         parts.append("AdGuard Home (DNS)")
-    if is_lg_appliance and re.search(r"lge_ac|lg_ac", name_l):
-        parts.append("LG ThinQ Air Conditioner / Heat Pump")
+    if is_lg_appliance:
+        if re.search(r"lge_ac|lg_ac|lg_smart_ac", name_l) or "lg innotek" in vendor_l:
+            parts.append("LG ThinQ Air Conditioner / Heat Pump")
+        elif "daikin" in name_l:
+            parts.append("Daikin Air Conditioner / Heat Pump")
+        elif re.search(r"varmepumpe|heatpump|aircon|\bhvac\b|melcloud|vaillant|nibe|gree|midea|sensibo|tado", name_l):
+            parts.append("Smart HVAC / Heat Pump")
+    if web_server_software and detected_cat == "web_server":
+        parts.append(web_server_software)
     if kde_type:
         kde_lbl = (
             f"KDE Connect ({kde_type.title()}"

@@ -223,6 +223,12 @@ object ProtocolProbes {
             "_synology._tcp.local",
             "_ubnt._tcp.local",
             "_nvstream._tcp.local",
+            "_mqtt._tcp.local",
+            "_coap._udp.local",
+            "_shelly._tcp.local",
+            "_wled._tcp.local",
+            "_daikin._tcp.local",
+            "_homeconnect._tcp.local",
             "_miio._udp.local",
             "_tuya._udp.local"
         )
@@ -546,6 +552,17 @@ object ProtocolProbes {
                                     isCast && !isCastGroup && (k == "fn" || k == "n") -> { kvMap["cast_fn"] = v; instKv["cast_fn"] = v }
                                     isCast && !isCastGroup && !isGroupVal && (k == "md" || k == "m") -> { kvMap["cast_md"] = v; instKv["cast_md"] = v }
                                     isCast && isCastGroup && (k == "md" || k == "m") -> { kvMap.putIfAbsent("cast_md", v); instKv.putIfAbsent("cast_md", v) }
+                                    k == "irobotmcs" && v.startsWith("{") -> {
+                                        try {
+                                            val rj = JSONObject(v)
+                                            val rname = rj.optString("robotname", "").trim()
+                                            val rsku = rj.optString("sku", "").trim()
+                                            val rmac = OuiLookup.normalizeMac(rj.optString("mac", ""))
+                                            if (rname.isNotBlank()) { kvMap["roomba_name"] = rname; instKv["roomba_name"] = rname }
+                                            if (rsku.isNotBlank()) { kvMap["roomba_sku"] = rsku; instKv["roomba_sku"] = rsku }
+                                            if (rmac.isNotBlank() && macByIp[targetIp].isNullOrBlank()) macByIp[targetIp] = rmac
+                                        } catch (_: Exception) {}
+                                    }
                                     else -> { kvMap.putIfAbsent(k, v); instKv.putIfAbsent(k, v) }
                                 }
                                 if (macByIp[targetIp].isNullOrBlank() && k in setOf("ethmac", "wifimac", "deviceid", "mac", "btmac")) {
@@ -861,7 +878,23 @@ object ProtocolProbes {
 
     data class RoombaResult(val name: String, val model: String, val mac: String)
 
-    /** iRobot Roomba / Braava UDP 5678 broadcast discovery — returns robot name, SKU & MAC on Android 11+! */
+    internal fun describeIrobotSku(sku: String): String {
+        val s = sku.trim().uppercase()
+        if (s.isBlank()) return "iRobot Robot Vacuum"
+        val family = when {
+            s.startsWith("Y01") || s.startsWith("Y05") -> "Roomba Combo Essential"
+            s.startsWith("C7") || s.startsWith("C9") -> "Roomba Combo"
+            s.startsWith("R6") || s.startsWith("R7") || s.startsWith("R8") || s.startsWith("R9") -> "Roomba ${s[1]}00 Series"
+            s.startsWith("I") && s.length >= 2 && s[1].isDigit() -> "Roomba i-Series"
+            s.startsWith("J") && s.length >= 2 && s[1].isDigit() -> "Roomba j-Series"
+            s.startsWith("S") && s.length >= 2 && s[1].isDigit() -> "Roomba s-Series"
+            s.startsWith("M6") -> "Braava jet m6"
+            else -> "iRobot Roomba"
+        }
+        return "$family ($s)"
+    }
+
+    /** iRobot Roomba / Braava UDP 5678 broadcast discovery — returns robot name, decoded model/SKU & MAC on Android 11+! */
     fun discoverRoomba(targetSet: Set<String>, subnetBroadcast: String = ""): Map<String, RoombaResult> {
         val results = mutableMapOf<String, RoombaResult>()
         var sock: DatagramSocket? = null
@@ -886,12 +919,67 @@ object ProtocolProbes {
                     val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
                     if (!text.startsWith("{")) continue
                     val j = JSONObject(text)
-                    val name = j.optString("robotname", "").ifBlank { j.optString("hostname", "") }
-                    val sku = j.optString("sku", "")
+                    val rawName = j.optString("robotname", "").trim()
+                    val hostname = j.optString("hostname", "").trim()
+                    val sku = j.optString("sku", "").trim()
+                    val sw = j.optString("sw", "").trim()
                     val mac = OuiLookup.normalizeMac(j.optString("mac", ""))
-                    if (name.isNotBlank() || sku.isNotBlank() || mac.isNotBlank()) {
-                        val model = if (sku.isNotBlank()) "iRobot Roomba ($sku)" else "iRobot Roomba"
-                        results[ip] = RoombaResult(name, model, mac)
+                    if (rawName.isNotBlank() || hostname.isNotBlank() || sku.isNotBlank() || mac.isNotBlank()) {
+                        val modelDesc = describeIrobotSku(sku)
+                        val displayName = when {
+                            rawName.isNotBlank() && !rawName.equals("irobot", true) -> rawName
+                            sku.isNotBlank() -> modelDesc
+                            rawName.isNotBlank() -> rawName
+                            else -> hostname
+                        }
+                        val fullModel = if (sw.isNotBlank()) "$modelDesc · fw $sw" else modelDesc
+                        results[ip] = RoombaResult(displayName, fullModel, mac)
+                    }
+                } catch (_: Exception) {
+                    // timeout tick
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            sock?.close()
+        }
+        return results
+    }
+
+    /** Universal Xiaomi / Roborock / Dreame / Yeelight MiIO UDP 54321 discovery broadcast. */
+    fun discoverMiio(targetSet: Set<String>, subnetBroadcast: String = ""): Map<String, String> {
+        val results = mutableMapOf<String, String>()
+        // Standard 32-byte MiIO hello packet: magic 0x2131, len 0x0020, 28 bytes of 0xFF
+        val hello = ByteArray(32) { idx ->
+            when (idx) {
+                0 -> 0x21; 1 -> 0x31; 2 -> 0x00; 3 -> 0x20
+                else -> 0xFF.toByte()
+            }
+        }
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 280
+            }
+            try { sock.send(DatagramPacket(hello, hello.size, InetAddress.getByName("255.255.255.255"), 54321)) } catch (_: Exception) {}
+            if (subnetBroadcast.isNotBlank()) {
+                try { sock.send(DatagramPacket(hello, hello.size, InetAddress.getByName(subnetBroadcast), 54321)) } catch (_: Exception) {}
+            }
+            val end = System.currentTimeMillis() + 1200
+            val buf = ByteArray(512)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val ip = pkt.address.hostAddress ?: continue
+                    if (targetSet.isNotEmpty() && ip !in targetSet) continue
+                    if (pkt.length >= 32 && buf[0] == 0x21.toByte() && buf[1] == 0x31.toByte()) {
+                        val devId = ((buf[8].toLong() and 0xFF) shl 24) or
+                            ((buf[9].toLong() and 0xFF) shl 16) or
+                            ((buf[10].toLong() and 0xFF) shl 8) or
+                            (buf[11].toLong() and 0xFF)
+                        results[ip] = "Xiaomi / Roborock MiIO Device (id $devId)"
                     }
                 } catch (_: Exception) {
                     // timeout tick
@@ -924,19 +1012,23 @@ object ProtocolProbes {
         out.write(byteArrayOf(0x00, 0x00, 0x0C, 0x00, 0x01)) // QTYPE=PTR, QCLASS=IN
         val req = out.toByteArray()
 
-        var sock: DatagramSocket? = null
-        try {
-            sock = DatagramSocket().apply { soTimeout = 1000 }
-            sock.send(DatagramPacket(req, req.size, InetAddress.getByName(dnsServer), 53))
-            val buf = ByteArray(1024)
-            val resp = DatagramPacket(buf, buf.size)
-            sock.receive(resp)
-            return parseDnsPtrAnswers(resp.data, resp.length)
-        } catch (_: Exception) {
-            return emptyList()
-        } finally {
-            sock?.close()
+        repeat(2) {
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket().apply { soTimeout = 750 }
+                sock.send(DatagramPacket(req, req.size, InetAddress.getByName(dnsServer), 53))
+                val buf = ByteArray(1024)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                val ans = parseDnsPtrAnswers(resp.data, resp.length)
+                if (ans.isNotEmpty()) return ans
+            } catch (_: Exception) {
+                // retry once on transient Wi-Fi UDP packet loss
+            } finally {
+                sock?.close()
+            }
         }
+        return emptyList()
     }
 
     private fun parseDnsPtrAnswers(data: ByteArray, len: Int): List<String> {
@@ -1748,10 +1840,20 @@ object ProtocolProbes {
         }
     }
 
-    fun probeCockpit(ip: String): String = try {
-        val body = fetchUrlText("https://$ip:9090/cockpit/login", 1500) ?: fetchUrlText("https://$ip:9090/", 1500).orEmpty()
-        Regex("\"hostname\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
-    } catch (_: Exception) { "" }
+    fun probeCockpit(ip: String): String {
+        for (path in listOf("/cockpit/login", "/")) {
+            try {
+                val body = fetchUrlText("https://$ip:9090$path", 1400).orEmpty()
+                val host = Regex("\"hostname\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                if (host.isNotBlank() && !host.equals("localhost", true)) return host
+            } catch (_: Exception) {}
+        }
+        // Fallback to Cockpit self-signed TLS cert CN (matching Desktop)
+        return try {
+            val cn = probeTlsDetailed(ip, 9090)?.cn.orEmpty()
+            if (cn.isNotBlank() && !cn.equals("localhost", true) && !cn.startsWith("*")) cn else ""
+        } catch (_: Exception) { "" }
+    }
 
     fun probeKlipper(ip: String, port: Int): Pair<String, String>? = try {
         val body = fetchUrlText("http://$ip:$port/printer/info", 1300) ?: return null
