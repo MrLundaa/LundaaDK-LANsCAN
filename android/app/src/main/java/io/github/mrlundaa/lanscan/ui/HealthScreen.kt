@@ -135,10 +135,10 @@ internal fun HealthDashboardScreen(
         }
 
         TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Findings (${allFindings.size})", fontSize = 11.sp) })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("TLS (${allCerts.size})", fontSize = 11.sp) })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Firewall", fontSize = 11.sp) })
-            Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("DNS Fixes", fontSize = 11.sp) })
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Findings (${allFindings.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("TLS (${allCerts.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
+            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Firewall", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
+            Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("DNS Fixes", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
         }
 
         when (subTab) {
@@ -167,13 +167,14 @@ internal fun HealthDashboardScreen(
                                 listOf(RiskLevel.CRITICAL, RiskLevel.HIGH, RiskLevel.MEDIUM, RiskLevel.LOW).forEach { lvl ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                                         RiskPill(lvl)
-                                        Text(lvl.guide, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                        Text(lvl.guide, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                                     }
                                 }
                             } else {
                                 Text(
                                     "Tap any finding below to see what is going on, why it matters, and what to do.",
-                                    fontSize = 11.5.sp,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -200,13 +201,13 @@ internal fun HealthDashboardScreen(
                     }
                 }
             }
-            1 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            1 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(allCerts) { (ip, port, c) ->
                     Card(Modifier.fillMaxWidth().clickable { onJumpToHost(ip, false) }) {
-                        Column(Modifier.padding(10.dp)) {
-                            Text("$ip:$port  ·  CN=${c.cn.ifBlank { "—" }}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("$ip:$port  ·  CN=${c.cn.ifBlank { "—" }}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             val dStr = c.daysLeft?.let { if (it < 0) "EXPIRED ${-it}d ago" else "${it}d left" } ?: ""
-                            Text("${c.tlsVersion} · Issuer: ${c.issuer} · $dStr (${c.notAfter})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${c.tlsVersion} · Issuer: ${c.issuer} · $dStr (${c.notAfter})", fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -240,10 +241,10 @@ internal fun HealthDashboardScreen(
                 }
                 items(state.hosts) { h ->
                     Card(Modifier.fillMaxWidth().clickable { onJumpToHost(h.ip, false) }) {
-                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${h.ip} · ${h.displayName()}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("${h.firewallStatus.ifBlank { "—" }}  ·  ${h.osGuess.ifBlank { "—" }}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("${h.ip} · ${h.displayName()}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("${h.firewallStatus.ifBlank { "—" }}  ·  ${h.osGuess.ifBlank { "—" }}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             RiskPill(h.riskLevel)
                         }

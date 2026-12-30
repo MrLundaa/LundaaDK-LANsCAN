@@ -147,10 +147,28 @@ class WifiHeatmapDialog(QDialog):
         export_btn = QPushButton("Export PNG...")
         export_btn.clicked.connect(self._export_png)
         bar.addWidget(export_btn)
+
+        self.guide_btn = QPushButton("How-To Guide ▾")
+        self.guide_btn.setCheckable(True)
+        self.guide_btn.setChecked(True)
+        self.guide_btn.toggled.connect(self._toggle_guide)
+        bar.addWidget(self.guide_btn)
         bar.addStretch(1)
         layout.addLayout(bar)
 
-        self.summary_lbl = QLabel("Walk room-to-room and click your spot on the floorplan to record live Wi-Fi dBm (vendor-neutral — works with any AP/router).")
+        self.guide_lbl = QLabel(
+            "<b style='color:#38bdf8;'>How to Map Your Wi-Fi Properly (4 Easy Steps):</b><br>"
+            "<b>1. Load Floorplan (Optional):</b> Click <i>Load Floorplan Image</i> to import any house/office blueprint or photo (or use the blank grid below).<br>"
+            "<b>2. Start at Your Router / AP:</b> Stand next to your Wi-Fi router first and click its spot on the map to record your strong baseline (usually -35 to -50 dBm).<br>"
+            "<b>3. Walk Room-to-Room:</b> Walk to the center of each room &amp; far corners, pause <b>3 seconds</b> so your Wi-Fi card updates its RSSI reading, then click your spot on the map (aim for <b>5–10 pins</b>).<br>"
+            "<b>4. Spot Dead Zones &amp; Export:</b> Green = Strong, Yellow = Fair, Red = Dead Zone. Click <i>Export PNG</i> to save the finished map.<br>"
+            "<small style='color:#94a3b8;'>Tip: On a desktop PC wired over Ethernet (no Wi-Fi), use the 'Fallback Manual dBm' spinner or map from a laptop / the LANsCAN Android app!</small>"
+        )
+        self.guide_lbl.setWordWrap(True)
+        self.guide_lbl.setStyleSheet("padding: 8px 12px; background: #0f172a; border: 1px solid #1e3a5f; border-radius: 8px;")
+        layout.addWidget(self.guide_lbl)
+
+        self.summary_lbl = QLabel("Click anywhere on the floorplan to drop your first Wi-Fi signal pin (works with any router or AP brand).")
         self.summary_lbl.setWordWrap(True)
         self.summary_lbl.setStyleSheet("padding: 7px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
         layout.addWidget(self.summary_lbl)
@@ -165,6 +183,10 @@ class WifiHeatmapDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         foot.addWidget(close_btn)
         layout.addLayout(foot)
+
+    def _toggle_guide(self, checked: bool) -> None:
+        self.guide_lbl.setVisible(checked)
+        self.guide_btn.setText("How-To Guide ▾" if checked else "How-To Guide ▸")
 
     def _detect_live_rssi(self) -> tuple[int | None, str]:
         try:
@@ -190,6 +212,8 @@ class WifiHeatmapDialog(QDialog):
         if not ok:
             return
         self._samples.append(HeatmapSample(x=nx, y=ny, rssi_dbm=dbm, label=room.strip()))
+        if len(self._samples) >= 2:
+            self.guide_btn.setChecked(False)
         self._refresh()
 
     def _undo_last(self) -> None:

@@ -7,6 +7,22 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.4.1] - 2026-12-30
+
+### Added & Improved
+- **Editable Interactive Network Topology Map (Linux, Windows 11, macOS — `topology_dialog.py`, `storage.py`):**
+  - Full **drag-and-drop** node positioning with live-updating links saved per network.
+  - **Right-click editing** on any device to assign upstream Switch / AP / Gateway, toggle **Wired (LAN)** (solid) vs. **Wireless (Wi-Fi)** (dashed purple), set custom Port / SSID labels, or reset to auto-detected.
+  - Added 1-click **Auto-Link Switches (SNMP)** button to poll Bridge FDB tables directly from the topology window, plus double-click to inspect host details.
+- **Complete Cross-Platform User Manual & In-App Setup Guides (`docs/USER_MANUAL.md`, `manual_dialog.py`, `main_window.py`, Android `SettingsScreen.kt`):**
+  - Written comprehensive 11-chapter offline User Manual covering Linux, Windows 11, macOS, Android, CLI, Docker/Pi Web Agent, and MCP.
+  - Added offline **Manual** toolbar button on Desktop and expandable **User Manual & Setup Guides** card in Android Settings.
+  - Added collapsible **First-Time Switch SNMP Setup Guides** (UniFi, TP-Link Omada, Netgear, Cisco/Aruba, MikroTik) to both Desktop & Android Switch Front-Panel, plus step-by-step **2D Wi-Fi Floorplan Heatmap Guides** on Desktop & Android.
+- **Android Naming, Security Readability & Speed Test UX (`LanScanner.kt`, `HealthScreen.kt`, `HostDetailScreen.kt`, `ToolsScreen.kt`):**
+  - Lowered Stage 2 UDP concurrency (`20 → 12`) with a 2nd-chance naming retry (PTR/NetBIOS/mDNS/LLMNR) and added a 2nd-chance wakeup port scan (`620ms` on top 14 ports) for Wi-Fi DTIM power-save devices that returned 0 open ports.
+  - Increased font sizes and line spacing across the Android Security Dashboard and `SecurityFindingCard` (`11–12sp → 13–14.5sp`) for comfortable mobile reading.
+  - Put **1-Tap Internet (WAN) Speed & Bufferbloat (No Setup Needed)** first in Android Speed Tools and added a clear 2-step PC-server guide + `:5209`/`:5201` server auto-detection for Local LAN Speed Test.
+
 ## [1.4.0] - 2026-12-30
 
 ### Major Release — Prometheus `/metrics` & Grafana Dashboard, Syslog/SNMP Trap Receiver, NetFlow/sFlow Top-Talkers, Config Backup & Drift Diff, Maintenance Quiet Hours, Scheduled Reports, mDNS Explorer & AD/LDAP Enrichment

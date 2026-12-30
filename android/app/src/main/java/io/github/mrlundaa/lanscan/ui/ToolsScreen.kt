@@ -104,8 +104,33 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
     var oidInput by remember { mutableStateOf(SnmpTelemetry.OID_PRESETS.first().second) }
     var oidBusy by remember { mutableStateOf(false) }
     var oidRows by remember { mutableStateOf<List<SnmpTelemetry.OidWalkRow>>(emptyList()) }
+    var showSwitchGuide by remember { mutableStateOf(true) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Collapsible Setup Guide for Managed Switches
+        Card(
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().clickable { showSwitchGuide = !showSwitchGuide }
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    if (showSwitchGuide) "First-Time Switch Setup Guide (Tap to hide)" else "First-Time Switch Setup Guide (Tap to expand)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (showSwitchGuide) {
+                    Text("Managed switches need read-only SNMP (UDP 161) turned on once before ports appear:", fontSize = 12.5.sp)
+                    Text("• UniFi: Settings → System → Advanced → SNMP → Enable SNMPv1/v2c (e.g. 'public') or SNMPv3.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• TP-Link Omada / JetStream: Settings → Services → SNMP → Enable read-only.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• Netgear Smart: System → SNMP → Enable & set Read-Only community.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• Cisco / Aruba: `snmp-server community public RO` (or SNMPv3 SHA256/AES128).", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• MikroTik: IP → SNMP → Enabled.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Note: Unmanaged (dumb) switches do not have an IP or SNMP.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         if (switches.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 switches.forEach { sw ->
@@ -787,53 +812,21 @@ private fun NetToolsTab(
                 }
             }
             5 -> {
-                var srvIp by remember { mutableStateOf(state.env?.gatewayIp.orEmpty()) }
+                val detectedServers = remember(state.hosts) {
+                    state.hosts.filter { h -> h.services.any { it.port == SpeedTest.DEFAULT_PORT || it.port == 5201 } }
+                }
+                var srvIp by remember(detectedServers) { mutableStateOf(detectedServers.firstOrNull()?.ip.orEmpty()) }
                 var portStr by remember { mutableStateOf(SpeedTest.DEFAULT_PORT.toString()) }
                 var busy by remember { mutableStateOf(false) }
                 var stRes by remember { mutableStateOf<SpeedTest.SpeedTestResult?>(null) }
                 var wanBusy by remember { mutableStateOf(false) }
                 var wanRes by remember { mutableStateOf<NetTools.WanSpeedResult?>(null) }
 
+                // 1) WAN Internet Speed & Bufferbloat — works immediately with 1 tap, ZERO setup!
                 Card(shape = RoundedCornerShape(10.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Zero-Cloud Local LAN Throughput Test", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        Text("Start the LAN SpeedTest Server on your LANsCAN Desktop (Tools → Toolbox → LAN & WAN Speed) or run `lanscan --speedtest-server`, then enter that machine's IP here.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = srvIp, onValueChange = { srvIp = it }, label = { Text("Server IP") }, singleLine = true, modifier = Modifier.weight(2f))
-                            OutlinedTextField(value = portStr, onValueChange = { portStr = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        Button(
-                            enabled = !busy && srvIp.isNotBlank(),
-                            onClick = {
-                                busy = true
-                                val p = portStr.toIntOrNull() ?: SpeedTest.DEFAULT_PORT
-                                scope.launch {
-                                    stRes = withContext(Dispatchers.IO) { SpeedTest.runLanSpeedTest(srvIp, p, 3.0) }
-                                    busy = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(if (busy) "Streaming 3s Up + 3s Down..." else "Run LAN Speed Test") }
-                        stRes?.let { r ->
-                            if (r.error.isNotBlank()) {
-                                Text(r.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                            } else {
-                                Text(
-                                    "↓ Download: ${"%.1f".format(r.downloadMbps)} Mbps   •   ↑ Upload: ${"%.1f".format(r.uploadMbps)} Mbps" +
-                                        (r.rttMs?.let { "   •   RTT: ${"%.2f".format(it)} ms" }.orEmpty()),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF4ADE80),
-                                    fontSize = 13.5.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Card(shape = RoundedCornerShape(10.dp)) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Opt-In WAN Speed & Bufferbloat Test", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        Text("Zero background traffic — only contacts speed.cloudflare.com when you tap below.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("1-Tap Internet (WAN) Speed & Bufferbloat Test", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("No setup needed! Measures your ISP download speed and latency-under-load (Bufferbloat A+ to F). Zero background traffic — only runs when you tap below.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(
                             enabled = !wanBusy,
                             onClick = {
@@ -844,13 +837,67 @@ private fun NetToolsTab(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text(if (wanBusy) "Measuring WAN & Bufferbloat..." else "Run WAN Speed & Bufferbloat Test") }
+                        ) { Text(if (wanBusy) "Measuring WAN & Bufferbloat..." else "Run Internet Speed & Bufferbloat Test") }
                         wanRes?.let { w ->
                             if (w.error.isNotBlank()) {
-                                Text(w.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                                Text(w.error, color = MaterialTheme.colorScheme.error, fontSize = 12.5.sp)
                             } else {
-                                Text("↓ WAN: ${"%.1f".format(w.downloadMbps)} Mbps  •  Bufferbloat Grade: ${w.bufferbloatGrade}", fontWeight = FontWeight.ExtraBold, color = Color(0xFF38BDF8), fontSize = 13.5.sp)
-                                Text("${w.bufferbloatNote} (Idle ${w.idleLatencyMs?.let { "%.1f ms".format(it) } ?: "—"} → Loaded ${w.loadedLatencyMs?.let { "%.1f ms".format(it) } ?: "—"})", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("↓ WAN: ${"%.1f".format(w.downloadMbps)} Mbps  •  Bufferbloat Grade: ${w.bufferbloatGrade}", fontWeight = FontWeight.ExtraBold, color = Color(0xFF38BDF8), fontSize = 14.sp)
+                                Text("${w.bufferbloatNote} (Idle ${w.idleLatencyMs?.let { "%.1f ms".format(it) } ?: "—"} → Loaded ${w.loadedLatencyMs?.let { "%.1f ms".format(it) } ?: "—"})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                // 2) Local LAN-to-LAN Wi-Fi Speed Test — with crystal-clear 2-step setup guide!
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Local LAN / Wi-Fi Throughput Test (Requires PC Server)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "How to use (2 steps):\n" +
+                                "1. On your Windows/Linux/macOS PC running LANsCAN, open Tools → Toolbox → LAN & WAN Speed and click 'Start Local SpeedTest Server (:5209)' (or run `lanscan --speedtest-server`).\n" +
+                                "2. Enter that PC's LAN IP below (not your router IP) and tap Run.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (detectedServers.isNotEmpty()) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                detectedServers.forEach { h ->
+                                    FilterChip(
+                                        selected = srvIp == h.ip,
+                                        onClick = { srvIp = h.ip },
+                                        label = { Text("Detected: ${h.displayName()} (${h.ip})", fontSize = 11.5.sp) }
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = srvIp, onValueChange = { srvIp = it }, label = { Text("LANsCAN Desktop PC IP") }, placeholder = { Text("e.g. 10.10.0.25") }, singleLine = true, modifier = Modifier.weight(2f))
+                            OutlinedTextField(value = portStr, onValueChange = { portStr = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Button(
+                            enabled = !busy && srvIp.isNotBlank(),
+                            onClick = {
+                                busy = true
+                                val p = portStr.toIntOrNull() ?: SpeedTest.DEFAULT_PORT
+                                scope.launch {
+                                    stRes = withContext(Dispatchers.IO) { SpeedTest.runLanSpeedTest(srvIp.trim(), p, 3.0) }
+                                    busy = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (busy) "Streaming 3s Up + 3s Down..." else "Run Local LAN Speed Test") }
+                        stRes?.let { r ->
+                            if (r.error.isNotBlank()) {
+                                Text(r.error, color = MaterialTheme.colorScheme.error, fontSize = 12.5.sp)
+                            } else {
+                                Text(
+                                    "↓ Download: ${"%.1f".format(r.downloadMbps)} Mbps   •   ↑ Upload: ${"%.1f".format(r.uploadMbps)} Mbps" +
+                                        (r.rttMs?.let { "   •   RTT: ${"%.2f".format(it)} ms" }.orEmpty()),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF4ADE80),
+                                    fontSize = 14.sp
+                                )
                             }
                         }
                     }
@@ -904,19 +951,35 @@ private fun NetToolsTab(
                 }
 
                 // Vendor-Neutral 2D Wi-Fi Floorplan Signal Heatmap Painter
+                var activeRoomLabel by remember { mutableStateOf("Router/AP") }
                 Card(shape = RoundedCornerShape(10.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("2D Wi-Fi Floorplan Heatmap Painter", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("2D Wi-Fi Floorplan Heatmap Painter", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = heatmapPins.dropLast(1) }) { Text("Undo", fontSize = 11.sp) }
-                                TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = emptyList() }) { Text("Clear", fontSize = 11.sp) }
+                                TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = heatmapPins.dropLast(1) }) { Text("Undo", fontSize = 12.sp) }
+                                TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = emptyList() }) { Text("Clear", fontSize = 12.sp) }
+                            }
+                        }
+                        if (heatmapPins.size < 2) {
+                            Text(
+                                "How to map your Wi-Fi (3 steps):\n" +
+                                    "1. Stand next to your Router/AP first and tap its position on the grid.\n" +
+                                    "2. Walk to each room, wait 3 seconds for dBm above to settle, pick a room tag below, and tap your spot.\n" +
+                                    "3. After 5–8 pins, Green = Strong, Yellow = Fair, Red = Dead Zone.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Router/AP", "Living", "Office", "Bedroom", "Kitchen", "Hallway").forEach { rm ->
+                                FilterChip(selected = activeRoomLabel == rm, onClick = { activeRoomLabel = rm }, label = { Text(rm, fontSize = 11.5.sp) })
                             }
                         }
                         Text(
                             if (hmSummary.sampleCount == 0) hmSummary.advice
                             else "${hmSummary.sampleCount} pins · Strong ${"%.0f".format(hmSummary.strongPct)}% · Fair ${"%.0f".format(hmSummary.fairPct)}% · Weak ${"%.0f".format(hmSummary.weakPct)}%\n${hmSummary.advice}",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Canvas(
@@ -924,12 +987,12 @@ private fun NetToolsTab(
                                 .fillMaxWidth()
                                 .height(220.dp)
                                 .background(Color(0xFF0B1120), RoundedCornerShape(10.dp))
-                                .pointerInput(liveEnv?.wifiRssiDbm) {
+                                .pointerInput(liveEnv?.wifiRssiDbm, activeRoomLabel) {
                                     detectTapGestures { pos ->
                                         val nx = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         val ny = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         val curRssi = liveEnv?.wifiRssiDbm ?: -62
-                                        heatmapPins = heatmapPins + WifiHeatmap.HeatmapSample(nx, ny, curRssi, "R${heatmapPins.size + 1}")
+                                        heatmapPins = heatmapPins + WifiHeatmap.HeatmapSample(nx, ny, curRssi, activeRoomLabel)
                                     }
                                 }
                         ) {

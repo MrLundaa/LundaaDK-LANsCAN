@@ -213,14 +213,39 @@ class TestWave6Enterprise(unittest.TestCase):
         self.assertIn("AD", host.discovery_tags)
 
     def test_wave6_ui_dialog_imports_cleanly(self) -> None:
+        # Test Topology overrides persistence + User Manual loader even without PySide6
+        import netscan.storage as st_mod
+        with tempfile.TemporaryDirectory() as td:
+            orig = st_mod.SETTINGS_PATH
+            st_mod.SETTINGS_PATH = os.path.join(td, "settings.json")
+            try:
+                st = StorageManager()
+                st.save_topology_overrides(
+                    "10.10.0.1-254@10.10.0.1",
+                    {
+                        "links": {"10.10.0.50": {"parent_ip": "10.10.0.2", "link_type": "wifi", "port_label": "AP-1"}},
+                        "positions": {"10.10.0.50": [120.5, 340.0]},
+                    },
+                )
+                reloaded = StorageManager().get_topology_overrides("10.10.0.1-254@10.10.0.1")
+                self.assertEqual(reloaded["links"]["10.10.0.50"]["link_type"], "wifi")
+                self.assertEqual(reloaded["positions"]["10.10.0.50"], [120.5, 340.0])
+            finally:
+                st_mod.SETTINGS_PATH = orig
+
         try:
             import PySide6  # noqa: F401
         except ImportError:
             self.skipTest("PySide6 not installed")
         from netscan.ui.enterprise_dialog import EnterpriseMonitorDialog
         from netscan.ui.main_window import MainWindow
+        from netscan.ui.manual_dialog import UserManualDialog, load_user_manual_markdown
+        from netscan.ui.topology_dialog import TopologyDialog
 
+        self.assertIn("Interactive Editable Network Topology Map", load_user_manual_markdown())
         self.assertIsNotNone(EnterpriseMonitorDialog)
+        self.assertIsNotNone(UserManualDialog)
+        self.assertIsNotNone(TopologyDialog)
         self.assertIsNotNone(MainWindow)
 
 

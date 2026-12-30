@@ -1,11 +1,20 @@
-"""Interactive Visual Network Topology Map (PySide6 QGraphicsView) for LANsCAN."""
+"""Interactive Editable Visual Network Topology Map (PySide6 QGraphicsView) for LANsCAN.
+
+Features:
+- Drag-and-drop any device freely on the canvas (live-updating edge lines + saved per-network positions)
+- Right-click any device to connect upstream to any discovered Switch / AP / Gateway, toggle
+  Wired (LAN) vs. Wireless (Wi-Fi), edit the port label, or reset to auto-detected
+- 1-Click "Auto-Link Switches (SNMP)" button to poll Bridge FDB tables on managed switches
+- Double-click any device to inspect full host details
+- Mouse-wheel zoom, canvas pan, Fit to View, Reset Layout, and PNG export
+"""
 
 from __future__ import annotations
 
 import math
 from typing import Any, Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -18,12 +27,33 @@ from PySide6.QtWidgets import (
     QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
 
 from ..models import DEFAULT_COLORS, HostRecord
+from ..snmp_portmap import map_hosts_to_switch_ports
+from ..storage import StorageManager
+
+
+class _SnmpLinkWorker(QThread):
+    done = Signal(int, str)
+
+    def __init__(self, hosts: list[HostRecord], community: str) -> None:
+        super().__init__()
+        self._hosts = hosts
+        self._community = community
+
+    def run(self) -> None:
+        try:
+            mapped = map_hosts_to_switch_ports(self._hosts, community=self._community)
+            self.done.emit(len(mapped), "")
+        except Exception as e:
+            self.done.emit(0, str(e))
 
 
 class _ZoomGraphicsView(QGraphicsView):
@@ -40,42 +70,55 @@ class _ZoomGraphicsView(QGraphicsView):
 
 
 class _HostNodeItem(QGraphicsRectItem):
+    """Draggable, right-clickable device card with live edge updates."""
+
     def __init__(
         self,
         host: HostRecord,
-        rect: QRectF,
+        w: float,
+        h: float,
         cat_color: str,
-        on_select: Callable[[str], None] | None = None,
+        link_type: str,
+        port_label: str,
+        on_moved: Callable[[str, QPointF], None],
+        on_context_menu: Callable[[HostRecord, Any], None],
+        on_double_click: Callable[[str], None] | None = None,
     ) -> None:
-        super().__init__(rect)
+        super().__init__(QRectF(-w / 2.0, -h / 2.0, w, h))
         self.host = host
-        self.on_select = on_select
-        self.setCursor(Qt.PointingHandCursor)
+        self._on_moved = on_moved
+        self._on_context_menu = on_context_menu
+        self._on_double_click = on_double_click
+        self.setFlags(
+            QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+            | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+            | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
+        )
+        self.setCursor(Qt.OpenHandCursor)
         self.setAcceptHoverEvents(True)
 
+        rect = self.rect()
         risk_col = DEFAULT_COLORS.get("risk", {}).get(host.risk_level, "#334155")
         border_col = risk_col if host.risk_level in ("critical", "high", "medium") else cat_color
         pen_w = 2.6 if host.risk_level in ("critical", "high") else 1.8
         self.setBrush(QBrush(QColor("#111c32")))
         self.setPen(QPen(QColor(border_col), pen_w))
 
-        # Category accent bar
         bar = QGraphicsRectItem(QRectF(rect.x(), rect.y(), 6, rect.height()), self)
         bar.setBrush(QBrush(QColor(cat_color)))
         bar.setPen(Qt.NoPen)
 
-        # Name + IP + Summary
         name_lbl = QGraphicsSimpleTextItem(host.display_name()[:22], self)
         nf = QFont("Sans Serif", 9)
         nf.setBold(True)
         name_lbl.setFont(nf)
         name_lbl.setBrush(QBrush(QColor("#f8fafc")))
-        name_lbl.setPos(rect.x() + 12, rect.y() + 6)
+        name_lbl.setPos(rect.x() + 12, rect.y() + 5)
 
         ip_lbl = QGraphicsSimpleTextItem(host.ip, self)
         ip_lbl.setFont(QFont("Monospace", 8))
         ip_lbl.setBrush(QBrush(QColor("#94a3b8")))
-        ip_lbl.setPos(rect.x() + 12, rect.y() + 23)
+        ip_lbl.setPos(rect.x() + 12, rect.y() + 22)
 
         sub_txt = host.summary[:24] if host.summary else (host.vendor[:24] or host.category)
         sub_lbl = QGraphicsSimpleTextItem(sub_txt, self)
@@ -83,12 +126,21 @@ class _HostNodeItem(QGraphicsRectItem):
         sub_lbl.setBrush(QBrush(QColor("#64748b")))
         sub_lbl.setPos(rect.x() + 12, rect.y() + 38)
 
+        # Link badge (Wi-Fi / LAN) or Risk pill on top-right
         if host.risk_level in ("critical", "high", "medium") or host.upnp_forwards:
             badge_txt = "WAN!" if host.upnp_forwards and host.risk_level not in ("critical", "high") else host.risk_level.upper()[:4]
             badge_col = "#ef4444" if host.risk_level == "critical" else ("#f97316" if host.risk_level == "high" else "#f59e0b")
-            bx = rect.right() - 42
-            by = rect.y() + 6
-            bg = QGraphicsRectItem(QRectF(bx, by, 36, 15), self)
+        elif link_type == "wifi":
+            badge_txt = "WiFi"
+            badge_col = "#a855f7"
+        else:
+            badge_txt = ""
+            badge_col = ""
+
+        if badge_txt:
+            bx = rect.right() - 40
+            by = rect.y() + 5
+            bg = QGraphicsRectItem(QRectF(bx, by, 34, 15), self)
             bg.setBrush(QBrush(QColor(badge_col)))
             bg.setPen(Qt.NoPen)
             bt = QGraphicsSimpleTextItem(badge_txt, self)
@@ -98,22 +150,33 @@ class _HostNodeItem(QGraphicsRectItem):
             bt.setBrush(QBrush(QColor("#ffffff")))
             bt.setPos(bx + 4, by + 1)
 
+        link_desc = "Wireless (Wi-Fi)" if link_type == "wifi" else "Wired (LAN)"
         self.setToolTip(
             f"{host.display_name()} ({host.ip})\n"
             f"Vendor: {host.vendor or 'Unknown'}\n"
-            + (f"Switch Port: {host.switch_port}\n" if host.switch_port else "")
-            + f"Summary: {host.summary or '-'}\n"
-            f"Risk: {host.risk_level.upper()} ({len(host.security_findings)} finding(s))"
+            f"Connection: {link_desc}" + (f" · {port_label}" if port_label else "") + "\n"
+            f"Summary: {host.summary or '-'}\n"
+            f"Risk: {host.risk_level.upper()} ({len(host.security_findings)} finding(s))\n"
+            "Tip: Drag to move · Right-click to assign Switch/AP & LAN/Wi-Fi · Double-click to inspect"
         )
 
-    def mousePressEvent(self, event) -> None:
-        if self.on_select:
-            self.on_select(self.host.ip)
-        super().mousePressEvent(event)
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            self._on_moved(self.host.ip, value)
+        return super().itemChange(change, value)
+
+    def contextMenuEvent(self, event) -> None:
+        self._on_context_menu(self.host, event.screenPos())
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._on_double_click:
+            self._on_double_click(self.host.ip)
+        super().mouseDoubleClickEvent(event)
 
 
 class TopologyDialog(QDialog):
-    """Interactive visual network topology map: Internet -> Gateway -> Switches/APs & Shadow Routers -> Clients."""
+    """Interactive editable visual network topology map with Drag-and-Drop, Right-Click Wiring & SNMP Auto-Link."""
 
     def __init__(
         self,
@@ -121,54 +184,134 @@ class TopologyDialog(QDialog):
         gateway_ip: str = "",
         category_colors: dict[str, str] | None = None,
         on_select_host: Callable[[str], None] | None = None,
+        storage: StorageManager | None = None,
+        target_range: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("LANsCAN — Interactive Network Topology Map")
-        self.resize(1160, 740)
+        self.setWindowTitle("LANsCAN — Interactive Network Topology Map (Editable)")
+        self.resize(1220, 780)
         self._hosts = [h for h in hosts if h.diff_status != "offline"]
         self._gateway_ip = gateway_ip
         self._cat_colors = category_colors or {}
         self._on_select = on_select_host
+        self._storage = storage
+        self._net_key = f"{target_range}@{gateway_ip}".strip("@") or "default"
+        self._overrides: dict[str, Any] = (
+            self._storage.get_topology_overrides(self._net_key)
+            if self._storage else {"links": {}, "positions": {}}
+        )
+        self._node_items: dict[str, _HostNodeItem] = {}
+        self._edge_records: list[tuple[str, str, QGraphicsLineItem, QGraphicsSimpleTextItem | None]] = []
+        self._snmp_worker: _SnmpLinkWorker | None = None
 
         layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+
+        # Toolbar
         top = QHBoxLayout()
         total_fwds = sum(len(h.upnp_forwards) for h in self._hosts)
-        hdr = QLabel(
-            f"<b>Visual LAN Topology</b> — {len(self._hosts)} active host(s)"
-            + (f"  |  <span style='color:#f97316;'><b>{total_fwds} Active UPnP WAN Port Forward(s)</b></span>" if total_fwds else "")
-            + "  <span style='color:#94a3b8;'>(Scroll to zoom · Drag to pan · Click any device to inspect)</span>"
+        self.hdr_lbl = QLabel(
+            f"<b>Interactive LAN Topology</b> — {len(self._hosts)} active host(s)"
+            + (f"  |  <span style='color:#f97316;'><b>{total_fwds} UPnP WAN Forward(s)</b></span>" if total_fwds else "")
         )
-        top.addWidget(hdr, 1)
+        top.addWidget(self.hdr_lbl, 1)
+
+        self.snmp_btn = QPushButton("Auto-Link Switches (SNMP)")
+        self.snmp_btn.setToolTip("Query SNMP Bridge FDB tables on managed switches to auto-wire devices to their physical switch ports")
+        self.snmp_btn.clicked.connect(self._auto_link_snmp)
+        top.addWidget(self.snmp_btn)
+
+        btn_reset = QPushButton("Reset Positions")
+        btn_reset.setToolTip("Snap all devices back to clean auto-layout (keeps your custom parent/LAN/Wi-Fi links)")
+        btn_reset.clicked.connect(self._reset_positions)
+        top.addWidget(btn_reset)
 
         btn_fit = QPushButton("Fit to View")
-        btn_export = QPushButton("Export PNG")
-        btn_close = QPushButton("Close")
+        btn_fit.clicked.connect(self._fit_view)
         top.addWidget(btn_fit)
+
+        btn_export = QPushButton("Export PNG")
+        btn_export.clicked.connect(self._export_png)
         top.addWidget(btn_export)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
         top.addWidget(btn_close)
         layout.addLayout(top)
+
+        # Quick Help & Legend Strip
+        tip_lbl = QLabel(
+            "<span style='color:#38bdf8;'><b>How to edit:</b></span> "
+            "<b>Drag</b> any device to move it · <b>Right-click</b> any device to pick which Switch / AP / Gateway it connects to and choose <b>Wired (LAN)</b> vs <b>Wireless (Wi-Fi)</b> · <b>Double-click</b> to inspect · <b>Scroll</b> to zoom. &nbsp;|&nbsp; "
+            "<span style='color:#22c55e;'>━━ Wired LAN</span> &nbsp; "
+            "<span style='color:#c084fc;'>╌╌ Wireless Wi-Fi</span> &nbsp; "
+            "<span style='color:#f97316;'>╌╌ WAN Forward / Shadow NAT</span>"
+        )
+        tip_lbl.setWordWrap(True)
+        tip_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 11.5px;")
+        layout.addWidget(tip_lbl)
 
         self.scene = QGraphicsScene(self)
         self.view = _ZoomGraphicsView(self.scene, self)
         layout.addWidget(self.view, 1)
 
-        btn_fit.clicked.connect(self._fit_view)
-        btn_export.clicked.connect(self._export_png)
-        btn_close.clicked.connect(self.accept)
-
         self._build_graph()
         self._fit_view()
 
+    def _save_overrides(self) -> None:
+        if self._storage:
+            self._storage.save_topology_overrides(self._net_key, self._overrides)
+
     def _fit_view(self) -> None:
-        self.view.fitInView(self.scene.itemsBoundingRect().adjusted(-40, -40, 40, 40), Qt.KeepAspectRatio)
+        self.view.fitInView(self.scene.itemsBoundingRect().adjusted(-50, -50, 50, 50), Qt.KeepAspectRatio)
+
+    def _reset_positions(self) -> None:
+        self._overrides["positions"] = {}
+        self._save_overrides()
+        self._build_graph()
+        self._fit_view()
+
+    def _auto_link_snmp(self) -> None:
+        comm, ok = QInputDialog.getText(
+            self,
+            "Auto-Link Switches via SNMP",
+            "SNMPv2c read-only community string to query managed switches (UDP 161 Bridge-MIB FDB):",
+            text="public",
+        )
+        if not ok:
+            return
+        self.snmp_btn.setEnabled(False)
+        self.snmp_btn.setText("Polling Switches...")
+        self._snmp_worker = _SnmpLinkWorker(self._hosts, comm.strip() or "public")
+        self._snmp_worker.done.connect(self._on_snmp_link_done)
+        self._snmp_worker.start()
+
+    def _on_snmp_link_done(self, count: int, err: str) -> None:
+        self.snmp_btn.setEnabled(True)
+        self.snmp_btn.setText("Auto-Link Switches (SNMP)")
+        if err:
+            QMessageBox.warning(self, "SNMP Auto-Link", f"SNMP query error: {err}")
+            return
+        self._build_graph()
+        self._fit_view()
+        if count > 0:
+            QMessageBox.information(self, "SNMP Auto-Link Complete", f"Mapped {count} device(s) to physical switch ports via SNMP Bridge FDB!")
+        else:
+            QMessageBox.information(
+                self,
+                "No SNMP Bridge Tables Found",
+                "No switches returned SNMP Bridge MAC tables.\n\n"
+                "Tip: Enable SNMPv2c on your managed switch (see Tools → Switch Front-Panel Setup Guide), "
+                "or right-click any device on this map to manually assign its Switch/AP and LAN/Wi-Fi link!",
+            )
 
     def _export_png(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export Topology Map", "lanscan-topology.png", "PNG Images (*.png)")
         if not path:
             return
         rect = self.scene.itemsBoundingRect().adjusted(-30, -30, 30, 30)
-        pix = QPixmap(int(rect.width()), int(rect.height()))
+        pix = QPixmap(max(100, int(rect.width())), max(100, int(rect.height())))
         pix.fill(QColor("#0b1120"))
         painter = QPainter(pix)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -176,32 +319,138 @@ class TopologyDialog(QDialog):
         painter.end()
         pix.save(path, "PNG")
 
-    def _add_edge(self, p1: QPointF, p2: QPointF, color: str = "#334155", dashed: bool = False, width: float = 1.6) -> None:
-        line = QGraphicsLineItem(p1.x(), p1.y(), p2.x(), p2.y())
-        pen = QPen(QColor(color), width)
-        if dashed:
-            pen.setStyle(Qt.DashLine)
-        line.setPen(pen)
-        line.setZValue(-1)
-        self.scene.addItem(line)
+    def _resolve_link(self, host: HostRecord, gw_ip: str) -> tuple[str, str, str]:
+        """Return (parent_ip, link_type['lan'|'wifi'], port_label) combining manual override + auto-detection."""
+        ov = (self._overrides.get("links") or {}).get(host.ip)
+        if isinstance(ov, dict):
+            return (
+                str(ov.get("parent_ip") or gw_ip),
+                str(ov.get("link_type") or "lan"),
+                str(ov.get("port_label") or ""),
+            )
+        # Auto-detect Wi-Fi hint for phones/tablets/smart-home when no wired switch port is known
+        if host.upstream_switch_ip:
+            return host.upstream_switch_ip, "lan", host.upstream_port_name or ""
+        likely_wifi = host.category in ("mobile", "smarthome", "tv_streaming", "audio_av", "camera_sec")
+        return gw_ip, ("wifi" if likely_wifi else "lan"), ""
+
+    def _on_node_moved(self, ip: str, pos: QPointF) -> None:
+        self._overrides.setdefault("positions", {})[ip] = [round(pos.x(), 1), round(pos.y(), 1)]
+        self._save_overrides()
+        self._update_edge_geometry()
+
+    def _update_edge_geometry(self) -> None:
+        for child_ip, parent_key, line, lbl in self._edge_records:
+            c_item = self._node_items.get(child_ip)
+            if c_item is None:
+                continue
+            p_item = self._node_items.get(parent_key)
+            p1 = p_item.pos() if p_item is not None else QPointF(0, 120 if parent_key == "__GW__" else 0)
+            p2 = c_item.pos()
+            line.setLine(p1.x(), p1.y(), p2.x(), p2.y())
+            if lbl is not None:
+                lbl.setPos((p1.x() + p2.x()) / 2.0 - 24, (p1.y() + p2.y()) / 2.0 - 8)
+
+    def _on_node_context_menu(self, host: HostRecord, screen_pos) -> None:
+        menu = QMenu(self)
+        links = self._overrides.setdefault("links", {})
+        gw_host = self._find_gateway_host()
+        gw_ip = gw_host.ip if gw_host else "__GW__"
+        cur_parent, cur_type, cur_port = self._resolve_link(host, gw_ip)
+
+        # Submenu: Connect Upstream To...
+        conn_menu = menu.addMenu("Connect Upstream To...")
+        candidates = [
+            h for h in self._hosts
+            if h.ip != host.ip and h.category in ("router_gw", "switch_ap", "dns_server", "server")
+        ]
+        # Always list Gateway & Switches/APs first
+        candidates.sort(key=lambda x: (0 if x == gw_host else (1 if x.category == "switch_ap" else 2), x.ip))
+        for cand in candidates[:24]:
+            mark = "✓ " if cand.ip == cur_parent else ""
+            act = conn_menu.addAction(f"{mark}{cand.display_name()[:24]} ({cand.ip})")
+            act.triggered.connect(lambda _=False, p_ip=cand.ip: self._set_host_link(host.ip, parent_ip=p_ip))
+        conn_menu.addSeparator()
+        act_custom = conn_menu.addAction("Enter custom upstream IP...")
+        act_custom.triggered.connect(lambda: self._prompt_custom_parent(host))
+
+        # Connection Type: Wired (LAN) vs Wireless (Wi-Fi)
+        menu.addSeparator()
+        act_lan = menu.addAction(("✓ " if cur_type == "lan" else "") + "Connection: Wired (LAN)")
+        act_lan.triggered.connect(lambda: self._set_host_link(host.ip, link_type="lan"))
+        act_wifi = menu.addAction(("✓ " if cur_type == "wifi" else "") + "Connection: Wireless (Wi-Fi)")
+        act_wifi.triggered.connect(lambda: self._set_host_link(host.ip, link_type="wifi"))
+
+        act_port = menu.addAction(f"Set Port / SSID Label... ({cur_port or 'none'})")
+        act_port.triggered.connect(lambda: self._prompt_port_label(host, cur_port))
+
+        menu.addSeparator()
+        if host.ip in links or host.ip in (self._overrides.get("positions") or {}):
+            act_rst = menu.addAction("Reset This Device to Auto-Detected")
+            act_rst.triggered.connect(lambda: self._reset_single_host(host.ip))
+
+        act_insp = menu.addAction("Inspect Host Details")
+        act_insp.triggered.connect(lambda: self._on_select and self._on_select(host.ip))
+        menu.exec(screen_pos)
+
+    def _set_host_link(self, ip: str, parent_ip: str | None = None, link_type: str | None = None, port_label: str | None = None) -> None:
+        gw_host = self._find_gateway_host()
+        gw_ip = gw_host.ip if gw_host else "__GW__"
+        h = next((x for x in self._hosts if x.ip == ip), None)
+        if not h:
+            return
+        cp, ct, cport = self._resolve_link(h, gw_ip)
+        self._overrides.setdefault("links", {})[ip] = {
+            "parent_ip": parent_ip if parent_ip is not None else cp,
+            "link_type": link_type if link_type is not None else ct,
+            "port_label": port_label if port_label is not None else cport,
+        }
+        self._save_overrides()
+        self._build_graph()
+
+    def _prompt_custom_parent(self, host: HostRecord) -> None:
+        val, ok = QInputDialog.getText(self, "Upstream Parent IP", f"Enter upstream Switch/AP/Router IP for {host.display_name()}:")
+        if ok and val.strip():
+            self._set_host_link(host.ip, parent_ip=val.strip())
+
+    def _prompt_port_label(self, host: HostRecord, current: str) -> None:
+        val, ok = QInputDialog.getText(
+            self,
+            "Port / Wi-Fi Label",
+            f"Label for {host.display_name()} (e.g. Port 4, SFP+1, 5GHz AP):",
+            text=current,
+        )
+        if ok:
+            self._set_host_link(host.ip, port_label=val.strip())
+
+    def _reset_single_host(self, ip: str) -> None:
+        (self._overrides.get("links") or {}).pop(ip, None)
+        (self._overrides.get("positions") or {}).pop(ip, None)
+        self._save_overrides()
+        self._build_graph()
+
+    def _find_gateway_host(self) -> HostRecord | None:
+        gw = next((h for h in self._hosts if self._gateway_ip and h.ip == self._gateway_ip), None)
+        return gw or next((h for h in self._hosts if h.category == "router_gw"), None)
 
     def _build_graph(self) -> None:
         self.scene.clear()
-        node_w, node_h = 180.0, 56.0
-        gw_host = next((h for h in self._hosts if self._gateway_ip and h.ip == self._gateway_ip), None)
-        if gw_host is None:
-            gw_host = next((h for h in self._hosts if h.category == "router_gw"), None)
+        self._node_items.clear()
+        self._edge_records.clear()
+
+        node_w, node_h = 186.0, 58.0
+        gw_host = self._find_gateway_host()
+        gw_key = gw_host.ip if gw_host else "__GW__"
 
         infra_hosts = [
             h for h in self._hosts
             if h is not gw_host and h.category in ("switch_ap", "router_gw", "dns_server")
         ]
         client_hosts = [h for h in self._hosts if h is not gw_host and h not in infra_hosts]
-        client_hosts.sort(key=lambda h: (h.category, h.ip))
+        client_hosts.sort(key=lambda h: (self._resolve_link(h, gw_key)[0], h.category, h.ip))
 
         # Tier 0: Internet / WAN node
-        inet_center = QPointF(0, 0)
-        inet = QGraphicsEllipseItem(QRectF(-70, -24, 140, 48))
+        inet = QGraphicsEllipseItem(QRectF(-74, -24, 148, 48))
         inet.setBrush(QBrush(QColor("#1e293b")))
         inet.setPen(QPen(QColor("#38bdf8"), 2.0))
         self.scene.addItem(inet)
@@ -212,89 +461,114 @@ class TopologyDialog(QDialog):
         inet_lbl.setBrush(QBrush(QColor("#38bdf8")))
         inet_lbl.setPos(-48, -8)
 
+        saved_pos = self._overrides.get("positions") or {}
+
+        def _place_host(h: HostRecord, default_pt: QPointF) -> _HostNodeItem:
+            _, ltype, plbl = self._resolve_link(h, gw_key)
+            col = self._cat_colors.get(h.category, "#38bdf8")
+            item = _HostNodeItem(
+                host=h,
+                w=node_w,
+                h=node_h,
+                cat_color=col,
+                link_type=ltype,
+                port_label=plbl,
+                on_moved=self._on_node_moved,
+                on_context_menu=self._on_node_context_menu,
+                on_double_click=self._on_select,
+            )
+            sp = saved_pos.get(h.ip)
+            if isinstance(sp, list) and len(sp) == 2:
+                item.setPos(float(sp[0]), float(sp[1]))
+            else:
+                item.setPos(default_pt)
+            self.scene.addItem(item)
+            self._node_items[h.ip] = item
+            return item
+
         # Tier 1: Primary Gateway
-        gw_center = QPointF(0, 120)
-        self._add_edge(QPointF(0, 24), QPointF(0, gw_center.y() - node_h / 2), color="#38bdf8", width=2.4)
+        gw_pt = QPointF(0, 120)
         if gw_host:
-            col = self._cat_colors.get(gw_host.category, "#38bdf8")
-            self.scene.addItem(_HostNodeItem(gw_host, QRectF(-node_w / 2, gw_center.y() - node_h / 2, node_w, node_h), col, self._on_select))
+            gw_item = _place_host(gw_host, gw_pt)
+            line_wan = QGraphicsLineItem(0, 24, gw_item.pos().x(), gw_item.pos().y())
+            line_wan.setPen(QPen(QColor("#38bdf8"), 2.4))
+            line_wan.setZValue(-2)
+            self.scene.addItem(line_wan)
+            self._edge_records.append((gw_host.ip, "__WAN__", line_wan, None))
         else:
-            ph = QGraphicsRectItem(QRectF(-node_w / 2, gw_center.y() - node_h / 2, node_w, node_h))
+            ph = QGraphicsRectItem(QRectF(-node_w / 2, gw_pt.y() - node_h / 2, node_w, node_h))
             ph.setBrush(QBrush(QColor("#1e293b")))
             ph.setPen(QPen(QColor("#64748b"), 1.5, Qt.DashLine))
             self.scene.addItem(ph)
             lbl = QGraphicsSimpleTextItem(f"Gateway ({self._gateway_ip or 'LAN'})", ph)
             lbl.setBrush(QBrush(QColor("#cbd5e1")))
-            lbl.setPos(-node_w / 2 + 16, gw_center.y() - 8)
+            lbl.setPos(-node_w / 2 + 16, gw_pt.y() - 8)
+            line_wan = QGraphicsLineItem(0, 24, 0, gw_pt.y() - node_h / 2)
+            line_wan.setPen(QPen(QColor("#38bdf8"), 2.4))
+            line_wan.setZValue(-2)
+            self.scene.addItem(line_wan)
 
-        # Tier 2: Managed Switches, APs, DNS & Secondary/Shadow Routers
-        infra_y = 260.0
-        infra_centers: list[QPointF] = []
-        infra_pos_by_ip: dict[str, QPointF] = {}
+        # Tier 2: Managed Switches, APs, DNS & Secondary Routers
+        infra_y = 265.0
         if infra_hosts:
-            spacing = 215.0
+            spacing = 225.0
             start_x = -((len(infra_hosts) - 1) * spacing) / 2.0
             for idx, h in enumerate(infra_hosts):
-                cx = start_x + idx * spacing
-                pos = QPointF(cx, infra_y)
-                infra_centers.append(pos)
-                infra_pos_by_ip[h.ip] = pos
-                is_shadow = h.category == "router_gw"
-                self._add_edge(
-                    QPointF(gw_center.x(), gw_center.y() + node_h / 2),
-                    QPointF(cx, infra_y - node_h / 2),
-                    color="#f59e0b" if is_shadow else "#0ea5e9",
-                    dashed=is_shadow,
-                    width=2.0,
-                )
-                col = self._cat_colors.get(h.category, "#0ea5e9")
-                self.scene.addItem(_HostNodeItem(h, QRectF(cx - node_w / 2, infra_y - node_h / 2, node_w, node_h), col, self._on_select))
-                if is_shadow:
-                    sub = QGraphicsEllipseItem(QRectF(cx - 65, infra_y + 48, 130, 32))
-                    sub.setBrush(QBrush(QColor("#1f1608")))
-                    sub.setPen(QPen(QColor("#f59e0b"), 1.4, Qt.DashLine))
-                    self.scene.addItem(sub)
-                    st = QGraphicsSimpleTextItem("Hidden NAT Subnet?", sub)
-                    st.setFont(QFont("Sans Serif", 7))
-                    st.setBrush(QBrush(QColor("#fbbf24")))
-                    st.setPos(cx - 50, infra_y + 58)
-                    self._add_edge(QPointF(cx, infra_y + node_h / 2), QPointF(cx, infra_y + 48), color="#f59e0b", dashed=True, width=1.4)
+                _place_host(h, QPointF(start_x + idx * spacing, infra_y))
 
-        # Tier 3: LAN Clients arranged in clean multi-row grid below infrastructure
-        client_y0 = 400.0 if infra_hosts else 260.0
+        # Tier 3: Clients grouped cleanly in multi-row grid
+        client_y0 = 420.0 if infra_hosts else 270.0
         cols = max(4, min(8, int(math.ceil(math.sqrt(max(1, len(client_hosts)) * 1.5)))))
-        col_gap = 200.0
-        row_gap = 84.0
-        anchor_hub = QPointF(0, infra_y + node_h / 2 + 26) if infra_hosts else QPointF(0, gw_center.y() + node_h / 2)
-        if infra_hosts:
-            # Draw clean backbone bus line connecting infra tier to clients
-            bus_y = client_y0 - 44.0
-            self._add_edge(QPointF(0, gw_center.y() + node_h / 2), QPointF(0, bus_y), color="#334155", width=1.6)
-            anchor_hub = QPointF(0, bus_y)
-
+        col_gap = 212.0
+        row_gap = 92.0
         for idx, h in enumerate(client_hosts):
             row = idx // cols
             col_i = idx % cols
             row_count = min(cols, len(client_hosts) - row * cols)
             start_x = -((row_count - 1) * col_gap) / 2.0
-            cx = start_x + col_i * col_gap
-            cy = client_y0 + row * row_gap
-            if h.upstream_switch_ip and h.upstream_switch_ip in infra_pos_by_ip:
-                sw_pos = infra_pos_by_ip[h.upstream_switch_ip]
-                p1 = QPointF(sw_pos.x(), sw_pos.y() + node_h / 2)
-                p2 = QPointF(cx, cy - node_h / 2)
-                self._add_edge(p1, p2, color="#22c55e", width=1.8)
-                if h.upstream_port_name:
-                    plbl = QGraphicsSimpleTextItem(h.upstream_port_name[:18])
-                    plbl.setFont(QFont("Monospace", 7))
-                    plbl.setBrush(QBrush(QColor("#4ade80")))
-                    plbl.setPos((p1.x() + p2.x()) / 2 - 22, (p1.y() + p2.y()) / 2 - 6)
-                    self.scene.addItem(plbl)
-            elif h.upstream_switch_ip and gw_host and h.upstream_switch_ip == gw_host.ip:
-                self._add_edge(QPointF(gw_center.x(), gw_center.y() + node_h / 2), QPointF(cx, cy - node_h / 2), color="#22c55e", width=1.8)
-            elif row == 0:
-                self._add_edge(anchor_hub, QPointF(cx, cy - node_h / 2), color="#1e293b", width=1.2)
-            col = self._cat_colors.get(h.category, "#6366f1")
-            self.scene.addItem(_HostNodeItem(h, QRectF(cx - node_w / 2, cy - node_h / 2, node_w, node_h), col, self._on_select))
+            _place_host(h, QPointF(start_x + col_i * col_gap, client_y0 + row * row_gap))
+
+        # Build live edges for every non-gateway host
+        for h in self._hosts:
+            if h is gw_host:
+                continue
+            parent_ip, ltype, plbl = self._resolve_link(h, gw_key)
+            if parent_ip not in self._node_items and parent_ip != "__GW__":
+                parent_ip = gw_key
+            is_shadow = h.category == "router_gw"
+            if is_shadow:
+                ecol, dashed, width = "#f59e0b", True, 2.0
+            elif ltype == "wifi":
+                ecol, dashed, width = "#a855f7", True, 1.6
+            else:
+                ecol = "#22c55e" if (plbl or parent_ip != gw_key) else "#38bdf8"
+                dashed, width = False, 1.8
+
+            line = QGraphicsLineItem()
+            pen = QPen(QColor(ecol), width)
+            if dashed:
+                pen.setStyle(Qt.DashLine)
+            line.setPen(pen)
+            line.setZValue(-1)
+            self.scene.addItem(line)
+
+            edge_txt = plbl or ("Wi-Fi" if ltype == "wifi" else "")
+            lbl_item: QGraphicsSimpleTextItem | None = None
+            if edge_txt:
+                lbl_item = QGraphicsSimpleTextItem(edge_txt[:18])
+                lbl_item.setFont(QFont("Monospace", 7))
+                lbl_item.setBrush(QBrush(QColor("#d8b4fe" if ltype == "wifi" else "#4ade80")))
+                lbl_item.setZValue(0)
+                self.scene.addItem(lbl_item)
+
+            self._edge_records.append((h.ip, parent_ip, line, lbl_item))
+
             if h.upnp_forwards:
-                self._add_edge(QPointF(cx, cy - node_h / 2), QPointF(0, 24), color="#f97316", dashed=True, width=1.5)
+                fwd_line = QGraphicsLineItem()
+                fpen = QPen(QColor("#f97316"), 1.5, Qt.DashLine)
+                fwd_line.setPen(fpen)
+                fwd_line.setZValue(-2)
+                self.scene.addItem(fwd_line)
+                self._edge_records.append((h.ip, "__WAN__", fwd_line, None))
+
+        self._update_edge_geometry()

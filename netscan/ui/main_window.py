@@ -77,6 +77,7 @@ from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
 from .enterprise_dialog import EnterpriseMonitorDialog
 from .heatmap_dialog import WifiHeatmapDialog
+from .manual_dialog import UserManualDialog
 from .wifi_dialog import WifiAnalyzerDialog
 from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
 
@@ -460,8 +461,14 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("Interactive Network Topology Map...", self._on_open_topology)
         tools_menu.addSeparator()
         tools_menu.addAction("Import Target IPs from File (.txt / .csv)...", self._on_import_ip_list)
+        tools_menu.addAction("User Manual & Setup Guides...", self._on_open_manual)
         self.tools_btn.setMenu(tools_menu)
         top_bar.addWidget(self.tools_btn)
+
+        self.manual_btn = QPushButton("Manual")
+        self.manual_btn.setToolTip("Open offline LANsCAN User Manual & Setup Guides (Topology, Switch SNMP, Wi-Fi Heatmap, Speed Tests, Web Agent)")
+        self.manual_btn.clicked.connect(self._on_open_manual)
+        top_bar.addWidget(self.manual_btn)
 
         self.colors_btn = QPushButton("Colors")
         self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
@@ -1864,6 +1871,8 @@ class MainWindow(QMainWindow):
             gateway_ip=gw,
             category_colors=cat_colors,
             on_select_host=lambda ip: self._reselect_ip(ip),
+            storage=self.storage,
+            target_range=self.target_edit.text().strip(),
             parent=self,
         )
         dlg.exec()
@@ -1939,6 +1948,10 @@ class MainWindow(QMainWindow):
             on_hosts_enriched=lambda: self.model.layoutChanged.emit(),
             parent=self,
         )
+        dlg.exec()
+
+    def _on_open_manual(self) -> None:
+        dlg = UserManualDialog(parent=self)
         dlg.exec()
 
     def _on_config_backup_host(self, host: HostRecord) -> None:

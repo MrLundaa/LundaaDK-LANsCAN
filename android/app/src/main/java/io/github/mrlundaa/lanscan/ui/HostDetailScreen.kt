@@ -553,18 +553,18 @@ internal fun SecurityFindingCard(
         border = BorderStroke(0.8.dp, sevColor.copy(alpha = 0.45f)),
         shape = RoundedCornerShape(10.dp)
     ) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 RiskPill(finding.severity)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (!hostHeader.isNullOrBlank()) {
                         Text(
                             hostHeader,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
+                            fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -572,11 +572,13 @@ internal fun SecurityFindingCard(
                     Text(
                         finding.title + (finding.port?.let { " (:$it)" } ?: ""),
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp
                     )
                     Text(
                         "${finding.category} · ${finding.detail}",
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -592,37 +594,37 @@ internal fun SecurityFindingCard(
             if (expanded && hasRichHelp) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                 if (finding.explanation.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("What is going on", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Text(finding.explanation, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("What is going on", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        Text(finding.explanation, fontSize = 13.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (finding.impact.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Why it matters", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Text(finding.impact, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Why it matters", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        Text(finding.impact, fontSize = 13.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (finding.recommendation.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("What to do", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        Text(finding.recommendation, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("What to do", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.primary)
+                        Text(finding.recommendation, fontSize = 13.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (onInspectHost != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         OutlinedButton(
                             onClick = onInspectHost,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            Text("Inspect Host", fontSize = 12.sp)
+                            Text("Inspect Host", fontSize = 13.sp)
                         }
                     }
                 }
             } else if (!expanded && hasRichHelp) {
                 Text(
                     "Tap to read what is going on & how to fix",
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
             }

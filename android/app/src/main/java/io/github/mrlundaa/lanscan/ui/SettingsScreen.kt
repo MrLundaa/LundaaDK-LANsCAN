@@ -1,7 +1,9 @@
 package io.github.mrlundaa.lanscan.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -70,6 +72,48 @@ internal fun SettingsAndSupportScreen(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Offline In-App User Manual & Setup Guides
+        var showManual by remember { mutableStateOf(false) }
+        Card(
+            Modifier.fillMaxWidth().clickable { showManual = !showManual },
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.MenuBook, null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        if (showManual) "User Manual & Setup Guides (Tap to collapse)" else "User Manual & Setup Guides (Tap to open)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (showManual) {
+                    HorizontalDivider()
+                    val guideItems = listOf(
+                        "1. Scanning & Unnamed Devices" to "Full Smart Scan checks ~206 ports (excluding raw printer ports 515 & 9100–9107) and automatically retries sleeping Wi-Fi devices. Some phones/IoT devices block mDNS/NetBIOS/rDNS — tap any device to save a permanent Custom Label & Category.",
+                        "2. Visual Switch Front-Panel (SNMP)" to "Enable read-only SNMP (UDP 161) on your managed switch first: UniFi (Settings → System → Advanced → SNMP), TP-Link Omada (Settings → Services → SNMP), Netgear (System → SNMP), Cisco ('snmp-server community public RO'), MikroTik (IP → SNMP → Enabled). Supports SNMPv2c and SNMPv3 SHA-256 + AES-128.",
+                        "3. 2D Wi-Fi Floorplan Heatmap" to "Open Tools → Net Tools → Wi-Fi & Heatmap. Stand beside your router first and tap its spot on the grid. Walk room-to-room, wait 3 seconds for dBm to settle, select a room tag, and tap 5–8 pins. Green = Strong, Yellow = Fair, Red = Dead Zone.",
+                        "4. Internet (WAN) vs Local LAN Speed Test" to "Internet (WAN) Speed & Bufferbloat works with 1 tap and zero setup. Local LAN Speed Test measures pure Wi-Fi speed to a PC: start the SpeedTest Server (:5209) on your LANsCAN Desktop PC first, then enter that PC's IP (not your router IP) on Android.",
+                        "5. Security Findings & Suppression" to "Tap any Security finding to read What is going on, Why it matters, and What to do. If a finding is intentional on your lab, suppress/authorize it inside Host Details.",
+                        "6. IPAM Grid & Topology" to "IPAM defaults to finger-friendly Large (8×32) cells with a 1-tap Compact (16×16) toggle. Tap colored cells to inspect hosts or dark cells to copy free IPs. On Desktop, you can also drag-and-drop and right-click Topology nodes to assign Switches & Wired/Wi-Fi links."
+                    )
+                    guideItems.forEach { (heading, body) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(heading, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            Text(body, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    Text(
+                        "Step-by-step setup guides for Managed Switches (SNMP), Wi-Fi Floorplan Heatmap, LAN vs WAN Speed Tests, Security, and Topology.",
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         Text("Appearance & Colors", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
         // Material 3 Light / Dark / System Theme Toggle

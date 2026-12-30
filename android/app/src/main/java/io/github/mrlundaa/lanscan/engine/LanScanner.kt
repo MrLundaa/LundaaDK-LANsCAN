@@ -393,7 +393,7 @@ class LanScanner(private val context: Context) {
                 }
             }
 
-            val p2Sem = Semaphore(20)
+            val p2Sem = Semaphore(12)
             val perHost = coroutineScope {
                 allHostIps.map { ip ->
                     async {
@@ -422,12 +422,28 @@ class LanScanner(private val context: Context) {
                                         if (hname != ip && hname.isNotBlank()) ptrs["sys"] = listOf(hname)
                                     } catch (_: Exception) {}
                                 }
-                                val (nbNames, nbMac) = ProtocolProbes.probeNetbios(ip)
+                                var (nbNames, nbMac) = ProtocolProbes.probeNetbios(ip)
                                 val md = passiveResults.mdns[ip]
-                                val mdnsPtr = if (md?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
-                                val llmnrName = if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && md?.hostnames.isNullOrEmpty()) {
+                                var mdnsPtr = if (md?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
+                                var llmnrName = if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && md?.hostnames.isNullOrEmpty()) {
                                     ProtocolProbes.probeLlmnrPtr(ip)
                                 } else ""
+
+                                // 2nd-chance naming retry for sleeping Wi-Fi devices that dropped the first UDP query
+                                if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && llmnrName.isBlank() && md?.hostnames.isNullOrEmpty() && ip != localIp) {
+                                    for ((lbl, srv) in resolvers) {
+                                        val res2 = ProtocolProbes.probePtrUdp(ip, srv)
+                                        if (res2.isNotEmpty()) { ptrs[lbl] = res2; break }
+                                    }
+                                    if (ptrs.isEmpty()) {
+                                        val nb2 = ProtocolProbes.probeNetbios(ip)
+                                        if (nb2.first.isNotEmpty()) { nbNames = nb2.first; if (nbMac.isBlank()) nbMac = nb2.second }
+                                    }
+                                    if (ptrs.isEmpty() && nbNames.isEmpty()) {
+                                        mdnsPtr = ProtocolProbes.probeMdnsPtr(ip)
+                                        if (mdnsPtr.isBlank()) llmnrName = ProtocolProbes.probeLlmnrPtr(ip)
+                                    }
+                                }
                                 val cast = ProtocolProbes.probeCast(ip)
                                 val snmp = ProtocolProbes.probeSnmp(ip)
                                 PerHostPhase2(ip, rtt, ttl, ptrs, nbNames, nbMac, mdnsPtr, llmnrName, cast, snmp)
@@ -804,6 +820,24 @@ class LanScanner(private val context: Context) {
         }.awaitAll().filterNotNull().sorted()
 
         openList.addAll(hits)
+        // 2nd-chance wakeup retry for Wi-Fi DTIM power-save devices that missed the 380ms first burst
+        if (openList.isEmpty() && !deep && isActive) {
+            val wakeupPorts = listOf(22, 53, 80, 135, 139, 443, 445, 554, 631, 3389, 5000, 8008, 8080, 8443)
+            val retryHits = wakeupPorts.map { port ->
+                async(Dispatchers.IO) {
+                    pSem.withPermit {
+                        if (!isActive || port in ProtocolProbes.RAW_PRINTER_PORTS) return@withPermit null
+                        try {
+                            Socket().use { s -> s.connect(InetSocketAddress(host.ip, port), 620) }
+                            port
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+            }.awaitAll().filterNotNull().sorted()
+            openList.addAll(retryHits)
+        }
         val openSet = openList.toSet()
 
         // Fingerprint open ports (plus RDP TLS cert CN extraction on 3389!)

@@ -915,3 +915,31 @@ class StorageManager:
                 cfg["snoozed_hosts"][key] = until
             self.save_maintenance_config(cfg)
         return until
+
+    # ------------------------------------------------------------------
+    # Custom Interactive Topology Map Overrides (Links, LAN/Wi-Fi, Positions)
+    # ------------------------------------------------------------------
+    def get_topology_overrides(self, network_key: str = "") -> dict[str, Any]:
+        all_ov = self.settings.get("topology_overrides")
+        if not isinstance(all_ov, dict):
+            return {"links": {}, "positions": {}}
+        nk = re.sub(r"\s+", "", (network_key or "default").strip().lower()) or "default"
+        rec = all_ov.get(nk)
+        if not isinstance(rec, dict):
+            return {"links": {}, "positions": {}}
+        return {
+            "links": dict(rec.get("links") or {}),
+            "positions": dict(rec.get("positions") or {}),
+        }
+
+    def save_topology_overrides(self, network_key: str, data: dict[str, Any]) -> None:
+        all_ov = self.settings.get("topology_overrides")
+        if not isinstance(all_ov, dict):
+            all_ov = {}
+        nk = re.sub(r"\s+", "", (network_key or "default").strip().lower()) or "default"
+        all_ov[nk] = {
+            "links": dict(data.get("links") or {}),
+            "positions": dict(data.get("positions") or {}),
+        }
+        self.settings["topology_overrides"] = all_ov
+        self.save_settings()

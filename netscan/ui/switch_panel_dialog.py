@@ -129,7 +129,31 @@ class SwitchPanelDialog(QDialog):
         self.query_btn = QPushButton("Query Switch")
         self.query_btn.clicked.connect(self._run_query)
         row1.addWidget(self.query_btn)
+
+        self.guide_btn = QPushButton("Setup Guide ▾")
+        self.guide_btn.setCheckable(True)
+        self.guide_btn.setChecked(True)
+        self.guide_btn.toggled.connect(self._toggle_guide)
+        row1.addWidget(self.guide_btn)
         layout.addLayout(row1)
+
+        # Collapsible Switch SNMP Setup Guide (auto-hides once a switch responds!)
+        self.guide_frame = QFrame()
+        self.guide_frame.setStyleSheet("QFrame { background: #0f172a; border: 1px solid #1e3a5f; border-radius: 8px; }")
+        gf_lay = QVBoxLayout(self.guide_frame)
+        gf_lay.setContentsMargins(12, 8, 12, 8)
+        guide_lbl = QLabel(
+            "<b style='color:#38bdf8;'>First-Time Setup — How to Enable SNMP on Your Managed Switch (Read-Only):</b><br>"
+            "• <b>Ubiquiti UniFi:</b> UniFi Network → <i>Settings → System → Advanced → SNMP</i> → Enable SNMPv1/v2c (set community e.g. <code>public</code>) or SNMPv3, then Apply.<br>"
+            "• <b>TP-Link Omada / JetStream:</b> <i>Settings → Services → SNMP</i> (or Switch Web UI → <i>SNMP → SNMP Config</i>) → Enable SNMPv2c/v3 read-only.<br>"
+            "• <b>Netgear Smart / Managed:</b> Switch Web UI → <i>System → SNMP → SNMP Configuration</i> → Enable &amp; add Read-Only community.<br>"
+            "• <b>Cisco / Aruba / HP:</b> CLI: <code>snmp-server community public RO</code> (or configure an SNMPv3 USM SHA256/AES128 user).<br>"
+            "• <b>MikroTik RouterOS:</b> WinBox/WebFig → <i>IP → SNMP</i> → check <b>Enabled</b> (UDP port 161 reachable from your LAN).<br>"
+            "<small style='color:#94a3b8;'>Note: Unmanaged (dumb) switches do not have an IP address or SNMP and cannot report individual ports.</small>"
+        )
+        guide_lbl.setWordWrap(True)
+        gf_lay.addWidget(guide_lbl)
+        layout.addWidget(self.guide_frame)
 
         self.summary_lbl = QLabel("Select a managed switch and click <b>Query Switch</b> to render live physical port LEDs, speeds, PoE status, hardware sensors, and connected devices.")
         self.summary_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
@@ -209,6 +233,10 @@ class SwitchPanelDialog(QDialog):
         foot.addWidget(close_btn)
         layout.addLayout(foot)
 
+    def _toggle_guide(self, checked: bool) -> None:
+        self.guide_frame.setVisible(checked)
+        self.guide_btn.setText("Setup Guide ▾" if checked else "Setup Guide ▸")
+
     def _on_ver_changed(self) -> None:
         is_v3 = self.ver_combo.currentData() == "3"
         self.comm_edit.setVisible(not is_v3)
@@ -281,6 +309,8 @@ class SwitchPanelDialog(QDialog):
             self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{res.get('summary', res['error'])}</span>")
         else:
             self.summary_lbl.setText(f"<b>{res['switch_ip']}</b> &nbsp;|&nbsp; {res.get('summary', '')}")
+            if ports:
+                self.guide_btn.setChecked(False)
 
         # Rebuild visual RJ45/SFP faceplate (2 rows of 12/24 like a real rack switch!)
         while self.port_grid.count():
