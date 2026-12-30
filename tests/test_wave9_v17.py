@@ -235,6 +235,25 @@ class TestWave9V17(unittest.TestCase):
         self.assertTrue(args.ip_conflicts)
         self.assertEqual(args.ip_history, "10.10.0.5")
 
+    def test_unified_family_theme_and_vector_icons(self) -> None:
+        from netscan.ui.theme import get_theme_stylesheet
+        self.assertIn("#0b1120", get_theme_stylesheet("dark"))
+        self.assertIn("#2563eb", get_theme_stylesheet("dark"))
+        self.assertIn("#f8fafc", get_theme_stylesheet("light"))
+        self.assertEqual(get_theme_stylesheet("system"), "")
+        try:
+            from PySide6.QtWidgets import QApplication
+            from netscan.ui.icons import get_action_icon, get_category_icon
+            _app = QApplication.instance() or QApplication([])
+            for name in ("radar", "topology", "tools", "manual", "palette", "history", "export", "heart", "shield", "lan", "security", "theme_dark", "theme_light"):
+                ico = get_action_icon(name)
+                self.assertFalse(ico.isNull(), msg=f"Icon {name} was null")
+            for cat in ("router_gw", "switch_ap", "dns_server", "web_server", "server", "game_server", "storage", "workstation", "mobile", "camera_sec", "smarthome", "printer_3d", "power_iot"):
+                cico = get_category_icon(cat)
+                self.assertFalse(cico.isNull(), msg=f"Category icon {cat} was null")
+        except ImportError:
+            pass
+
 
 if __name__ == "__main__":
     unittest.main()

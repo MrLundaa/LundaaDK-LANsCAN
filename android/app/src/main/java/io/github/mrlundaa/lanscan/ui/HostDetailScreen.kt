@@ -151,6 +151,7 @@ internal fun HostDetailInspector(
                         CategoryPill(
                             label = catLbl,
                             color = accent,
+                            categoryKey = effCatKey,
                             onClick = { showCategoryDialog = true }
                         )
                         Text("Tap to change", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

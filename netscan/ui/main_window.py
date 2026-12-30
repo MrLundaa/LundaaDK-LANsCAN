@@ -69,9 +69,11 @@ from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
+from .icons import get_action_icon, get_category_icon
 from .ipam_dialog import IpamDialog
 from .spy_check_dialog import SpyCheckDialog
 from .switch_panel_dialog import SwitchPanelDialog
+from .theme import get_theme_stylesheet
 from .timeline_dialog import TimelineDialog
 from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
@@ -343,6 +345,7 @@ class MainWindow(QMainWindow):
             self._tray_icon.setToolTip(f"{__app_name__} v{__version__}")
 
         self._build_ui()
+        self._apply_ui_theme()
         self._populate_interfaces()
         self._load_initial_snapshot()
         self._refresh_all_views()
@@ -361,7 +364,13 @@ class MainWindow(QMainWindow):
 
         # ---- Row 1: Top Command Bar ----
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(8)
+        top_bar.setSpacing(6)
+
+        # Signature LANsCAN Brand Emblem (matching Android TopAppBar)
+        brand_lbl = QLabel()
+        brand_lbl.setPixmap(get_action_icon("radar", "#38bdf8", 22).pixmap(22, 22))
+        brand_lbl.setToolTip(f"{__app_name__} v{__version__}")
+        top_bar.addWidget(brand_lbl)
 
         top_bar.addWidget(QLabel("<b>Interface:</b>"))
         self.iface_combo = QComboBox()
@@ -408,21 +417,24 @@ class MainWindow(QMainWindow):
             self.priv_chk.setVisible(False)
         top_bar.addWidget(self.priv_chk)
 
-        self.scan_btn = QPushButton("  Scan Network  ")
+        self.scan_btn = QPushButton(" Scan Network ")
+        self.scan_btn.setIcon(get_action_icon("radar", "#ffffff", 16))
         self.scan_btn.setMinimumHeight(32)
         self.scan_btn.setStyleSheet(
             "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
-            "border-radius: 6px; padding: 4px 14px; }"
-            "QPushButton:hover { background-color: #1d4ed8; }"
+            "border: 1px solid #3b82f6; border-radius: 7px; padding: 4px 14px; }"
+            "QPushButton:hover { background-color: #1d4ed8; border-color: #38bdf8; }"
         )
         self.scan_btn.clicked.connect(self._on_scan_clicked)
         top_bar.addWidget(self.scan_btn)
 
         self.watch_btn = QToolButton()
+        self.watch_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.watch_btn.setIcon(get_action_icon("watch", "#38bdf8", 15))
         self.watch_btn.setText("Watch: Off ▾")
         self.watch_btn.setToolTip("Auto-rescan on a schedule and send desktop notifications when new or changed devices appear")
         self.watch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.watch_btn.setMinimumHeight(28)
+        self.watch_btn.setMinimumHeight(30)
         watch_menu = QMenu(self.watch_btn)
         for mins, lbl in ((0, "Off"), (2, "Every 2 min"), (5, "Every 5 min"), (15, "Every 15 min"), (30, "Every 30 min")):
             watch_menu.addAction(lbl, lambda _=False, m=mins: self._set_watch_interval(m))
@@ -437,27 +449,30 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(sep)
 
         self.topo_btn = QPushButton("Topology")
+        self.topo_btn.setIcon(get_action_icon("topology", "#38bdf8", 15))
         self.topo_btn.setToolTip("Open interactive visual LAN topology map (Gateway -> Switches/APs & Shadow Routers -> Clients)")
         self.topo_btn.clicked.connect(self._on_open_topology)
         top_bar.addWidget(self.topo_btn)
 
         self.tools_btn = QToolButton()
+        self.tools_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.tools_btn.setIcon(get_action_icon("tools", "#38bdf8", 15))
         self.tools_btn.setText("Tools ▾")
         self.tools_btn.setToolTip("Visual /24 IPAM Grid, Sysadmin Toolbox (DNS/Traceroute/WHOIS/Subnet/Jitter), and Hidden Camera Check")
         self.tools_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.tools_btn.setMinimumHeight(28)
+        self.tools_btn.setMinimumHeight(30)
         tools_menu = QMenu(self.tools_btn)
         tools_menu.addAction("Visual /24 IPAM Utilization Grid...", self._on_open_ipam)
         tools_menu.addAction("Visual Switch Front-Panel (SNMPv2c/v3 & PoE)...", lambda: self._on_open_switch_panel(""))
         tools_menu.addAction("Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer...", self._on_open_wifi_analyzer)
         tools_menu.addAction("2D Wi-Fi Floorplan Signal Heatmap Painter...", self._on_open_wifi_heatmap)
-        tools_menu.addAction("Enterprise Monitor (mDNS / Syslog / Traps / NetFlow / AD / Quiet Hours)...", self._on_open_enterprise_monitor)
+        tools_menu.addAction("Enterprise Monitor (Proxmox / MQTT / KEV / Quarantine / Syslog / NetFlow)...", self._on_open_enterprise_monitor)
         tools_menu.addAction("Network Event Timeline & Uptime History...", self._on_open_timeline)
         self.passive_sensor_action = tools_menu.addAction("Start Real-Time Passive Traffic Sensor (Zero-Packet)")
         self.passive_sensor_action.triggered.connect(self._on_toggle_passive_sensor)
         tools_menu.addSeparator()
         tools_menu.addAction("Sysadmin Diagnostic Toolbox (DNS / Trace / WHOIS / Subnet / Jitter / Speed)...", self._on_open_toolbox)
-        tools_menu.addAction("Travel / Hidden Camera & Spy-Device Check...", self._on_open_spy_check)
+        tools_menu.addAction("Travel / Hidden Camera & BLE Tracker Check...", self._on_open_spy_check)
         tools_menu.addAction("Interactive Network Topology Map...", self._on_open_topology)
         tools_menu.addSeparator()
         tools_menu.addAction("Import Target IPs from File (.txt / .csv)...", self._on_import_ip_list)
@@ -466,23 +481,34 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.tools_btn)
 
         self.manual_btn = QPushButton("Manual")
+        self.manual_btn.setIcon(get_action_icon("manual", "#38bdf8", 15))
         self.manual_btn.setToolTip("Open offline LANsCAN User Manual & Setup Guides (Topology, Switch SNMP, Wi-Fi Heatmap, Speed Tests, Web Agent)")
         self.manual_btn.clicked.connect(self._on_open_manual)
         top_bar.addWidget(self.manual_btn)
 
         self.colors_btn = QPushButton("Colors")
+        self.colors_btn.setIcon(get_action_icon("palette", "#38bdf8", 15))
         self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
         self.colors_btn.clicked.connect(self._on_open_colors)
         top_bar.addWidget(self.colors_btn)
 
-        self.history_btn = QPushButton("History / Diff")
+        self.theme_btn = QPushButton("")
+        self.theme_btn.setFixedWidth(34)
+        self.theme_btn.setToolTip("Switch LANsCAN Theme: Dark (Signature) / Light / System")
+        self.theme_btn.clicked.connect(self._on_cycle_theme)
+        top_bar.addWidget(self.theme_btn)
+
+        self.history_btn = QPushButton("History")
+        self.history_btn.setIcon(get_action_icon("history", "#38bdf8", 15))
         self.history_btn.clicked.connect(self._on_open_history)
         top_bar.addWidget(self.history_btn)
 
         self.export_btn = QToolButton()
+        self.export_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.export_btn.setIcon(get_action_icon("export", "#38bdf8", 15))
         self.export_btn.setText("Export ▾")
         self.export_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.export_btn.setMinimumHeight(28)
+        self.export_btn.setMinimumHeight(30)
         exp_menu = QMenu(self.export_btn)
         exp_menu.addAction("Export Executive HTML / PDF Audit Report (.html)", lambda: self._on_export("html"))
         exp_menu.addSeparator()
@@ -492,20 +518,24 @@ class MainWindow(QMainWindow):
         self.export_btn.setMenu(exp_menu)
         top_bar.addWidget(self.export_btn)
 
-        self.support_btn = QPushButton("♥ Support")
+        self.support_btn = QPushButton("Support")
+        self.support_btn.setIcon(get_action_icon("heart", "#ec4899", 14))
         self.support_btn.setToolTip("Support LANsCAN development via GitHub Sponsors (100% optional — all features are always free)")
         self.support_btn.setStyleSheet(
-            "QPushButton { color: #ec4899; font-weight: 600; padding: 4px 10px; }"
+            "QPushButton { color: #ec4899; border-color: rgba(236,72,153,130); font-weight: 600; padding: 4px 10px; }"
+            "QPushButton:hover { background-color: rgba(236,72,153,35); border-color: #ec4899; }"
         )
         self.support_btn.clicked.connect(self._on_support)
         top_bar.addWidget(self.support_btn)
 
         self.update_btn = QPushButton("Updates")
+        self.update_btn.setIcon(get_action_icon("update", "#38bdf8", 15))
         self.update_btn.setToolTip("Check GitHub Releases for a newer version of LANsCAN")
         self.update_btn.clicked.connect(lambda: self._start_update_check(manual=True))
         top_bar.addWidget(self.update_btn)
 
         self.about_btn = QPushButton("About")
+        self.about_btn.setIcon(get_action_icon("shield", "#38bdf8", 15))
         self.about_btn.setToolTip(f"About {__app_name__} v{__version__}, License & Legal Notices")
         self.about_btn.clicked.connect(self._on_about)
         top_bar.addWidget(self.about_btn)
@@ -768,13 +798,13 @@ class MainWindow(QMainWindow):
         splitter.splitterMoved.connect(lambda *_: self._fit_ports_column())
         ht_lay.addWidget(splitter, 1)
 
-        self.main_tabs.addTab(hosts_tab, "Hosts (0)")
+        self.main_tabs.addTab(hosts_tab, get_action_icon("lan", "#38bdf8", 15), "Hosts (0)")
 
         # Tab 2: Health & Security Dashboard
         self.health_dashboard = HealthDashboardWidget(self.storage.get_colors, self)
         self.health_dashboard.jump_to_host_requested.connect(self._jump_to_host)
         self.health_dashboard.jump_to_host_security_requested.connect(lambda ip: self._jump_to_host(ip, focus_security=True))
-        self.main_tabs.addTab(self.health_dashboard, "Health && Security")
+        self.main_tabs.addTab(self.health_dashboard, get_action_icon("security", "#38bdf8", 15), "Health && Security")
 
         root.addWidget(self.main_tabs, 1)
 
@@ -1142,6 +1172,30 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Filtering, Category Chips & Color Customization
     # ------------------------------------------------------------------
+    def _apply_ui_theme(self) -> None:
+        mode = str(self.storage.settings.get("ui_theme") or "dark").strip().lower()
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(get_theme_stylesheet(mode))
+        ico_col = "#2563eb" if mode == "light" else "#38bdf8"
+        if hasattr(self, "theme_btn"):
+            if mode == "dark":
+                self.theme_btn.setIcon(get_action_icon("theme_dark", "#38bdf8", 16))
+                self.theme_btn.setToolTip("Theme: Dark (Signature) — click for Light")
+            elif mode == "light":
+                self.theme_btn.setIcon(get_action_icon("theme_light", "#2563eb", 16))
+                self.theme_btn.setToolTip("Theme: Light — click for System")
+            else:
+                self.theme_btn.setIcon(get_action_icon("palette", ico_col, 16))
+                self.theme_btn.setToolTip("Theme: System — click for Dark (Signature)")
+
+    def _on_cycle_theme(self) -> None:
+        cur = str(self.storage.settings.get("ui_theme") or "dark").strip().lower()
+        nxt = {"dark": "light", "light": "system"}.get(cur, "dark")
+        self.storage.settings["ui_theme"] = nxt
+        self.storage.save_settings()
+        self._apply_ui_theme()
+
     def _select_category(self, cat_key: str) -> None:
         self.proxy_model.category_filter = cat_key
         for k, btn in self._cat_buttons.items():
@@ -1176,12 +1230,14 @@ class MainWindow(QMainWindow):
                 self.proxy_model.category_filter = "all"
 
         all_btn = QPushButton(f"All ({len(online)})")
+        all_btn.setIcon(get_action_icon("lan", "#38bdf8", 13))
         all_btn.setCheckable(True)
         all_btn.setChecked(active == "all")
         all_btn.clicked.connect(lambda: self._select_category("all"))
         self._cat_buttons["all"] = all_btn
         self.chips_flow.addWidget(all_btn)
 
+        cat_colors = self.storage.get_colors().get("categories", {})
         hidden_empty = 0
         for key, label in all_cats:
             cnt = counts.get(key, 0)
@@ -1191,6 +1247,7 @@ class MainWindow(QMainWindow):
                 continue
             short = self.storage.get_category_short_label(key).replace("&", "&&")
             btn = QPushButton(f"{short} ({cnt})")
+            btn.setIcon(get_category_icon(key, cat_colors.get(key, "#6b7280"), 14))
             btn.setCheckable(True)
             btn.setChecked(active == key)
             btn.setToolTip(label)

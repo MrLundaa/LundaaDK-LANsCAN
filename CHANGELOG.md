@@ -7,6 +7,15 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.7.1] - 2026-12-31
+
+### Added & Improved — Unified Desktop & Android "LANsCAN Family" Visual Identity & Icon Parity
+- **Desktop Shared Vector Icon Library (`netscan/ui/icons.py`, `color_utils.py`, `main_window.py`):**
+  - Built a clean-room pure-PySide6 vector icon renderer matching LANsCAN Android's Material 3 iconography 1-to-1 across the top toolbar (`Radar`, `Watch`, `Topology`, `Tools`, `Manual`, `Colors`, `Theme`, `History`, `Export`, `Support`, `Updates`, `About`), main tabs (`Hosts`, `Health & Security`), category filter chips, and `CategoryPillDelegate` badges (19 distinct device-category glyphs).
+- **Unified LANsCAN Family Theme Across Desktop & Android (`netscan/ui/theme.py`, `Theme.kt`, `Screens.kt`, `HostDetailScreen.kt`):**
+  - Applied LANsCAN's signature Midnight Slate (`#0B1120` / `#0F172A` / `#111C32`) + Royal Blue (`#2563EB`) + Electric Sky (`#38BDF8`) design system across Desktop (with a new 1-click toolbar **Dark / Light / System** theme switcher matching Android!).
+  - Aligned Android's `TopAppBar` brand radar emblem, Royal Blue `#2563EB` primary Scan CTA button, `#111C32` Navy-Slate host cards, and 19 matching device-category icons inside `HostRowCard`, Category Filter chips, and `HostDetailScreen`.
+
 ## [1.7.0] - 2026-12-31
 
 ### Major Release — Offline CISA KEV Updater, Authorized Infrastructure Quarantine (Zero ARP Spoofing), Live IP-Conflict & Lease History Audit, and BLE Tracker & Covert-Camera Scanner

@@ -42,27 +42,46 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DevicesOther
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideogameAsset
+import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -319,10 +338,19 @@ fun LanScanApp(vm: MainViewModel) {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Radar, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Surface(
+                            color = Color(0xFF2563EB).copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Radar, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                            }
+                        }
                         Column {
-                            Text("LANsCAN", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text("LANsCAN", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                             Text(
                                 "v${BuildConfig.VERSION_NAME} · by MrLundaa (LundaaDK)",
                                 style = MaterialTheme.typography.labelSmall,
@@ -679,8 +707,10 @@ private fun HostsWorkspace(
                     Button(
                         onClick = { vm.startOrStopScan() },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.scanning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            containerColor = if (state.scanning) MaterialTheme.colorScheme.error else Color(0xFF2563EB),
+                            contentColor = Color.White
                         ),
+                        shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.height(36.dp)
                     ) {
@@ -924,6 +954,14 @@ private fun HostsWorkspace(
                         FilterChip(
                             selected = selected,
                             onClick = { vm.setCategoryFilter(if (selected) null else key) },
+                            leadingIcon = {
+                                Icon(
+                                    categoryIconForKey(key),
+                                    contentDescription = null,
+                                    tint = if (selected) contrastOn(c) else c,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = c,
                                 selectedLabelColor = contrastOn(c),
@@ -1203,12 +1241,12 @@ private fun HostRowCard(
         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         hasDiff -> diffColor.copy(alpha = if (host.diffStatus == DiffStatus.OFFLINE) 0.08f else 0.14f)
         subtleTint -> accent.copy(alpha = 0.11f)
-        else -> MaterialTheme.colorScheme.surface
+        else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val borderStroke = when {
         selected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary)
         hasDiff -> BorderStroke(1.4.dp, diffColor.copy(alpha = 0.85f))
-        else -> BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        else -> BorderStroke(0.9.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
     }
 
     Card(
@@ -1278,7 +1316,8 @@ private fun HostRowCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         CategoryPill(
                             label = state.categoryShortLabel(effCatKey),
-                            color = palette.categoryColorForKey(effCatKey, state.customCategories)
+                            color = palette.categoryColorForKey(effCatKey, state.customCategories),
+                            categoryKey = effCatKey
                         )
                         val ports = host.openPorts()
                         val portSummary = buildString {
@@ -1319,8 +1358,30 @@ private fun HostRowCard(
     }
 }
 
+internal fun categoryIconForKey(key: String): ImageVector = when (key) {
+    "router_gw" -> Icons.Default.Router
+    "switch_ap" -> Icons.Default.Hub
+    "dns_server" -> Icons.Default.Dns
+    "web_server" -> Icons.Default.Language
+    "server" -> Icons.Default.Storage
+    "game_server" -> Icons.Default.SportsEsports
+    "storage" -> Icons.Default.SdStorage
+    "workstation" -> Icons.Default.Computer
+    "mobile" -> Icons.Default.Smartphone
+    "tv_streaming" -> Icons.Default.Tv
+    "audio_av" -> Icons.Default.Speaker
+    "gaming" -> Icons.Default.VideogameAsset
+    "camera_sec" -> Icons.Default.Videocam
+    "smarthome" -> Icons.Default.Home
+    "printer" -> Icons.Default.Print
+    "printer_3d" -> Icons.Default.ViewInAr
+    "voip_comm" -> Icons.Default.Call
+    "power_iot" -> Icons.Default.Bolt
+    else -> Icons.Default.DevicesOther
+}
+
 @Composable
-internal fun CategoryPill(label: String, color: Color, onClick: (() -> Unit)? = null) {
+internal fun CategoryPill(label: String, color: Color, categoryKey: String = "", onClick: (() -> Unit)? = null) {
     Surface(
         modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
         color = color.copy(alpha = 0.20f),
@@ -1332,7 +1393,16 @@ internal fun CategoryPill(label: String, color: Color, onClick: (() -> Unit)? = 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+            if (categoryKey.isNotBlank()) {
+                Icon(
+                    categoryIconForKey(categoryKey),
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(12.dp)
+                )
+            } else {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+            }
             Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
         }
     }

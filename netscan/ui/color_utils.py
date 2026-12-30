@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QModelIndex, QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem, QStyledItemDelegate
 
 from ..models import CATEGORY_LABELS, CATEGORY_SHORT_LABELS, DISCOVERY_LABELS
+from .icons import draw_category_glyph
 
 
 def contrast_text(hex_color: str) -> str:
@@ -192,7 +193,7 @@ class CategoryPillDelegate(QStyledItemDelegate):
         fm = QFontMetrics(font)
 
         tw = fm.horizontalAdvance(label)
-        pill_w = min(option.rect.width() - 8, tw + 28)
+        pill_w = min(option.rect.width() - 8, tw + 32)
         pill_h = min(option.rect.height() - 8, fm.height() + 6)
         x = option.rect.left() + 5
         y = option.rect.top() + (option.rect.height() - pill_h) // 2
@@ -205,17 +206,19 @@ class CategoryPillDelegate(QStyledItemDelegate):
         painter.setPen(QPen(border, 1))
         painter.drawRoundedRect(pill_rect, pill_h / 2, pill_h / 2)
 
-        # Small colored dot inside pill + readable text
-        dot_r = 4
-        dot_x = pill_rect.left() + 7
-        dot_y = pill_rect.center().y() - dot_r + 1
-        painter.setBrush(QBrush(bg))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(dot_x, dot_y, dot_r * 2, dot_r * 2)
+        # Crisp category vector icon matching LANsCAN Android
+        glyph_size = min(13.0, pill_h - 4.0)
+        glyph_rect = QRectF(
+            pill_rect.left() + 6.0,
+            pill_rect.center().y() - glyph_size / 2.0 + 0.5,
+            glyph_size,
+            glyph_size,
+        )
+        draw_category_glyph(painter, cat, glyph_rect, bg)
 
         text_color = option.palette.highlightedText().color() if (option.state & QStyle.StateFlag.State_Selected) else option.palette.text().color()
         painter.setPen(text_color)
-        text_rect = pill_rect.adjusted(18, 0, -5, 0)
+        text_rect = pill_rect.adjusted(22, 0, -5, 0)
         elided = fm.elidedText(label, Qt.TextElideMode.ElideRight, max(10, text_rect.width()))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
         painter.restore()
