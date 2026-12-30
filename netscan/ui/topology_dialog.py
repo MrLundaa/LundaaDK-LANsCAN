@@ -101,7 +101,8 @@ class _HostNodeItem(QGraphicsRectItem):
         self.setToolTip(
             f"{host.display_name()} ({host.ip})\n"
             f"Vendor: {host.vendor or 'Unknown'}\n"
-            f"Summary: {host.summary or '-'}\n"
+            + (f"Switch Port: {host.switch_port}\n" if host.switch_port else "")
+            + f"Summary: {host.summary or '-'}\n"
             f"Risk: {host.risk_level.upper()} ({len(host.security_findings)} finding(s))"
         )
 
@@ -229,6 +230,7 @@ class TopologyDialog(QDialog):
         # Tier 2: Managed Switches, APs, DNS & Secondary/Shadow Routers
         infra_y = 260.0
         infra_centers: list[QPointF] = []
+        infra_pos_by_ip: dict[str, QPointF] = {}
         if infra_hosts:
             spacing = 215.0
             start_x = -((len(infra_hosts) - 1) * spacing) / 2.0
@@ -236,6 +238,7 @@ class TopologyDialog(QDialog):
                 cx = start_x + idx * spacing
                 pos = QPointF(cx, infra_y)
                 infra_centers.append(pos)
+                infra_pos_by_ip[h.ip] = pos
                 is_shadow = h.category == "router_gw"
                 self._add_edge(
                     QPointF(gw_center.x(), gw_center.y() + node_h / 2),
@@ -276,7 +279,20 @@ class TopologyDialog(QDialog):
             start_x = -((row_count - 1) * col_gap) / 2.0
             cx = start_x + col_i * col_gap
             cy = client_y0 + row * row_gap
-            if row == 0:
+            if h.upstream_switch_ip and h.upstream_switch_ip in infra_pos_by_ip:
+                sw_pos = infra_pos_by_ip[h.upstream_switch_ip]
+                p1 = QPointF(sw_pos.x(), sw_pos.y() + node_h / 2)
+                p2 = QPointF(cx, cy - node_h / 2)
+                self._add_edge(p1, p2, color="#22c55e", width=1.8)
+                if h.upstream_port_name:
+                    plbl = QGraphicsSimpleTextItem(h.upstream_port_name[:18])
+                    plbl.setFont(QFont("Monospace", 7))
+                    plbl.setBrush(QBrush(QColor("#4ade80")))
+                    plbl.setPos((p1.x() + p2.x()) / 2 - 22, (p1.y() + p2.y()) / 2 - 6)
+                    self.scene.addItem(plbl)
+            elif h.upstream_switch_ip and gw_host and h.upstream_switch_ip == gw_host.ip:
+                self._add_edge(QPointF(gw_center.x(), gw_center.y() + node_h / 2), QPointF(cx, cy - node_h / 2), color="#22c55e", width=1.8)
+            elif row == 0:
                 self._add_edge(anchor_hub, QPointF(cx, cy - node_h / 2), color="#1e293b", width=1.2)
             col = self._cat_colors.get(h.category, "#6366f1")
             self.scene.addItem(_HostNodeItem(h, QRectF(cx - node_w / 2, cy - node_h / 2, node_w, node_h), col, self._on_select))

@@ -1,4 +1,4 @@
-"""Cross-platform (Linux & Windows) auto-detection of network interfaces, subnets, gateways, and DNS resolvers."""
+"""Cross-platform (Linux, macOS & Windows) auto-detection of network interfaces, subnets, gateways, and DNS resolvers."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import sys
 from .models import NetworkInterfaceInfo
 
 IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
 
 
 def _subproc_kwargs() -> dict:
@@ -303,9 +304,97 @@ def _detect_interfaces_windows() -> list[NetworkInterfaceInfo]:
     return results
 
 
+# ------------------------------------------------------------------
+# macOS (Darwin) implementation (ifconfig + route + scutil --dns)
+# ------------------------------------------------------------------
+def _detect_interfaces_macos() -> list[NetworkInterfaceInfo]:
+    local_host = get_local_hostname()
+    results: list[NetworkInterfaceInfo] = []
+
+    # Default gateway & interface via `route -n get default`
+    gw_ip = ""
+    gw_iface = ""
+    route_out = _run_cmd(["route", "-n", "get", "default"])
+    for ln in route_out.splitlines():
+        s = ln.strip()
+        if s.startswith("gateway:"):
+            gw_ip = s.split(":", 1)[1].strip()
+        elif s.startswith("interface:"):
+            gw_iface = s.split(":", 1)[1].strip()
+
+    # DNS servers via `scutil --dns` (fallback to /etc/resolv.conf)
+    dns_servers: list[str] = []
+    dns_domain = ""
+    sc_out = _run_cmd(["scutil", "--dns"])
+    for ln in sc_out.splitlines():
+        s = ln.strip()
+        m = re.match(r"^nameserver\[\d+\]\s*:\s*([0-9\.]+)$", s)
+        if m:
+            ip = m.group(1)
+            if ip not in dns_servers and not ip.startswith("127."):
+                dns_servers.append(ip)
+        elif s.startswith("search domain[") and not dns_domain and ":" in s:
+            dns_domain = s.split(":", 1)[1].strip()
+    if not dns_servers:
+        dns_servers, dns_domain = get_dns_info("")
+
+    # Parse `ifconfig` blocks
+    if_out = _run_cmd(["ifconfig"])
+    cur_iface = ""
+    cur_mac = ""
+    cur_up = False
+    for ln in if_out.splitlines():
+        if ln and not ln[0].isspace() and ":" in ln:
+            cur_iface = ln.split(":", 1)[0].strip()
+            cur_mac = ""
+            cur_up = "UP" in ln and "RUNNING" in ln
+            continue
+        if not cur_iface or cur_iface.startswith("lo") or not cur_up:
+            continue
+        s = ln.strip()
+        if s.startswith("ether "):
+            cur_mac = s.split()[1].strip().lower()
+        elif s.startswith("inet "):
+            parts = s.split()
+            if len(parts) >= 4 and parts[2] == "netmask":
+                ip = parts[1]
+                if ip.startswith("127.") or ip.startswith("169.254."):
+                    continue
+                mask_raw = parts[3]
+                try:
+                    if mask_raw.startswith("0x"):
+                        mask_int = int(mask_raw, 16)
+                        mask_str = str(ipaddress.IPv4Address(mask_int))
+                    else:
+                        mask_str = mask_raw
+                    iface_ip = ipaddress.IPv4Interface(f"{ip}/{mask_str}")
+                    net = iface_ip.network
+                    results.append(
+                        NetworkInterfaceInfo(
+                            name=cur_iface,
+                            ip=str(iface_ip.ip),
+                            prefixlen=net.prefixlen,
+                            network_cidr=str(net),
+                            range_str=_range_str_for_network(net),
+                            mac=cur_mac,
+                            gateway=gw_ip if cur_iface == gw_iface else "",
+                            dns_servers=list(dns_servers),
+                            dns_domain=dns_domain,
+                            local_hostname=local_host,
+                        )
+                    )
+                except ValueError:
+                    continue
+
+    results.sort(key=lambda x: (0 if x.gateway else 1, x.name))
+    return results
+
+
 def detect_interfaces() -> list[NetworkInterfaceInfo]:
     if IS_WINDOWS:
         return _detect_interfaces_windows()
+    if IS_MACOS:
+        return _detect_interfaces_macos()
     return _detect_interfaces_linux()
 
 

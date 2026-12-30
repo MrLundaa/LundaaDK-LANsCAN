@@ -262,6 +262,9 @@ data class HostRecord(
     val rsyncModules: List<String> = emptyList(),
     val rtspInfo: String = "",
     val upnpForwards: List<UpnpPortForward> = emptyList(),
+    val switchPort: String = "",
+    val upstreamSwitchIp: String = "",
+    val upstreamPortName: String = "",
     val services: List<ServiceInfo> = emptyList(),
     val deepScanned: Boolean = false,
 
@@ -313,6 +316,11 @@ data class HostRecord(
     }
 
     fun hasSsh(): Boolean = services.any { it.port == 22 || it.port == 2222 || it.port == 2022 }
+    fun sshPort(): Int = listOf(22, 2222, 2022).firstOrNull { p -> services.any { it.port == p } } ?: 22
+    fun hasRdp(): Boolean = services.any { it.port == 3389 }
+    fun hasVnc(): Boolean = services.any { it.port == 5900 || it.port == 5901 }
+    fun vncPort(): Int = listOf(5900, 5901).firstOrNull { p -> services.any { it.port == p } } ?: 5900
+    fun hasSmb(): Boolean = services.any { it.port == 445 }
 
     fun ipNumeric(): Long = try {
         val bytes = InetAddress.getByName(ip).address

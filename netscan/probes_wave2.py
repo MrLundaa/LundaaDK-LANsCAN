@@ -685,6 +685,81 @@ def audit_upnp_port_forwards(gateway_ip: str = "", timeout: float = 1.8) -> list
     return forwards
 
 
+def get_upnp_external_ip(gateway_ip: str = "", timeout: float = 1.6) -> str:
+    """Query the router's UPnP IGD WANIPConnection for its reported External IP (for CGNAT/Double-NAT detection)."""
+    locations: list[str] = []
+    msearch = (
+        b"M-SEARCH * HTTP/1.1\r\n"
+        b"HOST: 239.255.255.250:1900\r\n"
+        b'MAN: "ssdp:discover"\r\n'
+        b"MX: 1\r\n"
+        b"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(0.35)
+    try:
+        sock.sendto(msearch, ("239.255.255.250", 1900))
+        if gateway_ip:
+            sock.sendto(msearch, (gateway_ip, 1900))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, _ = sock.recvfrom(4096)
+                for ln in data.decode("utf-8", errors="ignore").splitlines():
+                    if ln.lower().startswith("location:"):
+                        loc = ln.split(":", 1)[1].strip()
+                        if loc and loc not in locations:
+                            locations.append(loc)
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+    except Exception:
+        pass
+    finally:
+        sock.close()
+
+    for loc in locations[:2]:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(loc, headers={"User-Agent": "LANsCAN/2.0"}), timeout=1.8) as r:
+                root = ET.fromstring(r.read(65536))
+            for svc in root.iter():
+                if svc.tag.split("}")[-1] != "service":
+                    continue
+                stype = curl = ""
+                for child in svc:
+                    tag = child.tag.split("}")[-1]
+                    if tag == "serviceType" and child.text:
+                        stype = child.text.strip()
+                    elif tag == "controlURL" and child.text:
+                        curl = child.text.strip()
+                if any(k in stype for k in ("WANIPConnection", "WANPPPConnection")) and curl:
+                    ctrl_url = urllib.parse.urljoin(loc, curl)
+                    soap = (
+                        '<?xml version="1.0"?>'
+                        '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                        's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+                        f'<s:Body><u:GetExternalIPAddress xmlns:u="{stype}"/></s:Body></s:Envelope>'
+                    ).encode("utf-8")
+                    req = urllib.request.Request(
+                        ctrl_url,
+                        data=soap,
+                        headers={
+                            "Content-Type": 'text/xml; charset="utf-8"',
+                            "SOAPAction": f'"{stype}#GetExternalIPAddress"',
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=1.5) as resp:
+                        rroot = ET.fromstring(resp.read(8192))
+                    for elem in rroot.iter():
+                        if elem.tag.split("}")[-1] == "NewExternalIPAddress" and elem.text:
+                            return elem.text.strip()
+        except Exception:
+            continue
+    return ""
+
+
 def parse_upnp_port_mapping_xml(xml_bytes: bytes) -> dict[str, Any] | None:
     """Parse UPnP GetGenericPortMappingEntryResponse XML."""
     try:

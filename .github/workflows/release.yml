@@ -119,6 +119,34 @@ jobs:
           name: release-windows
           path: dist/LANsCAN-Setup-*.exe
 
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install macOS bundle dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install PySide6 zeroconf dnspython cryptography pillow pyinstaller
+      - name: Build macOS LANsCAN.app & DMG
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          pyinstaller --noconfirm --windowed --name "LANsCAN" \
+            --add-data "netscan/assets:netscan/assets" \
+            main.py
+          mkdir -p dist/dmg_stage
+          cp -R dist/LANsCAN.app dist/dmg_stage/
+          ln -s /Applications dist/dmg_stage/Applications
+          hdiutil create -volname "LANsCAN ${VER}" -srcfolder dist/dmg_stage \
+            -ov -format UDZO "dist/LANsCAN-${VER}-macos.dmg"
+          ls -lh dist/LANsCAN-*-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/LANsCAN-*-macos.dmg
+
   build-android:
     runs-on: ubuntu-latest
     steps:
@@ -153,7 +181,7 @@ jobs:
           path: dist/LANsCAN-*android*
 
   publish-release:
-    needs: [ build-deb-and-wheel, build-rpm, build-arch, build-windows, build-android ]
+    needs: [ build-deb-and-wheel, build-rpm, build-arch, build-windows, build-macos, build-android ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

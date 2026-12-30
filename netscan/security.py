@@ -11,6 +11,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from typing import Any, Callable
 
+from .cve_engine import evaluate_offline_cves
 from .models import HostRecord, RISK_ORDER
 
 
@@ -946,6 +947,19 @@ def evaluate_host_security(
             recommendation=(
                 f"Confirm whether '{desc}' requires direct internet access. If not, disable UPnP IGD on your router or remove the forwarding rule."
             ),
+        )
+
+    # 6b) 100% Offline CVE & Outdated/EOL Service Banner Checks
+    for cf in evaluate_offline_cves(host):
+        add(
+            cf.get("severity", "medium"),
+            cf.get("category", "CVE / Outdated Software"),
+            cf.get("title", "Outdated service"),
+            cf.get("detail", ""),
+            cf.get("port"),
+            explanation=cf.get("explanation", ""),
+            impact=cf.get("impact", ""),
+            recommendation=cf.get("recommendation", ""),
         )
 
     # 7) Reverse DNS mismatch warning (informational)

@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Favorite
@@ -130,9 +131,10 @@ fun LanScanApp(vm: MainViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Settings
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Tools, 3 = Settings
     var preferredDetailTab by remember { mutableIntStateOf(0) }
     var showTopology by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val appScope = rememberCoroutineScope()
@@ -346,12 +348,12 @@ fun LanScanApp(vm: MainViewModel) {
                         IconButton(onClick = { showTopology = true }) {
                             Icon(Icons.Default.Hub, contentDescription = "Topology Map")
                         }
-                        IconButton(onClick = { shareText(context, "LANsCAN Report", vm.exportMarkdown()) }) {
-                            Icon(Icons.Default.Share, contentDescription = "Share Report")
+                        IconButton(onClick = { showExportDialog = true }) {
+                            Icon(Icons.Default.Share, contentDescription = "Export / Share Report")
                         }
                     }
                     if (BuildConfig.ALLOW_EXTERNAL_DONATION) {
-                        IconButton(onClick = { activeTab = 2 }) {
+                        IconButton(onClick = { activeTab = 3 }) {
                             Icon(Icons.Default.Favorite, contentDescription = "Support", tint = Color(0xFFEC4899))
                         }
                     }
@@ -376,6 +378,12 @@ fun LanScanApp(vm: MainViewModel) {
                     NavigationBarItem(
                         selected = activeTab == 2,
                         onClick = { activeTab = 2 },
+                        icon = { Icon(Icons.Default.Build, null) },
+                        label = { Text("Tools") }
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == 3,
+                        onClick = { activeTab = 3 },
                         icon = { Icon(Icons.Default.Settings, null) },
                         label = { Text("Settings") }
                     )
@@ -401,6 +409,12 @@ fun LanScanApp(vm: MainViewModel) {
                     NavigationRailItem(
                         selected = activeTab == 2,
                         onClick = { activeTab = 2 },
+                        icon = { Icon(Icons.Default.Build, null) },
+                        label = { Text("Tools") }
+                    )
+                    NavigationRailItem(
+                        selected = activeTab == 3,
+                        onClick = { activeTab = 3 },
                         icon = { Icon(Icons.Default.Settings, null) },
                         label = { Text("Settings") }
                     )
@@ -490,6 +504,34 @@ fun LanScanApp(vm: MainViewModel) {
                     )
                 }
 
+                if (showExportDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showExportDialog = false },
+                        title = { Text("Export Audit Report", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Choose the report format to share or print as PDF:", fontSize = 13.sp)
+                                Button(
+                                    onClick = {
+                                        showExportDialog = false
+                                        shareText(context, "LANsCAN Executive HTML Audit Report", vm.exportExecutiveHtml())
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Executive HTML / Print-to-PDF Report") }
+                                OutlinedButton(
+                                    onClick = {
+                                        showExportDialog = false
+                                        shareText(context, "LANsCAN Markdown Report", vm.exportMarkdown())
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Markdown Summary Report (.md)") }
+                            }
+                        },
+                        confirmButton = {},
+                        dismissButton = { TextButton(onClick = { showExportDialog = false }) { Text("Close") } }
+                    )
+                }
+
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (activeTab) {
                         0 -> HostsWorkspace(
@@ -513,11 +555,21 @@ fun LanScanApp(vm: MainViewModel) {
                             },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
                         )
-                        2 -> SettingsAndSupportScreen(
+                        2 -> ToolsScreen(
+                            state = state,
+                            onSelectHost = { h ->
+                                preferredDetailTab = 0
+                                vm.selectHost(h.ip)
+                                activeTab = 0
+                            },
+                            onOpenTopology = { showTopology = true },
+                            onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
+                        )
+                        3 -> SettingsAndSupportScreen(
                             state = state,
                             vm = vm,
                             onOpenUrl = { openUrl(context, it) },
-                            onShareMd = { shareText(context, "LANsCAN Report", vm.exportMarkdown()) }
+                            onShareMd = { showExportDialog = true }
                         )
                     }
                 }

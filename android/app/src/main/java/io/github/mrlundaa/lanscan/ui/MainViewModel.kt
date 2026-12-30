@@ -9,6 +9,7 @@ import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
+import io.github.mrlundaa.lanscan.engine.ReportExporter
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.UpdateInfo
 import io.github.mrlundaa.lanscan.engine.WatchdogJobService
@@ -692,6 +693,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return result.sortedBy { it.ipNumeric() }
+    }
+
+    fun exportExecutiveHtml(): String {
+        val st = _state.value
+        return ReportExporter.buildExecutiveHtml(
+            hosts = st.hosts,
+            targetRange = st.targetRange,
+            gatewayIp = st.env?.gatewayIp.orEmpty(),
+            dnsServers = st.env?.dnsServers.orEmpty()
+        )
     }
 
     private fun applySingleAnnotation(h: HostRecord): HostRecord {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -109,7 +110,7 @@ def run_ping_diagnostics(ip: str, count: int = 5, timeout_sec: int = 1) -> dict[
 
 
 def send_desktop_notification(title: str, body: str) -> bool:
-    """Best-effort OS notification fallback (notify-send on Linux)."""
+    """Best-effort OS notification fallback (notify-send on Linux, osascript on macOS)."""
     if sys.platform.startswith("linux"):
         try:
             subprocess.Popen(
@@ -120,4 +121,127 @@ def send_desktop_notification(title: str, body: str) -> bool:
             return True
         except Exception:
             return False
+    if sys.platform == "darwin":
+        try:
+            safe_t = title.replace('"', '\\"')
+            safe_b = body.replace('"', '\\"')
+            subprocess.Popen(
+                ["osascript", "-e", f'display notification "{safe_b}" with title "{safe_t}"'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except Exception:
+            return False
     return False
+
+
+# ------------------------------------------------------------------
+# One-Click Remote Admin Launchers (RDP, VNC, SMB Shares, SFTP)
+# ------------------------------------------------------------------
+def launch_rdp(ip: str, port: int = 3389) -> tuple[bool, str]:
+    """Launch an RDP client connected to `ip` across Linux, Windows, and macOS."""
+    target = f"{ip}:{port}" if port != 3389 else ip
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["mstsc", f"/v:{target}"])
+            return True, f"Launched Remote Desktop (mstsc) → {target}"
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", f"rdp://full%20address=s:{target}"])
+            return True, f"Opened RDP URI → {target}"
+        for bin_name, args in (
+            ("remmina", ["remmina", "-c", f"rdp://{target}"]),
+            ("krdc", ["krdc", f"rdp://{target}"]),
+            ("xfreerdp3", ["xfreerdp3", f"/v:{target}", "/cert:tofu", "/dynamic-resolution"]),
+            ("xfreerdp", ["xfreerdp", f"/v:{target}", "/cert-tofu", "/dynamic-resolution"]),
+            ("rdesktop", ["rdesktop", target]),
+        ):
+            if shutil.which(bin_name):
+                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, f"Launched {bin_name} → {target}"
+        return False, "No RDP client found (install remmina, krdc, or freerdp)."
+    except Exception as e:
+        return False, f"Failed to launch RDP: {e}"
+
+
+def launch_vnc(ip: str, port: int = 5900) -> tuple[bool, str]:
+    """Launch a VNC viewer connected to `ip:port` across Linux, Windows, and macOS."""
+    target = f"{ip}:{port}"
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", f"vnc://{target}"])
+            return True, f"Opened Screen Sharing (VNC) → {target}"
+        if sys.platform == "win32":
+            for bin_name in ("vncviewer.exe", "tvnviewer.exe"):
+                if shutil.which(bin_name):
+                    subprocess.Popen([bin_name, target])
+                    return True, f"Launched {bin_name} → {target}"
+            os.startfile(f"vnc://{target}")  # type: ignore[attr-defined]
+            return True, f"Opened vnc://{target}"
+        for bin_name, args in (
+            ("krdc", ["krdc", f"vnc://{target}"]),
+            ("remmina", ["remmina", "-c", f"vnc://{target}"]),
+            ("vncviewer", ["vncviewer", target]),
+            ("gvncviewer", ["gvncviewer", target]),
+        ):
+            if shutil.which(bin_name):
+                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, f"Launched {bin_name} → {target}"
+        return False, "No VNC client found (install tigervnc, krdc, or remmina)."
+    except Exception as e:
+        return False, f"Failed to launch VNC: {e}"
+
+
+def launch_smb(ip: str) -> tuple[bool, str]:
+    """Open the host's SMB/CIFS shares in the native OS file manager."""
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", f"\\\\{ip}"])
+            return True, f"Opened SMB shares \\\\{ip} in Explorer"
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", f"smb://{ip}"])
+            return True, f"Opened smb://{ip} in Finder"
+        for bin_name, args in (
+            ("dolphin", ["dolphin", f"smb://{ip}"]),
+            ("nautilus", ["nautilus", f"smb://{ip}"]),
+            ("thunar", ["thunar", f"smb://{ip}"]),
+            ("nemo", ["nemo", f"smb://{ip}"]),
+            ("xdg-open", ["xdg-open", f"smb://{ip}"]),
+        ):
+            if shutil.which(bin_name):
+                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, f"Opened smb://{ip} in {bin_name}"
+        return False, "No file manager / xdg-open available to browse SMB shares."
+    except Exception as e:
+        return False, f"Failed to open SMB shares: {e}"
+
+
+def launch_sftp(ip: str, port: int = 22) -> tuple[bool, str]:
+    """Open an SFTP session in the native file manager or FileZilla/WinSCP."""
+    uri = f"sftp://{ip}:{port}" if port != 22 else f"sftp://{ip}"
+    try:
+        if sys.platform == "win32":
+            for bin_name in ("filezilla.exe", "WinSCP.exe"):
+                if shutil.which(bin_name):
+                    subprocess.Popen([bin_name, uri])
+                    return True, f"Launched {bin_name} → {uri}"
+            return False, "Install FileZilla or WinSCP to open SFTP directly on Windows."
+        if sys.platform == "darwin":
+            if shutil.which("filezilla"):
+                subprocess.Popen(["filezilla", uri])
+                return True, f"Launched FileZilla → {uri}"
+            subprocess.Popen(["open", uri])
+            return True, f"Opened {uri}"
+        for bin_name, args in (
+            ("dolphin", ["dolphin", uri]),
+            ("nautilus", ["nautilus", uri]),
+            ("thunar", ["thunar", uri]),
+            ("filezilla", ["filezilla", uri]),
+            ("xdg-open", ["xdg-open", uri]),
+        ):
+            if shutil.which(bin_name):
+                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, f"Opened {uri} in {bin_name}"
+        return False, "No SFTP client or file manager found."
+    except Exception as e:
+        return False, f"Failed to launch SFTP: {e}"

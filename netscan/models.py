@@ -273,6 +273,9 @@ class HostRecord:
     dhcp_server_info: dict[str, Any] | None = None
     dhcp_fingerprint: str = ""
     upnp_forwards: list[dict[str, Any]] = field(default_factory=list)
+    switch_port: str = ""
+    upstream_switch_ip: str = ""
+    upstream_port_name: str = ""
     cockpit: dict[str, Any] | None = None
     klipper: dict[str, Any] | None = None
     services: list[ServiceInfo] = field(default_factory=list)
@@ -335,6 +338,24 @@ class HostRecord:
                 return p
         return 22
 
+    def has_rdp(self) -> bool:
+        return any(s.port == 3389 for s in self.services)
+
+    def has_vnc(self) -> bool:
+        return any(s.port in (5900, 5901) for s in self.services)
+
+    def vnc_port(self) -> int:
+        for p in (5900, 5901):
+            if any(s.port == p for s in self.services):
+                return p
+        return 5900
+
+    def has_smb(self) -> bool:
+        return any(s.port == 445 for s in self.services)
+
+    def has_sftp(self) -> bool:
+        return self.has_ssh()
+
     def open_ports_list(self) -> list[int]:
         return sorted({s.port for s in self.services})
 
@@ -390,6 +411,9 @@ class HostRecord:
             dhcp_server_info=d.get("dhcp_server_info"),
             dhcp_fingerprint=d.get("dhcp_fingerprint", ""),
             upnp_forwards=d.get("upnp_forwards", []) or [],
+            switch_port=d.get("switch_port", ""),
+            upstream_switch_ip=d.get("upstream_switch_ip", ""),
+            upstream_port_name=d.get("upstream_port_name", ""),
             cockpit=d.get("cockpit"),
             klipper=d.get("klipper"),
             services=svcs,

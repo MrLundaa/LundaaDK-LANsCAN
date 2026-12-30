@@ -189,11 +189,13 @@ fun TopologyScreen(
 
                 // Tier 2: Managed Switches, APs, DNS & Secondary Shadow NAT Routers
                 val infraY = 300f
+                val infraPosByIp = mutableMapOf<String, Pair<Float, Float>>()
                 if (infraHosts.isNotEmpty()) {
                     val gap = 270f
                     val startX = -((infraHosts.size - 1) * gap) / 2f
                     infraHosts.forEachIndexed { i, h ->
                         val cx = startX + i * gap
+                        infraPosByIp[h.ip] = cx to infraY
                         val isShadow = h.category == DeviceCategory.ROUTER_GW
                         drawLine(
                             color = if (isShadow) Color(0xFFF59E0B) else Color(0xFF0EA5E9),
@@ -206,7 +208,7 @@ fun TopologyScreen(
                     }
                 }
 
-                // Tier 3: Clients grid
+                // Tier 3: Clients grid (uses real SNMP physical switch-to-client edges when mapped!)
                 val clientY0 = if (infraHosts.isNotEmpty()) 470f else 300f
                 val cols = ceil(sqrt(clientHosts.size.coerceAtLeast(1) * 1.4)).toInt().coerceIn(3, 6)
                 val colGap = 265f
@@ -215,6 +217,11 @@ fun TopologyScreen(
                 if (infraHosts.isNotEmpty()) {
                     drawLine(Color(0xFF334155), toScreen(0f, gwY + nodeH / 2f), hubPt, strokeWidth = 2f * scale)
                 }
+                val portPaint = android.graphics.Paint().apply {
+                    isAntiAlias = true
+                    color = android.graphics.Color.parseColor("#4ADE80")
+                    textSize = 15f * scale
+                }
                 clientHosts.forEachIndexed { idx, h ->
                     val row = idx / cols
                     val ci = idx % cols
@@ -222,8 +229,27 @@ fun TopologyScreen(
                     val sx = -((rowLen - 1) * colGap) / 2f
                     val cx = sx + ci * colGap
                     val cy = clientY0 + row * rowGap
-                    if (row == 0) {
-                        drawLine(Color(0xFF1E293B), hubPt, toScreen(cx, cy - nodeH / 2f), strokeWidth = 1.6f * scale)
+                    val swPos = h.upstreamSwitchIp.takeIf { it.isNotBlank() }?.let { infraPosByIp[it] }
+                    when {
+                        swPos != null -> {
+                            val p1 = toScreen(swPos.first, swPos.second + nodeH / 2f)
+                            val p2 = toScreen(cx, cy - nodeH / 2f)
+                            drawLine(Color(0xFF22C55E), p1, p2, strokeWidth = 2.4f * scale)
+                            if (h.upstreamPortName.isNotBlank()) {
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    h.upstreamPortName.take(14),
+                                    (p1.x + p2.x) / 2f - 24f * scale,
+                                    (p1.y + p2.y) / 2f,
+                                    portPaint
+                                )
+                            }
+                        }
+                        gwHost != null && h.upstreamSwitchIp == gwHost.ip -> {
+                            drawLine(Color(0xFF22C55E), toScreen(0f, gwY + nodeH / 2f), toScreen(cx, cy - nodeH / 2f), strokeWidth = 2.4f * scale)
+                        }
+                        row == 0 -> {
+                            drawLine(Color(0xFF1E293B), hubPt, toScreen(cx, cy - nodeH / 2f), strokeWidth = 1.6f * scale)
+                        }
                     }
                     if (h.upnpForwards.isNotEmpty()) {
                         drawLine(Color(0xFFF97316), toScreen(cx, cy - nodeH / 2f), toScreen(0f, 28f), strokeWidth = 2f * scale, pathEffect = dashEffect)

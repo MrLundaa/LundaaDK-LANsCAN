@@ -1,0 +1,234 @@
+package io.github.mrlundaa.lanscan.engine
+
+import io.github.mrlundaa.lanscan.model.HostRecord
+import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.model.SecurityFinding
+
+/**
+ * 100% Offline CVE & Outdated / End-of-Life (EOL) Service Banner Risk Engine.
+ * Zero cloud queries — matches collected SSH, HTTP, TLS, FTP, SMTP & RouterOS banners locally.
+ */
+object CveEngine {
+
+    private fun verList(s: String): List<Int> =
+        Regex("\\d+").findAll(s).take(4).mapNotNull { it.value.toIntOrNull() }.toList().ifEmpty { listOf(0) }
+
+    private fun cmpVer(a: List<Int>, b: List<Int>): Int {
+        val n = maxOf(a.size, b.size)
+        for (i in 0 until n) {
+            val av = a.getOrElse(i) { 0 }
+            val bv = b.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
+        }
+        return 0
+    }
+
+    private fun inRange(v: List<Int>, lo: List<Int>, hi: List<Int>): Boolean =
+        cmpVer(v, lo) >= 0 && cmpVer(v, hi) < 0
+
+    fun evaluateOfflineCves(host: HostRecord): List<SecurityFinding> {
+        val out = mutableListOf<SecurityFinding>()
+        val seen = mutableSetOf<Pair<String, Int?>>()
+
+        fun add(
+            sev: RiskLevel,
+            title: String,
+            detail: String,
+            port: Int?,
+            explanation: String,
+            impact: String,
+            rec: String
+        ) {
+            if (seen.add(title to port)) {
+                out.add(SecurityFinding(sev, "CVE / Outdated Software", title, detail, port, explanation, impact, rec))
+            }
+        }
+
+        for (s in host.services) {
+            val combined = listOf(s.banner, s.http?.server.orEmpty()).filter { it.isNotBlank() }.joinToString(" ")
+            val low = combined.lowercase()
+
+            // OpenSSH
+            Regex("openssh[_\\s\\-]+(\\d+)\\.(\\d+)(?:p(\\d+))?", RegexOption.IGNORE_CASE).find(combined)?.let { m ->
+                val maj = m.groupValues[1].toIntOrNull() ?: 0
+                val min = m.groupValues[2].toIntOrNull() ?: 0
+                val p = m.groupValues[3].toIntOrNull() ?: 0
+                val ver = listOf(maj, min, p)
+                val verS = "$maj.$min" + if (m.groupValues[3].isNotBlank()) "p$p" else ""
+                if (inRange(ver, listOf(8, 5, 0), listOf(9, 8, 0))) {
+                    add(
+                        RiskLevel.HIGH,
+                        "OpenSSH $verS potentially vulnerable to regreSSHion (CVE-2024-6387)",
+                        "SSH banner reported OpenSSH $verS on port ${s.port}.",
+                        s.port,
+                        "OpenSSH 8.5p1–9.7p1 on glibc Linux is affected by CVE-2024-6387 (regreSSHion). Some distros backport patches while keeping the version string.",
+                        "On unpatched glibc Linux hosts, remote attackers may achieve unauthenticated root RCE.",
+                        "Upgrade OpenSSH to 9.8p1+ (or verify distro security backports) and restrict SSH to trusted admin VLANs."
+                    )
+                } else if (cmpVer(ver, listOf(7, 4, 0)) < 0) {
+                    add(
+                        RiskLevel.HIGH,
+                        "End-of-Life OpenSSH $verS detected (CVE-2016-10009)",
+                        "Legacy SSH banner OpenSSH $verS on port ${s.port}.",
+                        s.port,
+                        "OpenSSH $verS is long End-of-Life and lacks modern crypto defaults and security patches.",
+                        "Weak ciphers and historical sshd flaws expose remote shell access.",
+                        "Upgrade OpenSSH or the host OS to a currently supported release."
+                    )
+                }
+                if (Regex("ubuntu-.*(14\\.04|16\\.04|18\\.04)|debian-[56789]\\b|debian-10\\b").containsMatchIn(low)) {
+                    add(
+                        RiskLevel.MEDIUM,
+                        "End-of-Life Linux distribution banner detected via SSH",
+                        "Banner '${s.banner.take(70)}' indicates an EOL Ubuntu/Debian release.",
+                        s.port,
+                        "The SSH version comment identifies an OS release no longer receiving security updates.",
+                        "Unpatched kernel and userspace flaws accumulate rapidly on EOL hosts.",
+                        "Plan an upgrade to a supported LTS/stable Linux release."
+                    )
+                }
+            }
+
+            // Dropbear SSH
+            Regex("dropbear[_\\s\\-]+(\\d{4})\\.(\\d+)", RegexOption.IGNORE_CASE).find(combined)?.let { m ->
+                val yr = m.groupValues[1].toIntOrNull() ?: 9999
+                val rev = m.groupValues[2].toIntOrNull() ?: 0
+                if (yr < 2020 || (yr == 2020 && rev < 81)) {
+                    add(
+                        RiskLevel.HIGH,
+                        "Outdated Dropbear SSH $yr.$rev (CVE-2020-36254)",
+                        "Dropbear SSH $yr.$rev on port ${s.port}.",
+                        s.port,
+                        "Dropbear prior to 2020.81 is affected by historical SCP spoofing and legacy cipher issues.",
+                        "Embedded firmware running old Dropbear often has additional unpatched flaws.",
+                        "Update device firmware and restrict SSH management access."
+                    )
+                }
+            }
+
+            // Apache HTTP Server
+            Regex("apache/(\\d+\\.\\d+\\.\\d+)", RegexOption.IGNORE_CASE).find(combined)?.let { m ->
+                val vs = m.groupValues[1]
+                val v = verList(vs)
+                if (v == listOf(2, 4, 49) || v == listOf(2, 4, 50)) {
+                    add(
+                        RiskLevel.CRITICAL,
+                        "Apache HTTP Server $vs Path Traversal & RCE (CVE-2021-41773 / CVE-2021-42013)",
+                        "HTTP Server advertised Apache/$vs on port ${s.port}.",
+                        s.port,
+                        "Apache $vs contains a critical path traversal and CGI remote code execution flaw.",
+                        "Trivially exploitable unauthenticated file read or RCE.",
+                        "Upgrade Apache HTTP Server immediately to 2.4.58+."
+                    )
+                } else if (inRange(v, listOf(1, 0, 0), listOf(2, 4, 0))) {
+                    add(
+                        RiskLevel.HIGH,
+                        "End-of-Life Apache HTTP Server $vs",
+                        "HTTP Server advertised legacy Apache/$vs on port ${s.port}.",
+                        s.port,
+                        "Apache $vs is End-of-Life and receives zero security updates.",
+                        "Multiple unpatched HTTP parsing and memory vulnerabilities.",
+                        "Upgrade to a supported Apache 2.4.x release."
+                    )
+                }
+            }
+
+            // Nginx
+            Regex("nginx/(\\d+\\.\\d+\\.\\d+)", RegexOption.IGNORE_CASE).find(combined)?.let { m ->
+                val vs = m.groupValues[1]
+                if (inRange(verList(vs), listOf(0, 1, 0), listOf(1, 18, 0))) {
+                    add(
+                        RiskLevel.MEDIUM,
+                        "Outdated / EOL Nginx $vs",
+                        "HTTP Server advertised nginx/$vs on port ${s.port}.",
+                        s.port,
+                        "Nginx $vs is End-of-Life and misses HTTP/2 Rapid Reset and security patches.",
+                        "Vulnerable to denial-of-service and protocol flaws.",
+                        "Upgrade Nginx to 1.24+ / 1.26+."
+                    )
+                }
+            }
+
+            // Microsoft IIS
+            Regex("microsoft-iis/(\\d+\\.\\d+)", RegexOption.IGNORE_CASE).find(combined)?.let { m ->
+                val vs = m.groupValues[1]
+                val v = verList(vs)
+                if (cmpVer(v, listOf(8, 5)) <= 0) {
+                    val isIis6 = cmpVer(v, listOf(6, 0)) <= 0
+                    add(
+                        if (isIis6) RiskLevel.CRITICAL else RiskLevel.HIGH,
+                        "End-of-Life Microsoft IIS $vs" + if (isIis6) " (CVE-2017-7269 RCE)" else "",
+                        "HTTP Server reported Microsoft-IIS/$vs on port ${s.port}.",
+                        s.port,
+                        "IIS $vs runs on an End-of-Life Windows Server release (2003/2008/2012).",
+                        "Legacy Windows Server systems lack security updates and modern mitigations.",
+                        "Migrate workloads off EOL Windows Server or isolate the host."
+                    )
+                }
+            }
+
+            // vsftpd 2.3.4 Backdoor
+            if ("vsftpd 2.3.4" in low) {
+                add(
+                    RiskLevel.CRITICAL,
+                    "vsftpd 2.3.4 Compromised Backdoor Version (CVE-2011-2523)",
+                    "FTP banner reported vsftpd 2.3.4 on port ${s.port}.",
+                    s.port,
+                    "vsftpd 2.3.4 contains a notorious malicious backdoor opening a root shell on port 6200.",
+                    "Immediate unauthenticated root compromise.",
+                    "Disable vsftpd 2.3.4 immediately and replace with SFTP."
+                )
+            }
+
+            // Exim MTA
+            Regex("exim\\s+(\\d+\\.\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE).find(combined)?.let { m ->
+                val vs = m.groupValues[1]
+                if (inRange(verList(vs), listOf(4, 0, 0), listOf(4, 96, 2))) {
+                    add(
+                        RiskLevel.HIGH,
+                        "Outdated Exim MTA $vs (CVE-2023-42115)",
+                        "SMTP banner reported Exim $vs on port ${s.port}.",
+                        s.port,
+                        "Exim versions prior to 4.96.2 have critical out-of-bounds write and auth flaws.",
+                        "Exposed mail servers are high-value RCE and relay targets.",
+                        "Upgrade Exim to 4.97+."
+                    )
+                }
+            }
+
+            // Deprecated TLS Versions
+            val tlsVer = s.tls?.tlsVersion.orEmpty().trim()
+            if (tlsVer in setOf("SSLv2", "SSLv3", "TLSv1", "TLSv1.0", "TLSv1.1")) {
+                add(
+                    if (tlsVer.startsWith("SSL")) RiskLevel.HIGH else RiskLevel.MEDIUM,
+                    "Deprecated / Insecure TLS Protocol ($tlsVer — RFC 8996)",
+                    "Service on port ${s.port} negotiated $tlsVer.",
+                    s.port,
+                    "$tlsVer is deprecated by IETF RFC 8996 due to POODLE/BEAST and weak ciphers.",
+                    "Encrypted traffic can be downgraded or decrypted by on-path attackers.",
+                    "Enforce TLS 1.2 or TLS 1.3 only."
+                )
+            }
+        }
+
+        // MikroTik RouterOS MNDP version check (CVE-2018-14847)
+        if (host.mndpInfo.isNotBlank()) {
+            Regex("(\\d+\\.\\d+(?:\\.\\d+)?)").find(host.mndpInfo)?.let { m ->
+                val vs = m.groupValues[1]
+                if (inRange(verList(vs), listOf(6, 29, 0), listOf(6, 42, 1))) {
+                    add(
+                        RiskLevel.CRITICAL,
+                        "MikroTik RouterOS $vs Winbox Credential Leak (CVE-2018-14847)",
+                        "MNDP advertised RouterOS $vs.",
+                        8291,
+                        "RouterOS 6.29–6.42.0 allows unauthenticated reading of the Winbox user database.",
+                        "Complete router compromise and credential theft.",
+                        "Upgrade RouterOS immediately and rotate all router passwords."
+                    )
+                }
+            }
+        }
+
+        return out
+    }
+}

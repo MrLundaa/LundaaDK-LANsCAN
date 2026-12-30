@@ -7,6 +7,37 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.1.0] - 2026-12-30
+
+### Major Feature Release — Complete Sysadmin Toolbox, Visual IPAM, Offline CVE Engine, Hidden Camera Check & Executive Reports (Desktop & Android)
+
+#### Added — Sysadmin Toolbox & IPAM Suite (Desktop & Android Parity)
+- **SNMP Physical Switch Port Mapper (`MAC → Exact Switch Port`):**
+  - Pure-stdlib SNMPv2c `GetNextRequest` walker for IEEE 802.1D `BRIDGE-MIB` (`dot1dTpFdbPort`), VLAN-aware `Q-BRIDGE-MIB` (`dot1qTpFdbPort`), and `IF-MIB` (`ifName`/`ifDescr`) with smart uplink-vs-edge port resolution (`netscan/snmp_portmap.py` & `SnmpPortMapper.kt`).
+  - Displays exact `Switch · Port (VLAN)` in Host Detail and draws **physical switch-to-client edges with port labels** in both Desktop and Android Topology Maps.
+- **Visual `/24` IPAM Subnet Utilization Heatmap Grid:**
+  - Interactive 16×16 `/24` heatmap (`netscan/ui/ipam_dialog.py` & Android `ToolsScreen.kt`) with `/24` block selector, Online/Offline/Risk/Free color coding, utilization KPIs, click/tap-to-inspect, and **"Suggest Next Free Static IP"** with configurable start offset and 1-click copy.
+- **Built-in Sysadmin Diagnostic Toolbox (`netscan/net_tools.py`, `toolbox_dialog.py`, `NetTools.kt`, `ToolsScreen.kt`):**
+  - **Multi-Record RFC 1035 DNS Inspector** (`A`, `AAAA`, `MX`, `TXT`, `NS`, `SOA`, `CNAME`, `PTR`) + automatic **SPF & DMARC health analysis**.
+  - **Hop-by-Hop Traceroute** with `LAN / Private`, `CGNAT (100.64/10)`, and `Public Internet` hop tagging (including zero-root TTL-bounded ping traceroute on Android).
+  - **Pure TCP:43 IANA-Referral WHOIS** + explicit opt-in **Public IP / rDNS / Double-NAT (CGNAT) Detector** (compares router UPnP WAN IP against public IP).
+  - **IPv4 / IPv6 CIDR & VLAN Subnet Calculator** with instant recommended VLAN splits.
+  - **10-Sample LAN Latency, RFC 3550 Jitter & Packet-Loss Stability Monitor** with live RTT sparkline chart.
+- **One-Click Remote Admin Launchers (`RDP`, `VNC`, `SMB Shares`, `SFTP`):**
+  - Cross-platform Linux/Windows/macOS launchers (`netscan/tools.py` & `host_detail.py`) and Android URI launcher chips (`HostDetailScreen.kt`) shown automatically when ports `3389`, `5900`/`5901`, `445`, or `22` are detected.
+
+#### Added — Offline Intelligence, Travel Privacy Shield, Executive Reports & macOS Support
+- **100% Offline CVE & Outdated/EOL Service Banner Risk Engine (`netscan/cve_engine.py` & `CveEngine.kt`):**
+  - Matches collected banners completely offline against publicly documented CVE/EOL ranges (OpenSSH `CVE-2024-6387` regreSSHion & `< 7.4`, Apache `2.4.49/2.4.50` `CVE-2021-41773`, SMBv1 `CVE-2017-0144`, `vsftpd 2.3.4`, ProFTPD `1.3.5`, Dropbear `< 2020.81`, Exim `< 4.96.2`, RouterOS `CVE-2018-14847`, EOL IIS/Nginx/PHP/Linux banners, deprecated SSL/TLS) — fully integrated with Authorized Finding Suppression.
+- **1-Click "Travel / Hotel / Airbnb Hidden Camera & Spy-Device Check" (`netscan/spy_check.py`, `spy_check_dialog.py`, `SpyCheck.kt`):**
+  - Clear safety verdict (`ALL CLEAR`, `REVIEW RECOMMENDED`, `CAMERA DETECTED`), optional covert-camera port sweep (`554, 8554, 1935, 5000, 6668, 8899, 10554, 34567, 37777` — printer spooler ports `515, 9100–9107` strictly excluded), camera/IoT-chip OUI scoring, and physical privacy inspection tips.
+- **Self-Contained Executive HTML / Print-to-PDF Audit Reports (`netscan/exporters.py` & `ReportExporter.kt`):**
+  - Zero-CDN dark & `@media print` PDF-ready HTML report with **A+ to F Security Grade**, embedded vector **SVG Network Topology Diagram**, category breakdown chart, prioritized Security/CVE table, UPnP WAN forwards, TLS expiry table, and full Host Inventory.
+- **IPv6 Full Neighbor Discovery (`ff02::1` / `ff02::2`) & Rogue-RA Detector (`netscan/ipv6_discovery.py`):**
+  - Cross-platform Linux/macOS/Windows IPv6 neighbor discovery + alerts when a non-gateway MAC advertises as an IPv6 router.
+- **Native macOS Support & `.dmg` Release Workflow:**
+  - Added macOS (`darwin`) interface/gateway/DNS auto-detection (`ifconfig`, `route`, `scutil --dns`), `osascript` notifications, Terminal/RDP/VNC/SMB launchers, and a `build-macos` (`.app`/`.dmg`) GitHub Actions release job.
+
 ## [1.0.1] - 2026-12-30
 
 ### Fixed

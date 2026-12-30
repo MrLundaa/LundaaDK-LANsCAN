@@ -5,13 +5,13 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-green.svg)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5%20GitHub%20Sponsors-ea4aaa.svg)](https://github.com/sponsors/MrLundaa)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
-[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011%20%7C%20Android-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011%20%7C%20macOS%20%7C%20Android-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![Qt6 / PySide6](https://img.shields.io/badge/GUI-Qt6%20%7C%20Material%203-41cd52.svg)](https://doc.qt.io/qtforpython-6/)
 
-A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
+A native **Linux**, **Windows 11**, **macOS**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, IPAM visualizer, sysadmin diagnostic toolbox, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `1.0.1` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `1.1.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -39,11 +39,18 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
   - Highlights **NEW** (possible intruder), **CHANGED** (IP/MAC/name changes, `±ports`, or risk escalations), and **OFFLINE** devices with clean corner-patch triangles, frames, halo status dots, a Changes Banner, and 1-click **Accept Baseline**.
   - **Scheduled Watch Mode (Desktop):** Auto-rescans every `2 / 5 / 15 / 30 min` with native desktop/tray notifications whenever new or changed hosts appear.
   - **Subnet / VLAN Profiles (Desktop):** Save and switch between multiple named VLANs/subnets in one click.
-- **Sysadmin Quick Tools & Headless CLI Automation:**
-  - **1-Click Wake-on-LAN** (Desktop & Android), **inline 5× Ping Diagnostics** (RTT min/avg/max + loss %), SSH launcher, and full `1–65535` Deep Scan.
+- **Sysadmin Quick Tools, Visual IPAM, Diagnostic Toolbox & Headless CLI Automation:**
+  - **SNMP Physical Switch Port Mapper (`MAC → Exact Switch Port`):** Walks IEEE 802.1D `BRIDGE-MIB` / `Q-BRIDGE-MIB` / `IF-MIB` to show exact switch + physical port + VLAN on every mapped host AND draws real physical switch-to-client links in the interactive Topology Map.
+  - **Visual `/24` IPAM Subnet Utilization Grid:** Interactive 16×16 heatmap (Online/Offline/Risk/Free), live utilization KPIs, and **"Suggest Next Free Static IP"** with 1-click copy.
+  - **Built-in Diagnostic Toolbox (Desktop & Android):** Multi-record RFC 1035 **DNS Inspector + SPF/DMARC Health**, hop-by-hop **Traceroute** (LAN / CGNAT / Public scope), **TCP:43 WHOIS**, opt-in **Public IP / Double-NAT (CGNAT) detector**, **IPv4/IPv6 CIDR & VLAN Subnet Calculator**, and **Latency & RFC 3550 Jitter Sparkline Monitor**.
+  - **1-Click Remote Launchers & Utilities:** Wake-on-LAN, 5× Ping diagnostics, **RDP / VNC / SMB Share Browser / SFTP / SSH** launchers, and full `1–65535` Deep Scan.
+  - **1-Click Travel / Hotel / Airbnb Hidden Camera & Spy-Device Check:** Instant verdict (`ALL CLEAR` / `REVIEW RECOMMENDED` / `CAMERA DETECTED`) with covert-camera port probing (printer spoolers strictly excluded) and physical inspection checklist.
+  - **Self-Contained Executive HTML / Print-to-PDF Audit Reports:** Zero-CDN dark/print-ready executive report featuring A+ to F Security Grade, inline SVG Network Topology Map, category breakdown, Security & Offline CVE findings, UPnP WAN forwards, TLS expiry table, and full Host Inventory.
   - **Headless CLI Mode (`--scan`, `--diff`, `--fail-on-changes`, `--fail-on-risk`, `--wol`):** Run LANsCAN from cron, systemd timers, SSH sessions, or monitoring scripts with zero GUI dependencies and JSON/CSV/Markdown/Table output.
-- **Context-Aware Security Auditing with Plain-English Explanations:**
-  - Every security finding explains **What is going on**, **Why it matters**, and **What to do**, with smart device context (e.g., Denon/Marantz AVR LAN control `:23` and factory self-signed IoT certs are scored `LOW` with clear home-LAN guidance instead of false-alarm `HIGH`).
+- **Context-Aware Security Auditing, Offline CVE Engine & IPv6 Rogue-RA Detection:**
+  - **100% Offline CVE & EOL Banner Risk Engine:** Flags high-impact real-world exposures (OpenSSH regreSSHion `CVE-2024-6387`, Apache `2.4.49/2.4.50` `CVE-2021-41773`, SMBv1 `CVE-2017-0144`, `vsftpd 2.3.4`, outdated Dropbear/Exim/Nginx/IIS/PHP/RouterOS, deprecated SSL/TLS) completely offline with zero cloud telemetry.
+  - **IPv6 Full Neighbor Discovery (`ff02::1` / `ff02::2`) & Rogue-RA Detection:** Maps link-local & global IPv6 addresses onto hosts and alerts on unauthorized IPv6 Router Advertisements.
+  - Every security finding explains **What is going on**, **Why it matters**, and **What to do**, with smart device context and 1-click **Authorized Finding Suppression**.
   - Includes **Firewall Posture**, **TLS Certificate Expiry Tracker**, unauthenticated service checks (Redis, Docker API, VNC, MQTT, Elasticsearch, Memcached, etcd, anonymous FTP/rsync, SMB guest shares), Nmap **NSE Security & Vulnerability Audits** (Desktop), duplicate MAC detection, and a **Missing-PTR DNS Fix Generator** (AdGuard Home YAML, `/etc/hosts` / Pi-hole, `dnsmasq`).
 - **Desktop Aggressive Mode (Single `pkexec` Prompt on Linux):**
   - Layer-2 **`arp-scan`**, **TCP SYN (`-sS`)**, **OS & kernel fingerprinting (`nmap -O`)**, **top LAN UDP services**, **Rogue / Multiple DHCP Server Detector**, and **Passive Layer-2 LLDP / CDP Switch Listener**.

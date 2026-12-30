@@ -1,10 +1,15 @@
 package io.github.mrlundaa.lanscan
 
+import io.github.mrlundaa.lanscan.engine.CveEngine
 import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.LanScanner
+import io.github.mrlundaa.lanscan.engine.NetTools
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.OuiLookup
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
+import io.github.mrlundaa.lanscan.engine.ReportExporter
+import io.github.mrlundaa.lanscan.engine.SnmpPortMapper
+import io.github.mrlundaa.lanscan.engine.SpyCheck
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
 import io.github.mrlundaa.lanscan.model.DeviceCategory
@@ -718,5 +723,79 @@ class LanScanUnitTests {
         // 4) Cisco Smart Install :4786 -> CRITICAL
         val smi = Wave2Probes.checkWave2SecurityProbes("10.10.0.12", setOf(4786))
         assertTrue(smi.any { it.severity == RiskLevel.CRITICAL && "Smart Install" in it.title })
+    }
+
+    @Test
+    fun flagshipSuite_snmpPortMapCveSpyCheckNetToolsAndExecutiveHtml() {
+        // 1) SNMP Bridge MIB & Q-BRIDGE-MIB OID MAC decoders
+        val bRes = SnmpPortMapper.extractMacFromFdbOid(
+            "1.3.6.1.2.1.17.4.3.1.2.116.172.185.237.157.229",
+            "1.3.6.1.2.1.17.4.3.1.2",
+            vlanPrefixed = false
+        )
+        assertEquals("74:ac:b9:ed:9d:e5", bRes?.first)
+        assertEquals(null, bRes?.second)
+
+        val qRes = SnmpPortMapper.extractMacFromFdbOid(
+            "1.3.6.1.2.1.17.7.1.2.2.1.2.20.0.17.50.170.187.204",
+            "1.3.6.1.2.1.17.7.1.2.2.1.2",
+            vlanPrefixed = true
+        )
+        assertEquals("00:11:32:aa:bb:cc", qRes?.first)
+        assertEquals(20, qRes?.second)
+
+        // 2) Offline CVE Engine
+        val legacyHost = HostRecord(
+            ip = "10.10.0.50",
+            bestName = "legacy-web",
+            services = listOf(
+                ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13"),
+                ServiceInfo(port = 80, http = HttpProbeInfo(scheme = "http", server = "Apache/2.4.49 (Unix)")),
+                ServiceInfo(port = 21, banner = "220 (vsFTPd 2.3.4)"),
+                ServiceInfo(port = 3389)
+            )
+        )
+        assertTrue(legacyHost.hasRdp())
+        val cves = CveEngine.evaluateOfflineCves(legacyHost)
+        val titles = cves.joinToString(" | ") { it.title }
+        assertTrue("CVE-2024-6387" in titles)
+        assertTrue("CVE-2021-41773" in titles)
+        assertTrue("CVE-2011-2523" in titles)
+
+        val enriched = HostClassifier.enrich(legacyHost, gatewayIp = "10.10.0.1")
+        assertEquals(RiskLevel.CRITICAL, enriched.riskLevel)
+
+        // 3) Hidden Camera / Spy-Device Check (printer spooler ports strictly excluded)
+        for (pp in listOf(515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107)) {
+            assertFalse(pp in SpyCheck.SPYCAM_PORTS)
+        }
+        val cam = HostRecord(
+            ip = "192.168.1.44",
+            mac = "aa:bb:cc:11:22:33",
+            vendor = "Hangzhou Hikvision Digital Technology",
+            category = DeviceCategory.CAMERA_SEC,
+            services = listOf(ServiceInfo(port = 554), ServiceInfo(port = 34567))
+        )
+        val spyRep = SpyCheck.analyzeHiddenCameras(listOf(cam), localIp = "192.168.1.10", gatewayIp = "192.168.1.1")
+        assertEquals("CAMERA DETECTED", spyRep.verdict)
+        assertEquals(1, spyRep.high.size)
+
+        // 4) CIDR / VLAN Subnet Calculator
+        val sub = NetTools.calculateSubnet("10.10.0.42/24")
+        assertEquals("", sub.error)
+        assertEquals("10.10.0.0/24", sub.cidr)
+        assertEquals("10.10.0.255", sub.broadcast)
+        assertEquals(254L, sub.usableHosts)
+        assertTrue(sub.splits.size >= 3)
+
+        // 5) Executive HTML / Print-to-PDF Report
+        val html = ReportExporter.buildExecutiveHtml(
+            hosts = listOf(enriched.copy(switchPort = "Core-SW1 · Gi1/0/14")),
+            targetRange = "10.10.0.0/24",
+            gatewayIp = "10.10.0.1"
+        )
+        assertTrue("CVE-2021-41773" in html)
+        assertTrue("Core-SW1 · Gi1/0/14" in html)
+        assertTrue("@media print" in html)
     }
 }

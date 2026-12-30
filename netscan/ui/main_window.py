@@ -40,12 +40,12 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __app_name__, __author__, __author_url__, __copyright__, __license__, __repo_url__, __sponsor_url__, __version__
-from ..exporters import export_csv, export_json, export_markdown
+from ..exporters import export_csv, export_executive_html, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
 from ..security import evaluate_host_security
 from ..storage import StorageManager
-from ..tools import send_desktop_notification, send_wake_on_lan
+from ..tools import launch_rdp, launch_sftp, launch_smb, launch_vnc, send_desktop_notification, send_wake_on_lan
 from ..watchdog import evaluate_watchdog_alerts, send_webhook_alert
 from .color_utils import (
     AccentIPDelegate,
@@ -60,6 +60,9 @@ from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
+from .ipam_dialog import IpamDialog
+from .spy_check_dialog import SpyCheckDialog
+from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
 from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
 
@@ -418,10 +421,24 @@ class MainWindow(QMainWindow):
         sep.setFrameShadow(QFrame.Shadow.Sunken)
         top_bar.addWidget(sep)
 
-        self.topo_btn = QPushButton("Topology Map")
+        self.topo_btn = QPushButton("Topology")
         self.topo_btn.setToolTip("Open interactive visual LAN topology map (Gateway -> Switches/APs & Shadow Routers -> Clients)")
         self.topo_btn.clicked.connect(self._on_open_topology)
         top_bar.addWidget(self.topo_btn)
+
+        self.tools_btn = QToolButton()
+        self.tools_btn.setText("Tools ▾")
+        self.tools_btn.setToolTip("Visual /24 IPAM Grid, Sysadmin Toolbox (DNS/Traceroute/WHOIS/Subnet/Jitter), and Hidden Camera Check")
+        self.tools_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.tools_btn.setMinimumHeight(28)
+        tools_menu = QMenu(self.tools_btn)
+        tools_menu.addAction("Visual /24 IPAM Utilization Grid...", self._on_open_ipam)
+        tools_menu.addAction("Sysadmin Diagnostic Toolbox (DNS / Trace / WHOIS / Subnet / Jitter)...", self._on_open_toolbox)
+        tools_menu.addAction("Travel / Hidden Camera & Spy-Device Check...", self._on_open_spy_check)
+        tools_menu.addSeparator()
+        tools_menu.addAction("Interactive Network Topology Map...", self._on_open_topology)
+        self.tools_btn.setMenu(tools_menu)
+        top_bar.addWidget(self.tools_btn)
 
         self.colors_btn = QPushButton("Colors")
         self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
@@ -437,6 +454,8 @@ class MainWindow(QMainWindow):
         self.export_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.export_btn.setMinimumHeight(28)
         exp_menu = QMenu(self.export_btn)
+        exp_menu.addAction("Export Executive HTML / PDF Audit Report (.html)", lambda: self._on_export("html"))
+        exp_menu.addSeparator()
         exp_menu.addAction("Export Markdown Report (.md)", lambda: self._on_export("md"))
         exp_menu.addAction("Export CSV Spreadsheet (.csv)", lambda: self._on_export("csv"))
         exp_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
@@ -693,6 +712,10 @@ class MainWindow(QMainWindow):
         self.detail_panel.setMinimumWidth(340)
         self.detail_panel.open_url_requested.connect(self._open_url)
         self.detail_panel.ssh_requested.connect(self._launch_ssh)
+        self.detail_panel.rdp_requested.connect(self._launch_rdp)
+        self.detail_panel.vnc_requested.connect(self._launch_vnc)
+        self.detail_panel.smb_requested.connect(self._launch_smb)
+        self.detail_panel.sftp_requested.connect(self._launch_sftp)
         self.detail_panel.ping_requested.connect(self._launch_ping)
         self.detail_panel.ping_diag_requested.connect(self._start_ping_diagnostics)
         self.detail_panel.wol_requested.connect(self._send_wol)
@@ -1813,6 +1836,73 @@ class MainWindow(QMainWindow):
         )
         dlg.exec()
 
+    def _on_open_ipam(self) -> None:
+        cat_colors = self.storage.get_colors().get("categories", {})
+        dlg = IpamDialog(
+            hosts=self.hosts,
+            target_range=self.target_edit.text().strip(),
+            category_colors=cat_colors,
+            on_select_host=lambda ip: self._reselect_ip(ip),
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_open_toolbox(self) -> None:
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
+        dns_srvs = info.dns_servers if info else []
+        cidr = info.network_cidr if info else "192.168.1.0/24"
+        dlg = ToolboxDialog(
+            hosts=self.hosts,
+            gateway_ip=gw,
+            dns_servers=dns_srvs,
+            target_cidr=cidr,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_open_spy_check(self) -> None:
+        if not self.hosts:
+            QMessageBox.information(self, "Hidden Camera Check", "Run a LAN scan first to audit devices for hidden cameras & covert IoT modules.")
+            return
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        dlg = SpyCheckDialog(
+            hosts=self.hosts,
+            local_ip=info.ip if info else "",
+            gateway_ip=info.gateway if info else "",
+            on_select_host=lambda ip: self._reselect_ip(ip),
+            parent=self,
+        )
+        dlg.exec()
+
+    def _launch_rdp(self, host: HostRecord) -> None:
+        ok, msg = launch_rdp(host.ip, 3389)
+        if ok:
+            self.status_bar.showMessage(msg, 5000)
+        else:
+            QMessageBox.information(self, "RDP Launcher", msg)
+
+    def _launch_vnc(self, host: HostRecord) -> None:
+        ok, msg = launch_vnc(host.ip, host.vnc_port())
+        if ok:
+            self.status_bar.showMessage(msg, 5000)
+        else:
+            QMessageBox.information(self, "VNC Launcher", msg)
+
+    def _launch_smb(self, host: HostRecord) -> None:
+        ok, msg = launch_smb(host.ip)
+        if ok:
+            self.status_bar.showMessage(msg, 5000)
+        else:
+            QMessageBox.information(self, "SMB Share Browser", msg)
+
+    def _launch_sftp(self, host: HostRecord) -> None:
+        ok, msg = launch_sftp(host.ip, host.ssh_port())
+        if ok:
+            self.status_bar.showMessage(msg, 5000)
+        else:
+            QMessageBox.information(self, "SFTP Launcher", msg)
+
     def _on_configure_webhook(self) -> None:
         cfg = self.storage.get_watchdog_config()
         url, ok = QInputDialog.getText(
@@ -1874,6 +1964,10 @@ class MainWindow(QMainWindow):
             else:
                 subprocess.Popen(["cmd", "/k"] + cmd, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010))
             return
+        if sys.platform == "darwin":
+            cmd_str = " ".join(cmd).replace('"', '\\"')
+            subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{cmd_str}"'])
+            return
         if shutil.which("konsole"):
             subprocess.Popen(["konsole", "--hold", "-e"] + cmd)
         elif shutil.which("xterm"):
@@ -1911,6 +2005,7 @@ class MainWindow(QMainWindow):
 
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M")
         ext_map = {
+            "html": ("Executive HTML / Print-to-PDF Report (*.html)", f"lanscan_audit_{ts}.html"),
             "md": ("Markdown Report (*.md)", f"lanscan_{ts}.md"),
             "csv": ("CSV Spreadsheet (*.csv)", f"lanscan_{ts}.csv"),
             "json": ("JSON Data (*.json)", f"lanscan_{ts}.json"),
@@ -1932,7 +2027,18 @@ class MainWindow(QMainWindow):
         dns_srvs = info.dns_servers if info else []
         try:
             all_cats = self.storage.get_all_categories()
-            if fmt == "md":
+            if fmt == "html":
+                export_executive_html(
+                    visible_hosts,
+                    path,
+                    target_range=self.target_edit.text().strip(),
+                    gateway_ip=info.gateway if info else "",
+                    dns_servers=dns_srvs,
+                    dns_domain=info.dns_domain if info else "",
+                    categories=all_cats,
+                )
+                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            elif fmt == "md":
                 export_markdown(visible_hosts, path, target_range=self.target_edit.text().strip(), dns_servers=dns_srvs, categories=all_cats)
             elif fmt == "csv":
                 export_csv(visible_hosts, path, category_labels=dict(all_cats))

@@ -521,7 +521,7 @@ class LanScanner(private val context: Context) {
             val finalHostsRaw = hostMap.values.sortedBy { it.ipNumeric() }
             // Network-wide ARP Spoofing / Gateway MAC Impersonation check
             val gwMac = finalHostsRaw.firstOrNull { it.ip == gatewayIp }?.mac.orEmpty().lowercase()
-            val finalHosts = if (gwMac.isNotBlank()) {
+            val finalHostsChecked = if (gwMac.isNotBlank()) {
                 finalHostsRaw.map { h ->
                     if (h.ip != gatewayIp && h.mac.equals(gwMac, ignoreCase = true)) {
                         val spoofFinding = SecurityFinding(
@@ -542,6 +542,13 @@ class LanScanner(private val context: Context) {
                     } else h
                 }
             } else finalHostsRaw
+
+            onProgress(98, "Mapping physical switch ports (SNMP Bridge MIB)...")
+            val finalHosts = try {
+                SnmpPortMapper.mapHostsToSwitchPorts(finalHostsChecked)
+            } catch (_: Exception) {
+                finalHostsChecked
+            }
             onProgress(100, "Scan complete — ${finalHosts.size} active hosts identified.")
             finalHosts
         } finally {

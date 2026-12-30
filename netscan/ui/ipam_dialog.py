@@ -1,0 +1,245 @@
+"""Visual /24 IPAM Subnet Utilization Heatmap Grid Dialog (PySide6)."""
+
+from __future__ import annotations
+
+import ipaddress
+from typing import Callable
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..models import DEFAULT_COLORS, HostRecord
+
+
+class IpamDialog(QDialog):
+    """Interactive 16x16 /24 IPAM Utilization Heatmap Grid + 'Suggest Next Free Static IP' tool."""
+
+    def __init__(
+        self,
+        hosts: list[HostRecord],
+        target_range: str = "",
+        category_colors: dict[str, str] | None = None,
+        on_select_host: Callable[[str], None] | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("LANsCAN — Visual /24 IPAM Subnet Utilization Grid")
+        self.resize(1040, 720)
+        self._hosts = list(hosts)
+        self._cat_colors = category_colors or DEFAULT_COLORS["categories"]
+        self._on_select = on_select_host
+        self._by_ip: dict[str, HostRecord] = {h.ip: h for h in self._hosts}
+
+        # Discover all /24 prefixes present across hosts and target_range
+        prefixes: list[str] = []
+        for h in self._hosts:
+            try:
+                p = ".".join(h.ip.split(".")[:3])
+                if p not in prefixes:
+                    prefixes.append(p)
+            except Exception:
+                pass
+        if not prefixes and target_range:
+            first_tok = target_range.replace("-", "/").split("/")[0].strip()
+            try:
+                ipaddress.IPv4Address(first_tok)
+                prefixes.append(".".join(first_tok.split(".")[:3]))
+            except ValueError:
+                pass
+        if not prefixes:
+            prefixes.append("192.168.1")
+        prefixes.sort(key=lambda p: tuple(int(x) for x in p.split(".")))
+        self._prefixes = prefixes
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        # Header & controls bar
+        top = QHBoxLayout()
+        top.addWidget(QLabel("<b>/24 Subnet Block:</b>"))
+        self.prefix_combo = QComboBox()
+        for p in self._prefixes:
+            self.prefix_combo.addItem(f"{p}.0/24", p)
+        self.prefix_combo.currentIndexChanged.connect(self._render_grid)
+        top.addWidget(self.prefix_combo)
+
+        top.addSpacing(14)
+        top.addWidget(QLabel("Suggest free IP starting at:"))
+        self.offset_spin = QSpinBox()
+        self.offset_spin.setRange(1, 254)
+        self.offset_spin.setValue(10)
+        self.offset_spin.setPrefix(".")
+        self.offset_spin.valueChanged.connect(self._update_suggested_ip)
+        top.addWidget(self.offset_spin)
+
+        self.suggest_lbl = QLabel("<b>—</b>")
+        self.suggest_lbl.setStyleSheet("padding: 4px 10px; border-radius: 6px; background: #0f291e; color: #4ade80; font-family: monospace;")
+        top.addWidget(self.suggest_lbl)
+
+        self.copy_suggest_btn = QPushButton("Copy Free IP")
+        self.copy_suggest_btn.clicked.connect(self._copy_suggested)
+        top.addWidget(self.copy_suggest_btn)
+        top.addStretch(1)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        top.addWidget(btn_close)
+        layout.addLayout(top)
+
+        # KPI strip
+        self.kpi_lbl = QLabel("")
+        self.kpi_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        layout.addWidget(self.kpi_lbl)
+
+        # Legend
+        legend = QLabel(
+            "<span style='color:#38bdf8;'>■</span> Online (Category Color) &nbsp;&nbsp; "
+            "<span style='color:#64748b;'>■</span> Offline Baseline &nbsp;&nbsp; "
+            "<span style='color:#ef4444;'>▢</span> Security Risk Border &nbsp;&nbsp; "
+            "<span style='color:#1e293b;'>■</span> Free / Available &nbsp;&nbsp; "
+            "<span style='color:#94a3b8;'>(Click any occupied cell to inspect host)</span>"
+        )
+        layout.addWidget(legend)
+
+        # Scrollable 16x16 Heatmap
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.grid_holder = QWidget()
+        self.grid_layout = QGridLayout(self.grid_holder)
+        self.grid_layout.setSpacing(4)
+        scroll.setWidget(self.grid_holder)
+        layout.addWidget(scroll, 1)
+
+        self._suggested_ip = ""
+        self._render_grid()
+
+    def _current_prefix(self) -> str:
+        return str(self.prefix_combo.currentData() or self._prefixes[0])
+
+    def _render_grid(self) -> None:
+        while self.grid_layout.count():
+            item = self.grid_layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+
+        prefix = self._current_prefix()
+        online_cnt = 0
+        offline_cnt = 0
+        risk_cnt = 0
+
+        mono = QFont("Monospace", 8)
+        mono.setBold(True)
+
+        for octet in range(256):
+            r = octet // 16
+            c = octet % 16
+            ip = f"{prefix}.{octet}"
+            h = self._by_ip.get(ip)
+
+            btn = QPushButton(f".{octet}")
+            btn.setFont(mono)
+            btn.setMinimumSize(54, 32)
+            btn.setCursor(Qt.PointingHandCursor if h else Qt.ArrowCursor)
+
+            if octet in (0, 255):
+                btn.setText(f".{octet}\n{'NET' if octet == 0 else 'BCAST'}")
+                btn.setEnabled(False)
+                btn.setStyleSheet(
+                    "QPushButton { background: #0b1120; color: #475569; border: 1px dashed #334155; border-radius: 5px; font-size: 9px; }"
+                )
+            elif h is not None:
+                is_off = h.diff_status == "offline"
+                if is_off:
+                    offline_cnt += 1
+                    bg = "#1e293b"
+                    fg = "#94a3b8"
+                    border = "1px dashed #64748b"
+                else:
+                    online_cnt += 1
+                    bg = self._cat_colors.get(h.category, "#2563eb")
+                    fg = "#ffffff"
+                    if h.risk_level in ("critical", "high"):
+                        risk_cnt += 1
+                        border = "2.5px solid #ef4444"
+                    elif h.risk_level == "medium":
+                        risk_cnt += 1
+                        border = "2px solid #f59e0b"
+                    else:
+                        border = "1px solid rgba(255,255,255,0.22)"
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: {bg}; color: {fg}; border: {border}; border-radius: 5px; }}"
+                    f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
+                )
+                tip = (
+                    f"{ip} — {h.display_name()}\n"
+                    f"Status: {'OFFLINE (baseline)' if is_off else 'ONLINE'}\n"
+                    f"MAC: {h.mac or '—'} ({h.vendor or 'Unknown'})\n"
+                    f"Switch Port: {h.switch_port or '—'}\n"
+                    f"Risk: {h.risk_level.upper()} ({len(h.security_findings)} finding(s))"
+                )
+                btn.setToolTip(tip)
+                btn.clicked.connect(lambda _=False, target_ip=ip: self._pick_host(target_ip))
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background: #111827; color: #4b5563; border: 1px solid #1f2937; border-radius: 5px; }"
+                    "QPushButton:hover { border: 1px solid #38bdf8; color: #cbd5e1; }"
+                )
+                btn.setToolTip(f"{ip} — FREE / Available (click to copy IP)")
+                btn.clicked.connect(lambda _=False, free_ip=ip: self._copy_ip(free_ip))
+
+            self.grid_layout.addWidget(btn, r, c)
+
+        used_total = online_cnt + offline_cnt
+        free_cnt = max(0, 254 - used_total)
+        util_pct = (used_total / 254.0) * 100.0
+        self.kpi_lbl.setText(
+            f"<b>{prefix}.0/24</b> &nbsp;|&nbsp; "
+            f"<span style='color:#4ade80;'><b>Online:</b> {online_cnt}</span> &nbsp;|&nbsp; "
+            f"<span style='color:#94a3b8;'><b>Offline Baseline:</b> {offline_cnt}</span> &nbsp;|&nbsp; "
+            f"<span style='color:#38bdf8;'><b>Free Usable:</b> {free_cnt}</span> &nbsp;|&nbsp; "
+            f"<b>Utilization:</b> {util_pct:.1f}% &nbsp;|&nbsp; "
+            f"<span style='color:{'#ef4444' if risk_cnt else '#22c55e'};'><b>Hosts w/ Risk:</b> {risk_cnt}</span>"
+        )
+        self._update_suggested_ip()
+
+    def _update_suggested_ip(self) -> None:
+        prefix = self._current_prefix()
+        start = self.offset_spin.value()
+        found = ""
+        for o in list(range(start, 255)) + list(range(1, start)):
+            cand = f"{prefix}.{o}"
+            if cand not in self._by_ip:
+                found = cand
+                break
+        self._suggested_ip = found
+        self.suggest_lbl.setText(f"<b>{found or 'Subnet Full'}</b>")
+        self.copy_suggest_btn.setEnabled(bool(found))
+
+    def _copy_suggested(self) -> None:
+        if self._suggested_ip:
+            self._copy_ip(self._suggested_ip)
+
+    def _copy_ip(self, ip: str) -> None:
+        QApplication.clipboard().setText(ip)
+        self.copy_suggest_btn.setText(f"Copied {ip}!")
+
+    def _pick_host(self, ip: str) -> None:
+        if self._on_select:
+            self._on_select(ip)
+        self.accept()

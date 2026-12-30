@@ -1,0 +1,150 @@
+"""1-Click Travel / Hotel / Airbnb Hidden Camera & Spy-Device Audit Dialog (PySide6)."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from ..models import HostRecord
+from ..spy_check import SPYCAM_PORTS, analyze_hidden_cameras, probe_spycam_ports
+
+
+class _SpyProbeWorker(QThread):
+    done = Signal(dict)
+
+    def __init__(self, ips: list[str]) -> None:
+        super().__init__()
+        self._ips = ips
+
+    def run(self) -> None:
+        res = probe_spycam_ports(self._ips)
+        self.done.emit(res)
+
+
+class SpyCheckDialog(QDialog):
+    """1-Click Hidden Camera & Covert IoT Spy-Device Auditor (100% local & free)."""
+
+    def __init__(
+        self,
+        hosts: list[HostRecord],
+        local_ip: str = "",
+        gateway_ip: str = "",
+        on_select_host: Callable[[str], None] | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("LANsCAN — Travel / Hidden Camera & Spy-Device Check")
+        self.resize(920, 620)
+        self._hosts = list(hosts)
+        self._local_ip = local_ip
+        self._gateway_ip = gateway_ip
+        self._on_select = on_select_host
+        self._extra_ports: dict[str, list[int]] = {}
+        self._worker: _SpyProbeWorker | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        # Verdict Banner
+        self.verdict_card = QFrame()
+        self.verdict_card.setFrameShape(QFrame.Shape.StyledPanel)
+        vc_lay = QVBoxLayout(self.verdict_card)
+        self.verdict_lbl = QLabel("")
+        self.summary_lbl = QLabel("")
+        self.summary_lbl.setWordWrap(True)
+        vc_lay.addWidget(self.verdict_lbl)
+        vc_lay.addWidget(self.summary_lbl)
+        layout.addWidget(self.verdict_card)
+
+        # Action bar
+        bar = QHBoxLayout()
+        self.probe_btn = QPushButton(f"Deep-Probe Covert Camera Ports ({len(SPYCAM_PORTS)} ports)")
+        self.probe_btn.setToolTip("Probes common RTSP/ONVIF/DVR/P2P camera ports (554, 8554, 1935, 5000, 6668, 8899, 10554, 34567, 37777). Never touches printer ports.")
+        self.probe_btn.clicked.connect(self._run_active_probe)
+        bar.addWidget(self.probe_btn)
+        bar.addStretch(1)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        bar.addWidget(close_btn)
+        layout.addLayout(bar)
+
+        # Flagged Devices Table
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Level", "IP Address", "Name / Vendor", "Ports", "Detection Evidence"])
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.doubleClicked.connect(self._on_row_dbl)
+        layout.addWidget(self.table, 1)
+
+        # Physical Checklist Tips
+        self.tips_lbl = QLabel("")
+        self.tips_lbl.setWordWrap(True)
+        self.tips_lbl.setStyleSheet("padding: 8px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 12px;")
+        layout.addWidget(self.tips_lbl)
+
+        self._refresh()
+
+    def _run_active_probe(self) -> None:
+        ips = [h.ip for h in self._hosts if h.diff_status != "offline" and h.ip != self._local_ip]
+        if not ips:
+            return
+        self.probe_btn.setEnabled(False)
+        self.probe_btn.setText(f"Probing {len(ips)} host(s)...")
+        self._worker = _SpyProbeWorker(ips)
+        self._worker.done.connect(self._on_probe_done)
+        self._worker.start()
+
+    def _on_probe_done(self, found: dict[str, list[int]]) -> None:
+        self.probe_btn.setEnabled(True)
+        self.probe_btn.setText(f"Re-Probe Covert Camera Ports ({len(SPYCAM_PORTS)} ports)")
+        self._extra_ports = found
+        self._refresh()
+
+    def _refresh(self) -> None:
+        res = analyze_hidden_cameras(
+            self._hosts,
+            extra_spy_ports=self._extra_ports,
+            local_ip=self._local_ip,
+            gateway_ip=self._gateway_ip,
+        )
+        col = res["verdict_color"]
+        self.verdict_card.setStyleSheet(f"QFrame {{ background: #0f172a; border: 2px solid {col}; border-radius: 10px; padding: 6px; }}")
+        self.verdict_lbl.setText(f"<span style='font-size:18px;font-weight:800;color:{col};'>{res['verdict']}</span>")
+        self.summary_lbl.setText(res["summary"])
+
+        rows = res["high"] + res["medium"]
+        self.table.setRowCount(len(rows))
+        for i, item in enumerate(rows):
+            lvl_it = QTableWidgetItem("HIGH (CAMERA)" if item["level"] == "high" else "REVIEW (IOT)")
+            lvl_it.setData(Qt.UserRole, item["ip"])
+            self.table.setItem(i, 0, lvl_it)
+            self.table.setItem(i, 1, QTableWidgetItem(item["ip"]))
+            self.table.setItem(i, 2, QTableWidgetItem(f"{item['name']} ({item['vendor']})"))
+            self.table.setItem(i, 3, QTableWidgetItem(", ".join(str(p) for p in item["ports"][:8]) or "—"))
+            self.table.setItem(i, 4, QTableWidgetItem(" • ".join(item["reasons"])))
+
+        tips_html = "<b>Physical Privacy Inspection Tips:</b><ul>" + "".join(f"<li>{t}</li>" for t in res["tips"]) + "</ul>"
+        self.tips_lbl.setText(tips_html)
+
+    def _on_row_dbl(self, idx) -> None:
+        it = self.table.item(idx.row(), 0)
+        if it and self._on_select:
+            ip = it.data(Qt.UserRole)
+            if ip:
+                self._on_select(str(ip))
+                self.accept()

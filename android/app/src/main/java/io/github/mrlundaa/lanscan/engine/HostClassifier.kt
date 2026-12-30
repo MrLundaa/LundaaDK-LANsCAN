@@ -935,6 +935,9 @@ object HostClassifier {
             )
         }
 
+        // 100% Offline CVE & Outdated / EOL Service Banner Checks
+        findings.addAll(CveEngine.evaluateOfflineCves(h))
+
         val sortedAll = findings.distinctBy { it.title to it.port }.sortedByDescending { it.severity.order }
         val hostIds = setOfNotNull(h.mac.lowercase().takeIf { it.isNotBlank() }, h.ip.takeIf { it.isNotBlank() })
         val activeFindings = mutableListOf<SecurityFinding>()

@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -137,6 +138,14 @@ internal fun HostDetailInspector(
                     if (host.vendor.isNotBlank()) Text("Vendor: ${host.vendor}", fontSize = 12.sp)
                     if (host.osGuess.isNotBlank()) Text("OS: ${host.osGuess}", fontSize = 12.sp)
                     if (host.firewallStatus.isNotBlank()) Text("Firewall: ${host.firewallStatus}", fontSize = 12.sp)
+                    if (host.switchPort.isNotBlank()) {
+                        Text(
+                            "Switch Port: ${host.switchPort}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF4ADE80)
+                        )
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val catLbl = state.categoryLabel(effCatKey) + if (host.categoryOverride.isNotBlank()) " (Manual) ▾" else " ▾"
                         CategoryPill(
@@ -240,6 +249,30 @@ internal fun HostDetailInspector(
                     onClick = { onOpenUrl(url) },
                     leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, modifier = Modifier.size(16.dp)) },
                     label = { Text(lbl, fontSize = 12.sp) }
+                )
+            }
+            if (host.hasSsh()) {
+                AssistChip(
+                    onClick = { onOpenUrl("ssh://${host.ip}:${host.sshPort()}") },
+                    label = { Text("SSH :${host.sshPort()}", fontSize = 12.sp) }
+                )
+            }
+            if (host.hasRdp()) {
+                AssistChip(
+                    onClick = { onOpenUrl("rdp://${host.ip}:3389") },
+                    label = { Text("RDP :3389", fontSize = 12.sp) }
+                )
+            }
+            if (host.hasVnc()) {
+                AssistChip(
+                    onClick = { onOpenUrl("vnc://${host.ip}:${host.vncPort()}") },
+                    label = { Text("VNC :${host.vncPort()}", fontSize = 12.sp) }
+                )
+            }
+            if (host.hasSmb()) {
+                AssistChip(
+                    onClick = { onOpenUrl("smb://${host.ip}") },
+                    label = { Text("SMB Shares", fontSize = 12.sp) }
                 )
             }
             AssistChip(

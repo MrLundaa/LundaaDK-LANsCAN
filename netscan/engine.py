@@ -22,8 +22,10 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable
 
 from .classifier import MAIL_PORTS, enrich_host_classification
+from .ipv6_discovery import detect_rogue_ipv6_routers, discover_ipv6_neighbors
 from .models import HostRecord, ScanConfig, ServiceInfo
 from .network_env import LARGE_SUBNET_THRESHOLD, parse_target_ips
+from .snmp_portmap import map_hosts_to_switch_ports
 from .probes import (
     check_unauth_services,
     discover_mdns_zeroconf,
@@ -1913,6 +1915,49 @@ class NetworkScanner:
                         gateway_ip=config.gateway_ip,
                         known_dns_servers=known_dns_set,
                     )
+
+        # ---- Phase 4b: SNMP Physical Switch Port Mapping & IPv6 ff02::1/ff02::2 Rogue-RA Audit ----
+        if not self.cancelled:
+            emit_progress(95, "Mapping physical switch ports (SNMP Bridge MIB) & IPv6 neighbors (ff02::1 / ff02::2)...")
+            try:
+                map_hosts_to_switch_ports(list(hosts.values()), community="public", timeout=0.55)
+            except Exception:
+                pass
+            try:
+                v6_info = discover_ipv6_neighbors(config.interface)
+                v6_by_mac = v6_info.get("by_mac") or {}
+                for h in hosts.values():
+                    if h.mac and h.mac.lower() in v6_by_mac:
+                        for addr6 in v6_by_mac[h.mac.lower()]:
+                            if addr6 not in h.ipv6_addrs:
+                                h.ipv6_addrs.append(addr6)
+                        if "ipv6" not in h.discovery_tags:
+                            h.discovery_tags.append("ipv6")
+                rogue_ra_macs = set(detect_rogue_ipv6_routers(v6_info.get("router_macs") or [], gateway_mac=gw_mac))
+                if rogue_ra_macs:
+                    for h in hosts.values():
+                        if h.mac and h.mac.lower() in rogue_ra_macs and h.ip != config.gateway_ip:
+                            ra_f = {
+                                "severity": "high",
+                                "category": "MITM / IPv6 Rogue RA",
+                                "title": "Unexpected IPv6 Router Advertisement (possible Rogue RA)",
+                                "detail": f"{h.ip} ({h.mac}) is flagged as an IPv6 router in the neighbor table.",
+                                "port": None,
+                                "explanation": (
+                                    "This non-gateway device is advertising IPv6 Router Advertisements (RA) on the local link. "
+                                    "Rogue IPv6 RAs can hijack DNS and intercept dual-stack traffic even on IPv4-only networks."
+                                ),
+                                "impact": "Clients with IPv6 enabled may route traffic or DNS queries through an unauthorized device.",
+                                "recommendation": "Verify if this is an intentional IPv6 router or Thread Border Router; otherwise enable RA Guard on managed switches and isolate the host.",
+                            }
+                            evaluate_host_security(
+                                h,
+                                extra_findings=list(h.security_findings) + [ra_f],
+                                gateway_ip=config.gateway_ip,
+                                known_dns_servers=known_dns_set,
+                            )
+            except Exception:
+                pass
 
         ordered = sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
         emit_progress(100, f"Scan complete — {len(ordered)} active hosts identified.")
