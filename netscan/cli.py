@@ -197,6 +197,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     cli.add_argument("--smtp-user", default="", help="Optional SMTP username.")
     cli.add_argument("--smtp-pass", default="", help="Optional SMTP password.")
     cli.add_argument("--smtp-to", default="", help="Optional recipient email for scheduled reports.")
+    cli.add_argument("--proxmox-url", default="", help="Optional read-only Proxmox VE URL (e.g. https://10.10.0.200:8006) for VM nesting & storage alerts.")
+    cli.add_argument("--proxmox-token", default="", help="Optional Proxmox read-only PVEAPIToken (user@pam!id=uuid).")
+    cli.add_argument("--mqtt-host", default="", help="Optional MQTT broker host for Home Assistant MQTT Auto-Discovery.")
+    cli.add_argument("--mqtt-port", type=int, default=1883, help="MQTT broker port (default: 1883).")
+    cli.add_argument("--mqtt-user", default="", help="Optional MQTT broker username.")
+    cli.add_argument("--mqtt-pass", default="", help="Optional MQTT broker password.")
+    cli.add_argument("--mqtt-prefix", default="homeassistant", help="Home Assistant MQTT discovery prefix (default: homeassistant).")
+    cli.add_argument("--export-diagram", metavar="PATH", default="", help="Export editable topology diagram (.drawio, .mmd, or .vsdx) after --scan.")
     cli.add_argument(
         "--mcp",
         action="store_true",
@@ -347,6 +355,15 @@ def run_cli(args: argparse.Namespace) -> int:
             report_schedule=args.report_schedule,
             report_dir=args.report_dir,
             smtp_config=smtp_cfg,
+            proxmox_url=args.proxmox_url,
+            proxmox_token=args.proxmox_token,
+            mqtt_config={
+                "host": args.mqtt_host,
+                "port": args.mqtt_port,
+                "username": args.mqtt_user,
+                "password": args.mqtt_pass,
+                "discovery_prefix": args.mqtt_prefix,
+            } if args.mqtt_host else None,
         )
         httpd = create_web_server(agent, host=args.host, port=args.port)
         agent.start_background_loop()
@@ -509,6 +526,50 @@ def run_cli(args: argparse.Namespace) -> int:
         )
         if not args.quiet:
             print(f"Sync to {args.sync_to}: {'OK' if ok else 'FAILED'} ({msg})", file=sys.stderr)
+
+    if args.proxmox_url and args.proxmox_token:
+        from .hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
+        hv = query_proxmox_cluster(args.proxmox_url, args.proxmox_token)
+        if not hv.get("error"):
+            res_hv = apply_hypervisor_to_hosts(hosts, hv)
+            if not args.quiet:
+                print(
+                    f"Proxmox sync: matched {res_hv['matched']} guest(s), {res_hv['storages']} pool(s), {res_hv['alerts']} alert(s).",
+                    file=sys.stderr,
+                )
+
+    if args.mqtt_host:
+        from .ha_mqtt import publish_home_assistant_discovery
+        mres = publish_home_assistant_discovery(
+            hosts=hosts,
+            broker_host=args.mqtt_host,
+            broker_port=args.mqtt_port,
+            username=args.mqtt_user,
+            password=args.mqtt_pass,
+            discovery_prefix=args.mqtt_prefix,
+        )
+        if not args.quiet:
+            print(
+                f"Home Assistant MQTT ({args.mqtt_host}:{args.mqtt_port}): "
+                f"{'OK (' + str(mres['published_messages']) + ' msgs)' if mres['ok'] else 'FAILED: ' + mres['error']}",
+                file=sys.stderr,
+            )
+
+    if args.export_diagram:
+        from .diagram_export import export_topology_drawio, export_topology_mermaid, export_topology_vsdx
+        dpath = args.export_diagram
+        ov = storage.get_topology_overrides(f"{target}@{gw}".strip("@"))
+        low = dpath.lower()
+        if low.endswith(".vsdx"):
+            export_topology_vsdx(hosts, dpath, gateway_ip=gw, overrides=ov)
+        elif low.endswith(".mmd") or low.endswith(".mermaid"):
+            with open(dpath, "w", encoding="utf-8") as df:
+                df.write(export_topology_mermaid(hosts, gateway_ip=gw, overrides=ov))
+        else:
+            with open(dpath, "w", encoding="utf-8") as df:
+                df.write(export_topology_drawio(hosts, gateway_ip=gw, overrides=ov))
+        if not args.quiet:
+            print(f"Exported editable topology diagram to {dpath}", file=sys.stderr)
 
     rendered = _render_output(
         hosts=hosts,

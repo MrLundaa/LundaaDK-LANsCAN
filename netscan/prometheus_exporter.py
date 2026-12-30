@@ -31,6 +31,7 @@ def render_prometheus_metrics(
     trap_syslog_stats: dict[str, Any] | None = None,
     flow_top_talkers: list[dict[str, Any]] | None = None,
     watched_services: list[dict[str, Any]] | None = None,
+    hypervisor_status: dict[str, Any] | None = None,
 ) -> str:
     """Render Prometheus exposition format (0.0.4) text for scraping by Prometheus / Grafana."""
     online = [h for h in hosts if h.diff_status != "offline"]
@@ -148,5 +149,22 @@ def render_prometheus_metrics(
             lines.append(f"lanscan_service_up{{{slbl}}} {1 if s.get('up') else 0}")
             if s.get("latency_ms") is not None:
                 lines.append(f"lanscan_service_latency_ms{{{slbl}}} {float(s['latency_ms']):.2f}")
+
+    # Hypervisor storage pool & node RAM health telemetry
+    if hypervisor_status and not hypervisor_status.get("error"):
+        storages = hypervisor_status.get("storages") or []
+        if storages:
+            lines.append("# HELP lanscan_hypervisor_storage_used_pct Proxmox/Hypervisor storage pool utilization percent (0-100).")
+            lines.append("# TYPE lanscan_hypervisor_storage_used_pct gauge")
+            for st in storages:
+                slbl = f'node="{_esc_label(str(st.get("node", "")))}",storage="{_esc_label(str(st.get("storage", "")))}"'
+                lines.append(f"lanscan_hypervisor_storage_used_pct{{{slbl}}} {float(st.get('used_pct', 0.0)):.1f}")
+        nodes = hypervisor_status.get("nodes") or []
+        if nodes:
+            lines.append("# HELP lanscan_hypervisor_ram_used_pct Proxmox/Hypervisor node memory utilization percent (0-100).")
+            lines.append("# TYPE lanscan_hypervisor_ram_used_pct gauge")
+            for nd in nodes:
+                nlbl = f'node="{_esc_label(str(nd.get("node", "")))}"'
+                lines.append(f"lanscan_hypervisor_ram_used_pct{{{nlbl}}} {float(nd.get('mem_pct', 0.0)):.1f}")
 
     return "\n".join(lines) + "\n"

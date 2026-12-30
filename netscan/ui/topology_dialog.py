@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..diagram_export import export_topology_drawio, export_topology_mermaid, export_topology_vsdx
+from ..hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
 from ..models import DEFAULT_COLORS, HostRecord
 from ..snmp_portmap import map_hosts_to_switch_ports
 from ..storage import StorageManager
@@ -222,6 +224,11 @@ class TopologyDialog(QDialog):
         self.snmp_btn.clicked.connect(self._auto_link_snmp)
         top.addWidget(self.snmp_btn)
 
+        self.hv_btn = QPushButton("Nest Proxmox VMs")
+        self.hv_btn.setToolTip("Connect read-only to Proxmox VE API to auto-nest QEMU VMs & LXCs under their parent hypervisor host")
+        self.hv_btn.clicked.connect(self._sync_proxmox_topology)
+        top.addWidget(self.hv_btn)
+
         btn_reset = QPushButton("Reset Positions")
         btn_reset.setToolTip("Snap all devices back to clean auto-layout (keeps your custom parent/LAN/Wi-Fi links)")
         btn_reset.clicked.connect(self._reset_positions)
@@ -231,8 +238,13 @@ class TopologyDialog(QDialog):
         btn_fit.clicked.connect(self._fit_view)
         top.addWidget(btn_fit)
 
-        btn_export = QPushButton("Export PNG")
-        btn_export.clicked.connect(self._export_png)
+        btn_export = QPushButton("Export Diagram ▾")
+        exp_menu = QMenu(btn_export)
+        exp_menu.addAction("PNG Image (.png)", self._export_png)
+        exp_menu.addAction("Draw.io / diagrams.net (.drawio)", self._export_drawio)
+        exp_menu.addAction("Mermaid Flowchart (.mmd)", self._export_mermaid)
+        exp_menu.addAction("Microsoft Visio (.vsdx)", self._export_vsdx)
+        btn_export.setMenu(exp_menu)
         top.addWidget(btn_export)
 
         btn_close = QPushButton("Close")
@@ -319,6 +331,63 @@ class TopologyDialog(QDialog):
         painter.end()
         pix.save(path, "PNG")
 
+    def _export_drawio(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Draw.io Topology", "lanscan-topology.drawio", "Draw.io XML (*.drawio)")
+        if not path:
+            return
+        xml = export_topology_drawio(self._hosts, gateway_ip=self._gateway_ip, overrides=self._overrides, category_colors=self._cat_colors)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(xml)
+        QMessageBox.information(self, "Draw.io Exported", f"Saved editable diagrams.net topology to:\n{path}")
+
+    def _export_mermaid(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Mermaid Flowchart", "lanscan-topology.mmd", "Mermaid (*.mmd *.md)")
+        if not path:
+            return
+        mmd = export_topology_mermaid(self._hosts, gateway_ip=self._gateway_ip, overrides=self._overrides, category_colors=self._cat_colors)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(mmd)
+        QMessageBox.information(self, "Mermaid Exported", f"Saved Mermaid topology flowchart to:\n{path}")
+
+    def _export_vsdx(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Microsoft Visio Diagram", "lanscan-topology.vsdx", "Visio Drawing (*.vsdx)")
+        if not path:
+            return
+        export_topology_vsdx(self._hosts, path, gateway_ip=self._gateway_ip, overrides=self._overrides, category_colors=self._cat_colors)
+        QMessageBox.information(self, "Visio Exported", f"Saved editable Visio (.vsdx) topology to:\n{path}")
+
+    def _sync_proxmox_topology(self) -> None:
+        default_url = ""
+        if self._storage:
+            default_url = self._storage.get_hypervisor_config().get("proxmox_url", "")
+        if not default_url:
+            pve_h = next((h for h in self._hosts if "proxmox" in (h.display_name() + " " + h.summary).lower()), None)
+            default_url = f"https://{pve_h.ip}:8006" if pve_h else "https://10.10.0.200:8006"
+        url, ok1 = QInputDialog.getText(self, "Proxmox VE URL", "Proxmox VE API URL (read-only):", text=default_url)
+        if not ok1 or not url.strip():
+            return
+        tok, ok2 = QInputDialog.getText(
+            self,
+            "Proxmox Read-Only API Token",
+            "Enter read-only PVEAPIToken (format: user@pam!tokenid=secret-uuid — never stored):",
+        )
+        if not ok2 or not tok.strip():
+            return
+        snap = query_proxmox_cluster(url.strip(), tok.strip())
+        if snap.get("error"):
+            QMessageBox.warning(self, "Proxmox Sync Failed", str(snap["error"]))
+            return
+        if self._storage:
+            self._storage.save_hypervisor_config({"proxmox_url": url.strip()})
+        res = apply_hypervisor_to_hosts(self._hosts, snap, override_topology_links=self._overrides.setdefault("links", {}))
+        self._save_overrides()
+        self._build_graph()
+        self._fit_view()
+        msg = f"Nested {res['matched']} VM/LXC guest(s) under {snap.get('host_ip')} ({res['storages']} storage pool(s) inspected)."
+        if snap.get("alerts"):
+            msg += "\n\nHypervisor Health Warnings:\n" + "\n".join(f"• {a['detail']}" for a in snap["alerts"][:5])
+        QMessageBox.information(self, "Proxmox Auto-Topology Complete", msg)
+
     def _resolve_link(self, host: HostRecord, gw_ip: str) -> tuple[str, str, str]:
         """Return (parent_ip, link_type['lan'|'wifi'], port_label) combining manual override + auto-detection."""
         ov = (self._overrides.get("links") or {}).get(host.ip)
@@ -329,6 +398,9 @@ class TopologyDialog(QDialog):
                 str(ov.get("port_label") or ""),
             )
         # Auto-detect Wi-Fi hint for phones/tablets/smart-home when no wired switch port is known
+        if host.hypervisor and host.hypervisor.get("role") == "guest" and host.hypervisor.get("parent_ip"):
+            gtype = "VM" if host.hypervisor.get("guest_type") == "qemu" else "LXC"
+            return str(host.hypervisor["parent_ip"]), "vm", f"{gtype} {host.hypervisor.get('vmid', '')}".strip()
         if host.upstream_switch_ip:
             return host.upstream_switch_ip, "lan", host.upstream_port_name or ""
         likely_wifi = host.category in ("mobile", "smarthome", "tv_streaming", "audio_av", "camera_sec")
@@ -540,6 +612,8 @@ class TopologyDialog(QDialog):
                 ecol, dashed, width = "#f59e0b", True, 2.0
             elif ltype == "wifi":
                 ecol, dashed, width = "#a855f7", True, 1.6
+            elif ltype == "vm":
+                ecol, dashed, width = "#8b5cf6", True, 1.8
             else:
                 ecol = "#22c55e" if (plbl or parent_ip != gw_key) else "#38bdf8"
                 dashed, width = False, 1.8

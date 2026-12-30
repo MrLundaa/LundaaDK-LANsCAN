@@ -278,6 +278,7 @@ class HostRecord:
     upstream_port_name: str = ""
     cockpit: dict[str, Any] | None = None
     klipper: dict[str, Any] | None = None
+    hypervisor: dict[str, Any] | None = None
     services: list[ServiceInfo] = field(default_factory=list)
     udp_services: list[ServiceInfo] = field(default_factory=list)
     nse_scripts: dict[str, str] = field(default_factory=dict)
@@ -416,6 +417,7 @@ class HostRecord:
             upstream_port_name=d.get("upstream_port_name", ""),
             cockpit=d.get("cockpit"),
             klipper=d.get("klipper"),
+            hypervisor=d.get("hypervisor"),
             services=svcs,
             udp_services=udp_svcs,
             nse_scripts=d.get("nse_scripts", {}) or {},

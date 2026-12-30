@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.data.AppPreferences
 import io.github.mrlundaa.lanscan.engine.HostClassifier
+import io.github.mrlundaa.lanscan.engine.HubSyncClient
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
@@ -69,6 +70,10 @@ data class MainUiState(
     val watchdogWebhookUrl: String = "",
     val timelineEvents: List<AppPreferences.TimelineEvent> = emptyList(),
     val hostUptimes: Map<String, Double> = emptyMap(),
+    val hubUrl: String = "",
+    val hubToken: String = "",
+    val hubConnectedLabel: String = "",
+    val hubSyncing: Boolean = false,
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
@@ -139,6 +144,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             watchdogIntervalMin = prefs.watchdogIntervalMin,
             watchdogWebhookUrl = prefs.watchdogWebhookUrl,
             timelineEvents = prefs.getTimelineEvents(200),
+            hubUrl = prefs.hubUrl,
+            hubToken = prefs.hubToken,
             customCategories = prefs.getCustomCategories(),
             rememberedNetworks = prefs.getRememberedNetworks()
         )
@@ -706,6 +713,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearTimeline() {
         prefs.clearTimelineEvents()
         _state.update { it.copy(timelineEvents = emptyList(), toastMessage = "Event timeline cleared") }
+    }
+
+    // ---- Zero-Cloud Android <-> LANsCAN --web Hub Live Companion Sync ----
+    fun saveHubConfig(rawInput: String, tokenInput: String) {
+        val (cleanUrl, cleanToken) = HubSyncClient.parsePairingInput(rawInput, tokenInput)
+        prefs.hubUrl = cleanUrl
+        prefs.hubToken = cleanToken
+        _state.update {
+            it.copy(
+                hubUrl = cleanUrl,
+                hubToken = cleanToken,
+                toastMessage = if (cleanUrl.isNotBlank()) "Saved LANsCAN Hub: $cleanUrl" else "Cleared Hub configuration"
+            )
+        }
+    }
+
+    fun syncFromHub(rawInput: String = _state.value.hubUrl, tokenInput: String = _state.value.hubToken) {
+        val (cleanUrl, cleanToken) = HubSyncClient.parsePairingInput(rawInput, tokenInput)
+        if (cleanUrl.isBlank()) {
+            _state.update { it.copy(toastMessage = "Enter your LANsCAN --web Hub URL first") }
+            return
+        }
+        prefs.hubUrl = cleanUrl
+        prefs.hubToken = cleanToken
+        _state.update { it.copy(hubUrl = cleanUrl, hubToken = cleanToken, hubSyncing = true, errorMessage = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = HubSyncClient.fetchHubSnapshot(cleanUrl, cleanToken)
+            if (snap.ok) {
+                val annotated = snap.hosts.map { applySingleAnnotation(it) }
+                val st = snap.status
+                val lbl = "Synced from Hub v${st?.version.orEmpty()} (${st?.target.orEmpty()})"
+                _state.update { cur ->
+                    cur.copy(
+                        hubSyncing = false,
+                        hubConnectedLabel = lbl,
+                        hosts = annotated,
+                        targetRange = st?.target?.ifBlank { cur.targetRange } ?: cur.targetRange,
+                        timelineEvents = if (snap.events.isNotEmpty()) snap.events else cur.timelineEvents,
+                        progressPct = 100,
+                        progressMessage = "$lbl — ${annotated.count { it.diffStatus != DiffStatus.OFFLINE }} online host(s)",
+                        toastMessage = "Synced ${annotated.size} host(s) from LANsCAN Hub!"
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        hubSyncing = false,
+                        toastMessage = "Hub sync failed: ${snap.error}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerRemoteHubScan() {
+        val u = _state.value.hubUrl
+        val t = _state.value.hubToken
+        if (u.isBlank()) {
+            _state.update { it.copy(toastMessage = "Configure a LANsCAN Hub URL first") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = HubSyncClient.triggerRemoteScan(u, t)
+            _state.update { it.copy(toastMessage = msg) }
+            if (ok) {
+                delay(2500L)
+                syncFromHub(u, t)
+            }
+        }
+    }
+
+    fun disconnectHub() {
+        prefs.hubUrl = ""
+        prefs.hubToken = ""
+        _state.update {
+            it.copy(
+                hubUrl = "",
+                hubToken = "",
+                hubConnectedLabel = "",
+                toastMessage = "Switched back to local phone scanning"
+            )
+        }
     }
 
     fun exportExecutiveHtml(): String {

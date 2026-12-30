@@ -114,14 +114,14 @@ def send_webhook_alert(
     lines: list[str],
     severity: str = "high",
 ) -> tuple[bool, str]:
-    """Push Watchdog alerts to Discord, Slack, ntfy.sh, Gotify, or generic JSON webhook."""
+    """Push Watchdog alerts to Discord, Slack, Telegram, Pushover, Teams, Home Assistant, ntfy.sh, Gotify, or JSON."""
     url = (webhook_url or "").strip()
     if not url or not url.startswith(("http://", "https://")):
         return False, "Invalid webhook URL (must start with http:// or https://)"
 
     body_text = "\n".join(lines[:15])
     url_l = url.lower()
-    headers = {"User-Agent": "LANsCAN-Watchdog/1.0"}
+    headers = {"User-Agent": "LANsCAN-Watchdog/1.6"}
 
     try:
         if "discord.com/api/webhooks" in url_l or "discordapp.com/api/webhooks" in url_l:
@@ -133,6 +133,42 @@ def send_webhook_alert(
             headers["Content-Type"] = "application/json"
         elif "hooks.slack.com" in url_l:
             payload = json.dumps({"text": f"*{title}*\n{body_text}"}).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        elif "api.telegram.org/bot" in url_l:
+            import urllib.parse as _up
+            parsed = _up.urlparse(url)
+            qs = _up.parse_qs(parsed.query)
+            chat_id = (qs.get("chat_id") or [""])[0]
+            clean_url = _up.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+            if not clean_url.lower().endswith("/sendmessage"):
+                clean_url = clean_url.rstrip("/") + "/sendMessage"
+            url = clean_url
+            payload = json.dumps({
+                "chat_id": chat_id,
+                "text": f"{title}\n{body_text}"[:4000],
+            }).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        elif "api.pushover.net/1/messages.json" in url_l:
+            import urllib.parse as _up
+            parsed = _up.urlparse(url)
+            qs = _up.parse_qs(parsed.query)
+            url = _up.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+            payload = _up.urlencode({
+                "token": (qs.get("token") or [""])[0],
+                "user": (qs.get("user") or [""])[0],
+                "title": title[:250],
+                "message": body_text[:1024],
+                "priority": "1" if severity in ("critical", "high") else "0",
+            }).encode("utf-8")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif "webhook.office.com" in url_l or "powerplatform.com" in url_l:
+            payload = json.dumps({
+                "@type": "MessageCard",
+                "summary": title,
+                "themeColor": "EF4444" if severity == "critical" else "F97316",
+                "title": title,
+                "text": body_text.replace("\n", "<br>"),
+            }).encode("utf-8")
             headers["Content-Type"] = "application/json"
         elif "ntfy.sh" in url_l or "/ntfy/" in url_l:
             payload = body_text.encode("utf-8")
@@ -152,6 +188,7 @@ def send_webhook_alert(
                 "source": "LANsCAN",
                 "severity": severity,
                 "title": title,
+                "message": body_text,
                 "alerts": lines,
             }).encode("utf-8")
             headers["Content-Type"] = "application/json"

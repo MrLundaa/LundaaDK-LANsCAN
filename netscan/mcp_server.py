@@ -95,6 +95,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": "Export current LANsCAN inventory & security posture in Prometheus / OpenMetrics text format.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "export_topology_mermaid",
+        "description": "Export the current LAN topology (including custom switch/Wi-Fi/hypervisor links) as a Mermaid flowchart.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -198,6 +203,14 @@ def handle_mcp_request(req: dict[str, Any], storage: StorageManager | None = Non
                 from .prometheus_exporter import render_prometheus_metrics
                 hosts = _load_latest_hosts(st)
                 payload = render_prometheus_metrics(hosts, remote_sites=st.list_remote_sites())
+            elif name == "export_topology_mermaid":
+                from .diagram_export import export_topology_mermaid
+                hosts = _load_latest_hosts(st)
+                nets = st.list_remembered_networks()
+                gw = nets[0].get("gateway_ip", "") if nets else ""
+                tr = nets[0].get("target_range", "") if nets else ""
+                ov = st.get_topology_overrides(f"{tr}@{gw}".strip("@"))
+                payload = export_topology_mermaid(hosts, gateway_ip=gw, overrides=ov)
             else:
                 return {
                     "jsonrpc": "2.0",

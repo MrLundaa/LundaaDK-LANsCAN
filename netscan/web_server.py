@@ -24,9 +24,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from . import __app_name__, __version__
+from .diagram_export import build_topology_vsdx_bytes, export_topology_drawio, export_topology_mermaid
 from .engine import NetworkScanner
 from .exporters import _build_topology_svg, compute_security_grade
 from .flow_collector import FlowTopTalkersCollector
+from .ha_mqtt import publish_home_assistant_discovery
+from .hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
 from .models import HostRecord, ScanConfig
 from .network_env import detect_interfaces
 from .passive_sensor import PassiveTrafficSensor
@@ -96,6 +99,9 @@ class WebAgentState:
         report_schedule: str = "",
         report_dir: str = "",
         smtp_config: dict[str, Any] | None = None,
+        proxmox_url: str = "",
+        proxmox_token: str = "",
+        mqtt_config: dict[str, Any] | None = None,
     ) -> None:
         self.storage = storage
         self.target_range = target_range
@@ -107,6 +113,11 @@ class WebAgentState:
         self.sync_to = sync_to.strip()
         self.site_name = site_name.strip()
         self.sync_token = sync_token.strip()
+        self.proxmox_url = (proxmox_url or "").strip()
+        self.proxmox_token = (proxmox_token or "").strip()
+        self.mqtt_config = dict(mqtt_config) if isinstance(mqtt_config, dict) else None
+        self.hypervisor_snapshot: dict[str, Any] = {}
+        self.last_mqtt_status: dict[str, Any] = {}
         self.lock = threading.Lock()
         self.hosts: list[HostRecord] = []
         self.scanning = False
@@ -303,6 +314,40 @@ class WebAgentState:
             with self.lock:
                 self.hosts = results
                 self.last_scan_at = datetime.datetime.now().isoformat(timespec="seconds")
+
+            if self.proxmox_url and self.proxmox_token:
+                hv_snap = query_proxmox_cluster(self.proxmox_url, self.proxmox_token)
+                with self.lock:
+                    self.hypervisor_snapshot = hv_snap
+                if not hv_snap.get("error"):
+                    apply_hypervisor_to_hosts(results, hv_snap)
+                    for halert in (hv_snap.get("alerts") or []):
+                        self.storage.append_custom_timeline_event(
+                            event_type=str(halert.get("event_type", "HYPERVISOR_ALERT")),
+                            severity=str(halert.get("severity", "high")),
+                            ip=str(hv_snap.get("host_ip") or "proxmox"),
+                            name=str(halert.get("target") or "Proxmox"),
+                            detail=str(halert.get("detail") or ""),
+                            network=self.resolved_target,
+                        )
+                    if wh_url and hv_snap.get("alerts") and not self._in_quiet_window():
+                        alines = [f"• [{a['severity'].upper()}] {a['target']}: {a['detail']}" for a in hv_snap["alerts"][:8]]
+                        hsev = "critical" if any(a["severity"] == "critical" for a in hv_snap["alerts"]) else "high"
+                        send_webhook_alert(wh_url, "LANsCAN Hypervisor / Storage Alert", alines, hsev)
+
+            if self.mqtt_config and self.mqtt_config.get("host"):
+                mres = publish_home_assistant_discovery(
+                    hosts=results,
+                    broker_host=str(self.mqtt_config.get("host") or ""),
+                    broker_port=int(self.mqtt_config.get("port") or 1883),
+                    username=str(self.mqtt_config.get("username") or ""),
+                    password=str(self.mqtt_config.get("password") or ""),
+                    discovery_prefix=str(self.mqtt_config.get("discovery_prefix") or "homeassistant"),
+                    watched_services=self.service_monitor.snapshot(),
+                )
+                with self.lock:
+                    self.last_mqtt_status = mres
+
             if self.passive_sensor:
                 self.passive_sensor.seed_known_hosts(results)
             if self.sync_to:
@@ -472,7 +517,15 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
   <div class="card"><table><thead><tr><th>IP</th><th>Name</th><th>Category</th><th>MAC / Vendor</th><th>Switch Port</th><th>Open Ports</th><th>Uptime</th><th>Risk</th></tr></thead><tbody>{''.join(host_rows) or '<tr><td colspan="8">No hosts scanned yet.</td></tr>'}</tbody></table></div>
   {sites_section}
   <h2>Visual Network Topology</h2>
-  <div class="card">{topo_svg or '<p>No active hosts yet.</p>'}</div>
+  <div class="card">
+    <div style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <a class="btn" style="text-decoration:none;font-size:12px;padding:6px 10px;" href="/api/topology.drawio">Export Draw.io (.drawio)</a>
+      <a class="btn" style="text-decoration:none;font-size:12px;padding:6px 10px;background:#0f172a;border:1px solid #334155;" href="/api/topology.mmd">Export Mermaid (.mmd)</a>
+      <a class="btn" style="text-decoration:none;font-size:12px;padding:6px 10px;background:#0f172a;border:1px solid #334155;" href="/api/topology.vsdx">Export Visio (.vsdx)</a>
+      <span style="font-size:12px;color:#94a3b8;margin-left:auto;">Android Hub Companion: open LANsCAN Android → Settings → <b>Hub Companion Sync</b> and enter this Hub URL.</span>
+    </div>
+    {topo_svg or '<p>No active hosts yet.</p>'}
+  </div>
   <h2>Chronological Network Event Timeline (Latest {len(ev_rows)})</h2>
   <div class="card"><table><thead><tr><th>Time</th><th>Event</th><th>Host</th><th>Details</th></tr></thead><tbody>{''.join(ev_rows) or '<tr><td colspan="4">No timeline events recorded yet.</td></tr>'}</tbody></table></div>
 </div></body></html>"""
@@ -529,7 +582,62 @@ def create_web_server(
                         "last_scan_at": state.last_scan_at,
                         "host_count": len(state.hosts),
                         "error": state.last_error,
+                        "hypervisor_connected": bool(state.hypervisor_snapshot and not state.hypervisor_snapshot.get("error")),
+                        "mqtt_ok": bool(state.last_mqtt_status.get("ok")) if state.last_mqtt_status else False,
                     })
+            elif path == "/api/pair-info":
+                with state.lock:
+                    self._send_json({
+                        "app": __app_name__,
+                        "version": __version__,
+                        "target": state.resolved_target,
+                        "gateway": state.gateway_ip,
+                        "host_count": len(state.hosts),
+                        "last_scan_at": state.last_scan_at,
+                        "auth_required": bool(state.auth_token),
+                    })
+            elif path == "/api/hypervisor":
+                with state.lock:
+                    self._send_json(state.hypervisor_snapshot or {"connected": False, "nodes": [], "storages": [], "guests": [], "alerts": []})
+            elif path == "/api/topology.drawio":
+                with state.lock:
+                    hosts = list(state.hosts)
+                    gw = state.gateway_ip
+                    tgt = state.resolved_target
+                ov = state.storage.get_topology_overrides(f"{tgt}@{gw}".strip("@"))
+                body = export_topology_drawio(hosts, gateway_ip=gw, overrides=ov).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="lanscan-topology.drawio"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/api/topology.mmd":
+                with state.lock:
+                    hosts = list(state.hosts)
+                    gw = state.gateway_ip
+                    tgt = state.resolved_target
+                ov = state.storage.get_topology_overrides(f"{tgt}@{gw}".strip("@"))
+                body = export_topology_mermaid(hosts, gateway_ip=gw, overrides=ov).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="lanscan-topology.mmd"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/api/topology.vsdx":
+                with state.lock:
+                    hosts = list(state.hosts)
+                    gw = state.gateway_ip
+                    tgt = state.resolved_target
+                ov = state.storage.get_topology_overrides(f"{tgt}@{gw}".strip("@"))
+                body = build_topology_vsdx_bytes(hosts, gateway_ip=gw, overrides=ov)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.ms-visio.drawing")
+                self.send_header("Content-Disposition", 'attachment; filename="lanscan-topology.vsdx"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif path == "/api/hosts":
                 with state.lock:
                     self._send_json([h.to_dict() for h in state.hosts])
@@ -559,6 +667,7 @@ def create_web_server(
                     trap_syslog_stats=state.trap_receiver.status_dict() if state.trap_receiver else None,
                     flow_top_talkers=state.flow_collector.get_top_talkers(25) if state.flow_collector else None,
                     watched_services=state.service_monitor.snapshot(),
+                    hypervisor_status=state.hypervisor_snapshot or None,
                 ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

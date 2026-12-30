@@ -311,6 +311,69 @@ internal fun SettingsAndSupportScreen(
             }
         }
 
+        // Zero-Cloud 24/7 LANsCAN Hub Live Companion Sync
+        Card(
+            Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+        ) {
+            var hubUrlIn by remember(state.hubUrl) { mutableStateOf(state.hubUrl) }
+            var hubTokIn by remember(state.hubToken) { mutableStateOf(state.hubToken) }
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("24/7 LANsCAN Hub Companion Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Connect directly to your self-hosted LANsCAN --web server (LAN, WireGuard, or Tailscale) to view Desktop/Docker SNMP, Proxmox VM nesting & Event Timeline remotely — zero third-party cloud.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (state.hubConnectedLabel.isNotBlank()) {
+                    Text(
+                        state.hubConnectedLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                OutlinedTextField(
+                    value = hubUrlIn,
+                    onValueChange = { hubUrlIn = it },
+                    label = { Text("Hub URL or lanscan://hub?... URI") },
+                    placeholder = { Text("http://10.10.0.5:8765") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = hubTokIn,
+                    onValueChange = { hubTokIn = it },
+                    label = { Text("Optional Bearer Token") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { vm.syncFromHub(hubUrlIn, hubTokIn) },
+                        enabled = !state.hubSyncing
+                    ) {
+                        Text(if (state.hubSyncing) "Syncing..." else "Sync from Hub")
+                    }
+                    OutlinedButton(
+                        onClick = { vm.triggerRemoteHubScan() },
+                        enabled = state.hubUrl.isNotBlank() && !state.hubSyncing
+                    ) {
+                        Text("Remote Scan")
+                    }
+                    if (state.hubUrl.isNotBlank()) {
+                        OutlinedButton(onClick = {
+                            hubUrlIn = ""
+                            hubTokIn = ""
+                            vm.disconnectHub()
+                        }) {
+                            Text("Clear")
+                        }
+                    }
+                }
+            }
+        }
+
         // Continuous Wi-Fi Watchdog & Push Webhook Alerts
         Card(Modifier.fillMaxWidth()) {
             var whInput by remember(state.watchdogWebhookUrl) { mutableStateOf(state.watchdogWebhookUrl) }

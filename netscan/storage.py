@@ -979,3 +979,46 @@ class StorageManager:
         }
         self.settings["asset_dcim_meta"] = cur
         self.save_settings()
+
+    # ------------------------------------------------------------------
+    # Home Assistant MQTT Discovery & Hypervisor Non-Secret Defaults
+    # ------------------------------------------------------------------
+    def get_mqtt_config(self) -> dict[str, Any]:
+        raw = self.settings.get("ha_mqtt")
+        if not isinstance(raw, dict):
+            raw = {}
+        return {
+            "host": str(raw.get("host") or ""),
+            "port": int(raw.get("port") or 1883),
+            "username": str(raw.get("username") or ""),
+            "discovery_prefix": str(raw.get("discovery_prefix") or "homeassistant"),
+            "base_topic": str(raw.get("base_topic") or "lanscan"),
+        }
+
+    def save_mqtt_config(self, cfg: dict[str, Any]) -> None:
+        self.settings["ha_mqtt"] = {
+            "host": str(cfg.get("host") or "").strip(),
+            "port": int(cfg.get("port") or 1883),
+            "username": str(cfg.get("username") or "").strip(),
+            "discovery_prefix": str(cfg.get("discovery_prefix") or "homeassistant").strip() or "homeassistant",
+            "base_topic": str(cfg.get("base_topic") or "lanscan").strip() or "lanscan",
+        }
+        self.save_settings()
+
+    def get_hypervisor_config(self) -> dict[str, Any]:
+        raw = self.settings.get("hypervisor")
+        if not isinstance(raw, dict):
+            raw = {}
+        return {
+            "proxmox_url": str(raw.get("proxmox_url") or ""),
+            "storage_warn_pct": float(raw.get("storage_warn_pct") or 85.0),
+            "storage_crit_pct": float(raw.get("storage_crit_pct") or 95.0),
+        }
+
+    def save_hypervisor_config(self, cfg: dict[str, Any]) -> None:
+        self.settings["hypervisor"] = {
+            "proxmox_url": str(cfg.get("proxmox_url") or "").strip(),
+            "storage_warn_pct": float(cfg.get("storage_warn_pct") or 85.0),
+            "storage_crit_pct": float(cfg.get("storage_crit_pct") or 95.0),
+        }
+        self.save_settings()

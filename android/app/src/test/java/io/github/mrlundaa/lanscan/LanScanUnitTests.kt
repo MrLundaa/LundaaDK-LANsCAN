@@ -2,6 +2,7 @@ package io.github.mrlundaa.lanscan
 
 import io.github.mrlundaa.lanscan.engine.CveEngine
 import io.github.mrlundaa.lanscan.engine.HostClassifier
+import io.github.mrlundaa.lanscan.engine.HubSyncClient
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetTools
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
@@ -874,5 +875,42 @@ class LanScanUnitTests {
         assertTrue(WatchdogJobService.isInQuietHours("23:00", "06:00", 23, 45))
         assertTrue(WatchdogJobService.isInQuietHours("23:00", "06:00", 5, 30))
         assertFalse(WatchdogJobService.isInQuietHours("23:00", "06:00", 12, 0))
+    }
+
+    @Test
+    fun wave8_hubSyncClient_parsesPairingUriAndHostsJson() {
+        val (u1, t1) = HubSyncClient.parsePairingInput("lanscan://hub?url=http%3A%2F%2F10.10.0.5%3A8765&token=mysecret")
+        assertEquals("http://10.10.0.5:8765", u1)
+        assertEquals("mysecret", t1)
+
+        val (u2, t2) = HubSyncClient.parsePairingInput("10.10.0.5:8765", "tok2")
+        assertEquals("http://10.10.0.5:8765", u2)
+        assertEquals("tok2", t2)
+
+        val parsed = HubSyncClient.buildHostFromMap(
+            mapOf(
+                "ip" to "10.10.0.210",
+                "best_name" to "LUNDAADK-W1-SER",
+                "mac" to "bc:24:11:fe:f8:ec",
+                "vendor" to "Proxmox Server Solutions GmbH",
+                "category" to "server",
+                "risk_level" to "low",
+                "diff_status" to "online",
+                "hypervisor" to mapOf(
+                    "role" to "guest",
+                    "guest_type" to "qemu",
+                    "vmid" to 210,
+                    "parent_ip" to "10.10.0.200"
+                ),
+                "services" to listOf(
+                    mapOf("port" to 3389, "proto" to "tcp", "nmap_svc" to "ms-wbt-server")
+                )
+            )
+        )
+        assertTrue(parsed != null)
+        assertEquals("10.10.0.210", parsed!!.ip)
+        assertEquals("10.10.0.200", parsed.upstreamSwitchIp)
+        assertEquals("VM 210", parsed.upstreamPortName)
+        assertEquals(listOf(3389), parsed.openPorts())
     }
 }

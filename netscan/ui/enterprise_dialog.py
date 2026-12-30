@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..flow_collector import FlowTopTalkersCollector
+from ..ha_mqtt import publish_home_assistant_discovery
+from ..hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
 from ..ldap_enrich import enrich_hosts_with_ad, query_ad_computers
 from ..models import HostRecord
 from ..netbox_dcim import build_printable_asset_sheet_html, export_netbox_csv, sync_hosts_to_netbox
@@ -86,6 +88,8 @@ class EnterpriseMonitorDialog(QDialog):
         self._build_maintenance_tab()
         self._build_service_monitor_tab()
         self._build_netbox_dcim_tab()
+        self._build_hypervisor_tab()
+        self._build_ha_mqtt_tab()
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.75;'>100% pure-stdlib RFC protocols (mDNS / Syslog / SNMP Traps / NetFlow v5 / sFlow v5 / LDAPv3) — zero cloud dependencies.</small>"))
@@ -612,3 +616,160 @@ class EnterpriseMonitorDialog(QDialog):
             self.dcim_status.setText(f"<span style='color:#ef4444;'>NetBox sync failed: {res['error']}</span>")
         else:
             self.dcim_status.setText(f"<span style='color:#4ade80;'>NetBox Sync: {res['synced']} synced · {res['failed']} failed {res.get('error', '')}</span>")
+
+    # ---------------- Tab 8: Hypervisor & Storage Health (Proxmox VE) ----------------
+    def _build_hypervisor_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        hv_cfg = self._storage.get_hypervisor_config()
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("<b>Proxmox VE URL:</b>"))
+        self.hv_url = QLineEdit(hv_cfg.get("proxmox_url", ""))
+        self.hv_url.setPlaceholderText("https://10.10.0.200:8006")
+        r1.addWidget(self.hv_url, 2)
+        self.hv_token = QLineEdit()
+        self.hv_token.setPlaceholderText("Read-only PVEAPIToken (user@pam!id=uuid — never stored)")
+        self.hv_token.setEchoMode(QLineEdit.Password)
+        r1.addWidget(self.hv_token, 2)
+        poll_btn = QPushButton("Poll Proxmox & Nest VMs")
+        poll_btn.clicked.connect(self._poll_proxmox_hypervisor)
+        r1.addWidget(poll_btn)
+        lay.addLayout(r1)
+
+        self.hv_status_lbl = QLabel(
+            "Monitors Proxmox storage pools (alerts at >=85% / >=95% before disks fill up!), host RAM/CPU, and auto-nests VMs & LXCs in Topology."
+        )
+        self.hv_status_lbl.setWordWrap(True)
+        lay.addWidget(self.hv_status_lbl)
+
+        self.hv_storage_table = QTableWidget(0, 6)
+        self.hv_storage_table.setHorizontalHeaderLabels(["Node", "Storage Pool", "Type", "Used / Total", "Free", "Usage %"])
+        self.hv_storage_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.hv_storage_table.verticalHeader().setVisible(False)
+        self.hv_storage_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.hv_storage_table, 1)
+
+        self.hv_guest_table = QTableWidget(0, 5)
+        self.hv_guest_table.setHorizontalHeaderLabels(["VMID", "Type", "Name", "Node", "Status"])
+        self.hv_guest_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.hv_guest_table.verticalHeader().setVisible(False)
+        self.hv_guest_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.hv_guest_table, 1)
+        self.tabs.addTab(tab, "Hypervisor & Storage")
+
+    def _poll_proxmox_hypervisor(self) -> None:
+        url = self.hv_url.text().strip()
+        tok = self.hv_token.text().strip()
+        snap = query_proxmox_cluster(url, tok)
+        if snap.get("error"):
+            self.hv_status_lbl.setText(f"<span style='color:#ef4444;'>Proxmox error: {snap['error']}</span>")
+            return
+        self._storage.save_hypervisor_config({"proxmox_url": url})
+        res = apply_hypervisor_to_hosts(self._hosts, snap)
+        storages = snap.get("storages") or []
+        self.hv_storage_table.setRowCount(len(storages))
+        for i, st in enumerate(storages):
+            self.hv_storage_table.setItem(i, 0, QTableWidgetItem(str(st.get("node", ""))))
+            self.hv_storage_table.setItem(i, 1, QTableWidgetItem(str(st.get("storage", ""))))
+            self.hv_storage_table.setItem(i, 2, QTableWidgetItem(str(st.get("plugintype", ""))))
+            self.hv_storage_table.setItem(i, 3, QTableWidgetItem(f"{st.get('used_gb', 0):.1f} / {st.get('total_gb', 0):.1f} GB"))
+            self.hv_storage_table.setItem(i, 4, QTableWidgetItem(f"{st.get('free_gb', 0):.1f} GB"))
+            pct = float(st.get("used_pct", 0.0))
+            flag = " [CRIT!]" if pct >= 95 else (" [WARN]" if pct >= 85 else "")
+            self.hv_storage_table.setItem(i, 5, QTableWidgetItem(f"{pct:.1f}%{flag}"))
+
+        guests = snap.get("guests") or []
+        self.hv_guest_table.setRowCount(len(guests))
+        for i, g in enumerate(guests):
+            self.hv_guest_table.setItem(i, 0, QTableWidgetItem(str(g.get("vmid", ""))))
+            self.hv_guest_table.setItem(i, 1, QTableWidgetItem(str(g.get("type", "")).upper()))
+            self.hv_guest_table.setItem(i, 2, QTableWidgetItem(str(g.get("name", ""))))
+            self.hv_guest_table.setItem(i, 3, QTableWidgetItem(str(g.get("node", ""))))
+            self.hv_guest_table.setItem(i, 4, QTableWidgetItem(str(g.get("status", ""))))
+
+        alerts = snap.get("alerts") or []
+        if alerts:
+            self.hv_status_lbl.setText(
+                f"<span style='color:#f97316;'><b>Matched {res['matched']} guest(s) · {len(alerts)} Storage/RAM Alert(s):</b> "
+                + "; ".join(a["detail"] for a in alerts[:3]) + "</span>"
+            )
+        else:
+            self.hv_status_lbl.setText(
+                f"<span style='color:#4ade80;'>Proxmox healthy — matched {res['matched']} VM/LXC guest(s), {len(storages)} storage pool(s), 0 alerts.</span>"
+            )
+        if self._on_enriched:
+            self._on_enriched()
+
+    # ---------------- Tab 9: Home Assistant MQTT Auto-Discovery ----------------
+    def _build_ha_mqtt_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        mcfg = self._storage.get_mqtt_config()
+
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("<b>MQTT Broker:</b>"))
+        self.mqtt_host = QLineEdit(mcfg.get("host", ""))
+        self.mqtt_host.setPlaceholderText("e.g. 10.10.0.218 (Home Assistant Mosquitto)")
+        r1.addWidget(self.mqtt_host, 2)
+        r1.addWidget(QLabel("Port:"))
+        self.mqtt_port = QSpinBox()
+        self.mqtt_port.setRange(1, 65535)
+        self.mqtt_port.setValue(int(mcfg.get("port", 1883)))
+        r1.addWidget(self.mqtt_port)
+        r1.addWidget(QLabel("Prefix:"))
+        self.mqtt_prefix = QLineEdit(mcfg.get("discovery_prefix", "homeassistant"))
+        r1.addWidget(self.mqtt_prefix, 1)
+        lay.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        r2.addWidget(QLabel("Username:"))
+        self.mqtt_user = QLineEdit(mcfg.get("username", ""))
+        self.mqtt_user.setPlaceholderText("Optional MQTT user")
+        r2.addWidget(self.mqtt_user, 1)
+        r2.addWidget(QLabel("Password:"))
+        self.mqtt_pass = QLineEdit()
+        self.mqtt_pass.setPlaceholderText("Optional MQTT password (not stored)")
+        self.mqtt_pass.setEchoMode(QLineEdit.Password)
+        r2.addWidget(self.mqtt_pass, 1)
+        pub_btn = QPushButton("Publish to Home Assistant Now")
+        pub_btn.clicked.connect(self._publish_ha_mqtt)
+        r2.addWidget(pub_btn)
+        lay.addLayout(r2)
+
+        self.mqtt_status_lbl = QLabel(
+            "Pure-stdlib OASIS MQTT 3.1.1 Auto-Discovery: publishes every scanned device as a Home Assistant "
+            "<b>device_tracker</b> (home / not_home) plus 5 hub sensors (Online Hosts, Security Grade, Findings, Down Services)."
+        )
+        self.mqtt_status_lbl.setWordWrap(True)
+        lay.addWidget(self.mqtt_status_lbl)
+        lay.addStretch(1)
+        self.tabs.addTab(tab, "Home Assistant MQTT")
+
+    def _publish_ha_mqtt(self) -> None:
+        host = self.mqtt_host.text().strip()
+        port = self.mqtt_port.value()
+        prefix = self.mqtt_prefix.text().strip() or "homeassistant"
+        user = self.mqtt_user.text().strip()
+        pw = self.mqtt_pass.text()
+        self._storage.save_mqtt_config({
+            "host": host,
+            "port": port,
+            "username": user,
+            "discovery_prefix": prefix,
+        })
+        res = publish_home_assistant_discovery(
+            hosts=self._hosts,
+            broker_host=host,
+            broker_port=port,
+            username=user,
+            password=pw,
+            discovery_prefix=prefix,
+            watched_services=self._svc_mon.snapshot(),
+        )
+        if res.get("ok"):
+            self.mqtt_status_lbl.setText(
+                f"<span style='color:#4ade80;'>Published {res['published_messages']} MQTT messages for "
+                f"{res['tracked_hosts']} device(s) + 5 Hub sensors to {res['broker']}!</span>"
+            )
+        else:
+            self.mqtt_status_lbl.setText(f"<span style='color:#ef4444;'>MQTT publish failed: {res.get('error')}</span>")

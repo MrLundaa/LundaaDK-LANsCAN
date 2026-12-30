@@ -7,6 +7,24 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.6.0] - 2026-12-30
+
+### Major Release — Proxmox Hypervisor Auto-Topology & Storage/OOM Alerts, Zero-Cloud Android ↔ Hub Sync, Home Assistant MQTT Auto-Discovery & Editable Diagram Exports (`.drawio` / `.mmd` / `.vsdx`)
+
+#### Added
+- **Proxmox VE Hypervisor Auto-Topology Nesting & Storage/RAM Health Alerts (`netscan/hypervisor_sync.py`, `topology_dialog.py`, `enterprise_dialog.py`, `web_server.py`, `prometheus_exporter.py`, `cli.py`):**
+  - Opt-in read-only Proxmox VE REST API (`PVEAPIToken`, never stored) and key-based SSH Docker/Podman container discovery.
+  - Automatically matches QEMU VMs & LXC containers by MAC/IP/hostname and nests them directly under their parent hypervisor in the Interactive Topology Map (`VM <id>` / `LXC <id>` dashed violet links).
+  - Monitors hypervisor storage pools (`WARNING` at `≥ 85%`, `CRITICAL` at `≥ 95%`) and host RAM (`≥ 90%`) with Timeline/Webhook alerts, `GET /api/hypervisor`, and Prometheus `lanscan_hypervisor_storage_used_pct` / `lanscan_hypervisor_ram_used_pct` metrics.
+- **Zero-Cloud Android ↔ `--web` Hub Live Companion Sync (`HubSyncClient.kt`, `AppPreferences.kt`, `MainViewModel.kt`, `SettingsScreen.kt`, `web_server.py`):**
+  - Connect the Android app directly to your self-hosted LANsCAN `--web` server over LAN, WireGuard, or Tailscale using a Hub URL (or `lanscan://hub?url=...&token=...` pairing URI) + optional Bearer token — zero third-party cloud or subscription.
+  - Pulls Desktop/Docker-grade `/api/hosts`, `/api/events`, Proxmox VM nesting, and SNMP switch port mappings directly into Android and triggers remote scans (`POST /api/scan`) from your phone.
+- **Home Assistant Pure-Stdlib OASIS MQTT 3.1.1 Auto-Discovery & Expanded Webhooks (`netscan/ha_mqtt.py`, `watchdog.py`, `enterprise_dialog.py`, `web_server.py`, `cli.py`):**
+  - Zero-dependency MQTT 3.1.1 publisher exposing every scanned device as a Home Assistant `device_tracker` (`home` / `not_home` + rich JSON attributes) plus 5 Hub summary sensors (`Online Hosts`, `Offline Hosts`, `Security Grade`, `Security Findings`, `Down Services`).
+  - Added auto-formatted webhook support for **Telegram Bot API**, **Pushover**, and **Microsoft Teams** alongside Discord, Slack, ntfy.sh, Gotify, and generic JSON.
+- **Editable Topology Diagram Exports — Draw.io (`.drawio`), Mermaid (`.mmd`), and Visio (`.vsdx`) (`netscan/diagram_export.py`, `topology_dialog.py`, `web_server.py`, `cli.py`, `mcp_server.py`):**
+  - Pure-stdlib exporters preserving custom drag-and-drop node positions, manual parent/Switch/AP/Hypervisor links, Wired vs. Wi-Fi vs. VM styles, and risk highlights across Desktop Topology *Export Diagram*, CLI `--export-diagram`, Web Hub `/api/topology.{drawio,mmd,vsdx}`, and MCP `export_topology_mermaid`.
+
 ## [1.5.0] - 2026-12-30
 
 ### Major Release — Android Missing-Device Fix, SNMP LLDP/VLAN Auto-Uplinks, Android Editable Topology, 30s Critical Service Monitor, NetBox Sync & Mini-DCIM Printable Rack/QR Labels

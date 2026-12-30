@@ -59,6 +59,15 @@ class AppPreferences(context: Context) {
         get() = prefs.getString("quiet_hours_end", "04:00") ?: "04:00"
         set(value) = prefs.edit().putString("quiet_hours_end", value.trim().ifBlank { "04:00" }).apply()
 
+    // ---- Zero-Cloud 24/7 LANsCAN Hub Companion Sync ----
+    var hubUrl: String
+        get() = prefs.getString("hub_sync_url", "") ?: ""
+        set(value) = prefs.edit().putString("hub_sync_url", value.trim()).apply()
+
+    var hubToken: String
+        get() = prefs.getString("hub_sync_token", "") ?: ""
+        set(value) = prefs.edit().putString("hub_sync_token", value.trim()).apply()
+
     fun getAnnotation(key: String): HostAnnotation {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
         return try {
