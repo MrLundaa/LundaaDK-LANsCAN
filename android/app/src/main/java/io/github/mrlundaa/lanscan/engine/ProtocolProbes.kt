@@ -150,47 +150,72 @@ object ProtocolProbes {
     )
 
     /**
-     * Full pure-Kotlin mDNS / Bonjour multicast discovery (224.0.0.251:5353).
-     * Joins the Wi-Fi multicast group, queries 29 service types (QU + QM), parses A, PTR, SRV & TXT KV records,
-     * and harvests MAC addresses embedded in Avahi/IKEA/AirPlay TXT records.
+     * Full pure-Kotlin 2-stage active mDNS / Bonjour multicast resolver (224.0.0.251:5353).
+     * Stage 1: Sends `_services._dns-sd._udp.local` meta-query + 42 curated service types (QU + QM).
+     * Stage 2: Actively resolves discovered PTR service instances with follow-up SRV + TXT queries
+     * (matching `avahi-browse -r`), guaranteeing full Cast `fn`/`md` (e.g., Google Home Mini / Nest Mini),
+     * AirPrint `ty`, KDE Connect `type`/`name`, Apple `model`, Matter/Thread, and embedded MAC addresses.
      */
     fun discoverMdns(targetSet: Set<String>, localIp: String = ""): Map<String, MdnsHostResult> {
         val hostnamesByIp = mutableMapOf<String, MutableSet<String>>()
         val servicesByIp = mutableMapOf<String, MutableSet<String>>()
         val txtByIp = mutableMapOf<String, MutableMap<String, String>>()
         val macByIp = mutableMapOf<String, String>()
-        val types = listOf(
+        val discoveredInstances = linkedSetOf<String>()
+        val discoveredTypes = linkedSetOf<String>()
+        val instanceToIp = mutableMapOf<String, String>()
+        val hostToIp = mutableMapOf<String, String>()
+        val deferredTxtByInstance = mutableMapOf<String, MutableMap<String, String>>()
+        val deferredSrvHostByInstance = mutableMapOf<String, String>()
+
+        val baseTypes = listOf(
+            "_services._dns-sd._udp.local",
             "_googlecast._tcp.local",
+            "_gmultichannel._tcp.local",
             "_googlezone._tcp.local",
             "_androidtvremote2._tcp.local",
+            "_weave._tcp.local",
             "_kdeconnect._udp.local",
             "_ihsp._tcp.local",
             "_meshcop._udp.local",
+            "_matter._tcp.local",
+            "_matterc._udp.local",
+            "_hap._tcp.local",
+            "_homekit._tcp.local",
+            "_esphomelib._tcp.local",
+            "_home-assistant._tcp.local",
+            "_hue._tcp.local",
             "_airplay._tcp.local",
             "_raop._tcp.local",
             "_apple-mobdev2._tcp.local",
             "_companion-link._tcp.local",
+            "_device-info._tcp.local",
+            "_sleep-proxy._udp.local",
             "_daap._tcp.local",
-            "_hap._tcp.local",
-            "_matter._tcp.local",
-            "_esphomelib._tcp.local",
-            "_home-assistant._tcp.local",
-            "_hue._tcp.local",
             "_ipp._tcp.local",
             "_ipps._tcp.local",
             "_printer._tcp.local",
             "_pdl-datastream._tcp.local",
+            "_scanner._tcp.local",
             "_sonos._tcp.local",
             "_heos._tcp.local",
             "_spotify-connect._tcp.local",
             "_octoprint._tcp.local",
             "_moonraker._tcp.local",
             "_smb._tcp.local",
+            "_afpovertcp._tcp.local",
+            "_nfs._tcp.local",
             "_ssh._tcp.local",
             "_sftp-ssh._tcp.local",
             "_http._tcp.local",
             "_https._tcp.local",
-            "_workstation._tcp.local"
+            "_workstation._tcp.local",
+            "_qdiscover._tcp.local",
+            "_synology._tcp.local",
+            "_ubnt._tcp.local",
+            "_nvstream._tcp.local",
+            "_miio._udp.local",
+            "_tuya._udp.local"
         )
         var sock: MulticastSocket? = null
         val group = InetAddress.getByName("224.0.0.251")
@@ -200,12 +225,12 @@ object ProtocolProbes {
                 MulticastSocket(null).apply {
                     reuseAddress = true
                     bind(InetSocketAddress(5353))
-                    soTimeout = 350
+                    soTimeout = 250
                     timeToLive = 2
                 }
             } catch (_: Exception) {
                 MulticastSocket().apply {
-                    soTimeout = 350
+                    soTimeout = 250
                     timeToLive = 2
                 }
             }
@@ -227,38 +252,104 @@ object ProtocolProbes {
                 } catch (_: Exception) {}
             }
 
-            fun sendBatches(unicastBit: Byte) {
-                for (batch in types.chunked(5)) {
+            fun sendQuestions(names: List<String>, qtype: Int, unicastBit: Byte) {
+                for (batch in names.chunked(5)) {
                     val bo = ByteArrayOutputStream()
                     bo.write(byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, batch.size.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
-                    for (t in batch) {
-                        for (lbl in t.split(".")) {
+                    for (rawName in batch) {
+                        val fqdn = if (rawName.endsWith(".local", true)) rawName else "$rawName.local"
+                        for (lbl in fqdn.split(".")) {
                             val b = lbl.toByteArray(Charsets.UTF_8)
-                            bo.write(b.size)
-                            bo.write(b)
+                            if (b.isNotEmpty() && b.size <= 63) {
+                                bo.write(b.size)
+                                bo.write(b)
+                            }
                         }
-                        bo.write(byteArrayOf(0x00, 0x00, 0x0C, unicastBit, 0x01)) // PTR, QU or QM, IN
+                        bo.write(byteArrayOf(0x00, (qtype shr 8).toByte(), (qtype and 0xFF).toByte(), unicastBit, 0x01))
                     }
                     val pkt = bo.toByteArray()
                     try { sock.send(DatagramPacket(pkt, pkt.size, group, 5353)) } catch (_: Exception) {}
                 }
             }
 
-            // Send QU (unicast response) first, then QM (multicast response) for devices that ignore QU
-            sendBatches(0x80.toByte())
-            sendBatches(0x00)
+            fun receiveUntil(deadlineMs: Long) {
+                val buf = ByteArray(8192)
+                while (System.currentTimeMillis() < deadlineMs) {
+                    try {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        sock.receive(pkt)
+                        val srcIp = pkt.address.hostAddress ?: continue
+                        if (targetSet.isNotEmpty() && srcIp !in targetSet) continue
+                        parseMdnsPacket(
+                            data = pkt.data,
+                            len = pkt.length,
+                            srcIp = srcIp,
+                            hostnamesByIp = hostnamesByIp,
+                            servicesByIp = servicesByIp,
+                            txtByIp = txtByIp,
+                            macByIp = macByIp,
+                            discoveredInstances = discoveredInstances,
+                            discoveredTypes = discoveredTypes,
+                            instanceToIp = instanceToIp,
+                            hostToIp = hostToIp,
+                            deferredTxtByInstance = deferredTxtByInstance,
+                            deferredSrvHostByInstance = deferredSrvHostByInstance
+                        )
+                    } catch (_: Exception) {
+                        // timeout tick — continue until window expires
+                    }
+                }
+            }
 
-            val end = System.currentTimeMillis() + 2600
-            val buf = ByteArray(8192)
-            while (System.currentTimeMillis() < end) {
-                try {
-                    val pkt = DatagramPacket(buf, buf.size)
-                    sock.receive(pkt)
-                    val srcIp = pkt.address.hostAddress ?: continue
-                    if (targetSet.isNotEmpty() && srcIp !in targetSet) continue
-                    parseMdnsPacket(pkt.data, pkt.length, srcIp, hostnamesByIp, servicesByIp, txtByIp, macByIp)
-                } catch (_: Exception) {
-                    // timeout tick — keep listening until window expires
+            // Stage 1: Send QU (unicast response) + QM (multicast response) PTR queries
+            sendQuestions(baseTypes, 12, 0x80.toByte())
+            sendQuestions(baseTypes, 12, 0x00)
+            receiveUntil(System.currentTimeMillis() + 1700)
+
+            // Stage 2a: Query any extra service types discovered via _services._dns-sd._udp.local
+            val baseLower = baseTypes.map { it.lowercase() }.toSet()
+            val extraTypes = discoveredTypes.filter {
+                val full = if (it.endsWith(".local", true)) it.lowercase() else "${it.lowercase()}.local"
+                full !in baseLower
+            }.take(20)
+            if (extraTypes.isNotEmpty()) {
+                sendQuestions(extraTypes, 12, 0x80.toByte())
+                receiveUntil(System.currentTimeMillis() + 500)
+            }
+
+            // Stage 2b: Active Resolution — send TXT (16) + SRV (33) queries for discovered instances
+            // that didn't already include TXT records in Stage 1 (critical for Google Home/Nest Mini `md=`!).
+            val toResolve = discoveredInstances.filter { inst ->
+                val ip = instanceToIp[inst]
+                val kv = if (ip != null) txtByIp[ip] else null
+                val needsCastModel = "_googlecast" in inst.lowercase() && kv?.get("cast_md").isNullOrBlank()
+                val needsAnyTxt = kv.isNullOrEmpty()
+                needsCastModel || needsAnyTxt
+            }.take(45)
+
+            if (toResolve.isNotEmpty()) {
+                sendQuestions(toResolve, 16, 0x80.toByte()) // TXT
+                sendQuestions(toResolve, 33, 0x80.toByte()) // SRV
+                sendQuestions(toResolve, 16, 0x00)          // TXT multicast fallback
+                receiveUntil(System.currentTimeMillis() + 1300)
+            }
+
+            // Reconcile any TXT records whose instance resolved via SRV -> host -> A record IP
+            for ((inst, kv) in deferredTxtByInstance) {
+                val srvHost = deferredSrvHostByInstance[inst]
+                val mappedIp = instanceToIp[inst] ?: srvHost?.let { hostToIp[it.lowercase()] }
+                if (mappedIp != null && (targetSet.isEmpty() || mappedIp in targetSet)) {
+                    val dst = txtByIp.getOrPut(mappedIp) { linkedMapOf() }
+                    for ((k, v) in kv) {
+                        if (k == "cast_fn" || k == "cast_md") {
+                            if (dst[k].isNullOrBlank() || dst[k].equals("Google Cast Group", true)) {
+                                dst[k] = v
+                            }
+                        } else {
+                            dst.putIfAbsent(k, v)
+                        }
+                    }
+                    servicesByIp.getOrPut(mappedIp) { mutableSetOf() }.add(inst)
                 }
             }
         } catch (_: Exception) {
@@ -310,6 +401,36 @@ object ProtocolProbes {
         }
     }
 
+    /** Direct unicast LLMNR reverse-PTR query to ip:5355 (Windows, systemd-resolved Linux, NAS). */
+    fun probeLlmnrPtr(ip: String): String {
+        val parts = ip.split(".")
+        if (parts.size != 4) return ""
+        val qname = "${parts[3]}.${parts[2]}.${parts[1]}.${parts[0]}.in-addr.arpa"
+        val tx = dnsTxSeq.incrementAndGet() and 0xFFFF
+        val bo = ByteArrayOutputStream()
+        bo.write(byteArrayOf((tx shr 8).toByte(), (tx and 0xFF).toByte(), 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+        for (lbl in qname.split(".")) {
+            val b = lbl.toByteArray(Charsets.US_ASCII)
+            bo.write(b.size)
+            bo.write(b)
+        }
+        bo.write(byteArrayOf(0x00, 0x00, 0x0C, 0x00, 0x01))
+        val req = bo.toByteArray()
+        var sock: DatagramSocket? = null
+        return try {
+            sock = DatagramSocket().apply { soTimeout = 450 }
+            sock.send(DatagramPacket(req, req.size, InetAddress.getByName(ip), 5355))
+            val buf = ByteArray(1024)
+            val resp = DatagramPacket(buf, buf.size)
+            sock.receive(resp)
+            parseDnsPtrAnswers(resp.data, resp.length).firstOrNull()?.removeSuffix(".local")?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        } finally {
+            sock?.close()
+        }
+    }
+
     private fun parseMdnsPacket(
         data: ByteArray,
         len: Int,
@@ -317,7 +438,13 @@ object ProtocolProbes {
         hostnamesByIp: MutableMap<String, MutableSet<String>>,
         servicesByIp: MutableMap<String, MutableSet<String>>,
         txtByIp: MutableMap<String, MutableMap<String, String>>,
-        macByIp: MutableMap<String, String>
+        macByIp: MutableMap<String, String>,
+        discoveredInstances: MutableSet<String>,
+        discoveredTypes: MutableSet<String>,
+        instanceToIp: MutableMap<String, String>,
+        hostToIp: MutableMap<String, String>,
+        deferredTxtByInstance: MutableMap<String, MutableMap<String, String>>,
+        deferredSrvHostByInstance: MutableMap<String, String>
     ) {
         if (len < 12) return
         val qdCount = ((data[4].toInt() and 0xFF) shl 8) or (data[5].toInt() and 0xFF)
@@ -343,7 +470,7 @@ object ProtocolProbes {
             pos += 4
         }
 
-        val totalRr = (anCount + nsCount + arCount).coerceAtMost(96)
+        val totalRr = (anCount + nsCount + arCount).coerceAtMost(128)
         repeat(totalRr) {
             if (pos + 10 > len) return
             val rrName = skipName()
@@ -353,32 +480,44 @@ object ProtocolProbes {
             pos += 10
             if (pos + rdlen > len) return
             when (rtype) {
-                1 -> { // A record -> hostname
+                1 -> { // A record -> hostname -> IP
                     if (rdlen == 4) {
                         val ip = "${data[pos].toInt() and 0xFF}.${data[pos + 1].toInt() and 0xFF}.${data[pos + 2].toInt() and 0xFF}.${data[pos + 3].toInt() and 0xFF}"
                         val cleanHost = rrName.removeSuffix(".local").trim()
-                        if (cleanHost.isNotBlank()) hostnamesByIp.getOrPut(ip) { mutableSetOf() }.add(cleanHost)
-                    }
-                }
-                12 -> { // PTR record -> service instance
-                    val target = decodeDnsName(data, pos, len).removeSuffix(".local").trim()
-                    if (target.isNotBlank()) {
-                        servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
-                        if (macByIp[srcIp].isNullOrBlank()) {
-                            val m = OuiLookup.extractMacFromText(target)
-                            if (m.isNotBlank()) macByIp[srcIp] = m
+                        if (cleanHost.isNotBlank()) {
+                            hostnamesByIp.getOrPut(ip) { mutableSetOf() }.add(cleanHost)
+                            hostToIp[cleanHost.lowercase()] = ip
                         }
                     }
                 }
-                16 -> { // TXT record -> key=value metadata (Cast fn/md, KDE Connect type/name, IKEA DIRIGERA, AirPrint ty, MACs!)
-                    val kvMap = txtByIp.getOrPut(srcIp) { linkedMapOf() }
+                12 -> { // PTR record -> service type (if meta-query) or service instance
+                    val target = decodeDnsName(data, pos, len).removeSuffix(".local").trim()
+                    if (target.isNotBlank()) {
+                        if ("_services._dns-sd._udp" in rrName.lowercase()) {
+                            discoveredTypes.add(target)
+                        } else {
+                            discoveredInstances.add(target)
+                            instanceToIp.putIfAbsent(target, srcIp)
+                            servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
+                            if (macByIp[srcIp].isNullOrBlank()) {
+                                val m = OuiLookup.extractMacFromText(target)
+                                if (m.isNotBlank()) macByIp[srcIp] = m
+                            }
+                        }
+                    }
+                }
+                16 -> { // TXT record -> key=value metadata (Cast fn/md, KDE Connect, IKEA DIRIGERA, AirPrint ty, Apple model, MACs!)
                     val cleanRr = rrName.removeSuffix(".local").trim()
-                    if (cleanRr.isNotBlank()) servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(cleanRr)
+                    val targetIp = instanceToIp[cleanRr] ?: deferredSrvHostByInstance[cleanRr]?.let { hostToIp[it.lowercase()] } ?: srcIp
+                    val kvMap = txtByIp.getOrPut(targetIp) { linkedMapOf() }
+                    val instKv = deferredTxtByInstance.getOrPut(cleanRr) { linkedMapOf() }
+                    if (cleanRr.isNotBlank()) servicesByIp.getOrPut(targetIp) { mutableSetOf() }.add(cleanRr)
                     var tp = pos
                     val endTxt = pos + rdlen
-                    val isKde = "_kdeconnect" in cleanRr.lowercase()
-                    val isCast = "_googlecast" in cleanRr.lowercase()
-                    val isCastGroup = "google-cast-group" in cleanRr.lowercase()
+                    val cleanRrL = cleanRr.lowercase()
+                    val isKde = "_kdeconnect" in cleanRrL
+                    val isCast = "_googlecast" in cleanRrL || "_gmultichannel" in cleanRrL
+                    val isCastGroup = "google-cast-group" in cleanRrL
                     while (tp < endTxt) {
                         val slen = data[tp].toInt() and 0xFF
                         tp++
@@ -389,17 +528,18 @@ object ProtocolProbes {
                             val k = item.substringBefore("=").trim().lowercase()
                             val v = item.substringAfter("=").trim()
                             if (k.isNotBlank() && v.isNotBlank()) {
+                                val isGroupVal = v.equals("Google Cast Group", ignoreCase = true)
                                 when {
-                                    isKde && k == "type" -> kvMap["kde_type"] = v
-                                    isKde && k == "name" -> kvMap["kde_name"] = v
-                                    isCast && !isCastGroup && k == "fn" -> kvMap["cast_fn"] = v
-                                    isCast && !isCastGroup && k == "md" -> kvMap["cast_md"] = v
-                                    isCast && isCastGroup && k == "md" -> kvMap.putIfAbsent("cast_md", v)
-                                    else -> kvMap.putIfAbsent(k, v)
+                                    isKde && k == "type" -> { kvMap["kde_type"] = v; instKv["kde_type"] = v }
+                                    isKde && k == "name" -> { kvMap["kde_name"] = v; instKv["kde_name"] = v }
+                                    isCast && !isCastGroup && (k == "fn" || k == "n") -> { kvMap["cast_fn"] = v; instKv["cast_fn"] = v }
+                                    isCast && !isCastGroup && !isGroupVal && (k == "md" || k == "m") -> { kvMap["cast_md"] = v; instKv["cast_md"] = v }
+                                    isCast && isCastGroup && (k == "md" || k == "m") -> { kvMap.putIfAbsent("cast_md", v); instKv.putIfAbsent("cast_md", v) }
+                                    else -> { kvMap.putIfAbsent(k, v); instKv.putIfAbsent(k, v) }
                                 }
-                                if (macByIp[srcIp].isNullOrBlank() && k in setOf("ethmac", "wifimac", "deviceid", "mac")) {
+                                if (macByIp[targetIp].isNullOrBlank() && k in setOf("ethmac", "wifimac", "deviceid", "mac", "btmac")) {
                                     val m = OuiLookup.normalizeMac(v)
-                                    if (m.isNotBlank()) macByIp[srcIp] = m
+                                    if (m.isNotBlank()) macByIp[targetIp] = m
                                 }
                             }
                         }
@@ -408,13 +548,18 @@ object ProtocolProbes {
                 33 -> { // SRV record -> target host + service
                     if (rdlen >= 6) {
                         val target = decodeDnsName(data, pos + 6, len).removeSuffix(".local").trim()
-                        if (target.isNotBlank()) hostnamesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
                         val cleanSvc = rrName.removeSuffix(".local").trim()
+                        val mappedIp = hostToIp[target.lowercase()] ?: srcIp
+                        if (target.isNotBlank()) {
+                            hostnamesByIp.getOrPut(mappedIp) { mutableSetOf() }.add(target)
+                            if (cleanSvc.isNotBlank()) deferredSrvHostByInstance[cleanSvc] = target
+                        }
                         if (cleanSvc.isNotBlank()) {
-                            servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(cleanSvc)
-                            if (macByIp[srcIp].isNullOrBlank()) {
+                            instanceToIp[cleanSvc] = mappedIp
+                            servicesByIp.getOrPut(mappedIp) { mutableSetOf() }.add(cleanSvc)
+                            if (macByIp[mappedIp].isNullOrBlank()) {
                                 val m = OuiLookup.extractMacFromText(cleanSvc)
-                                if (m.isNotBlank()) macByIp[srcIp] = m
+                                if (m.isNotBlank()) macByIp[mappedIp] = m
                             }
                         }
                     }
@@ -424,20 +569,24 @@ object ProtocolProbes {
         }
     }
 
-    fun discoverSsdp(targetSet: Set<String>): Map<String, List<String>> {
+    data class SsdpHostResult(val friendly: List<String>, val mac: String)
+
+    fun discoverSsdp(targetSet: Set<String>): Map<String, SsdpHostResult> {
         val results = mutableMapOf<String, MutableSet<String>>()
+        val macs = mutableMapOf<String, String>()
         val locations = mutableMapOf<String, String>()
-        val msg = (
-            "M-SEARCH * HTTP/1.1\r\n" +
-                "HOST: 239.255.255.250:1900\r\n" +
-                "MAN: \"ssdp:discover\"\r\n" +
-                "MX: 2\r\n" +
-                "ST: ssdp:all\r\n\r\n"
-            ).toByteArray()
+        val queries = listOf(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n",
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: upnp:rootdevice\r\n\r\n"
+        )
         var sock: DatagramSocket? = null
         try {
-            sock = DatagramSocket().apply { soTimeout = 2200 }
-            sock.send(DatagramPacket(msg, msg.size, InetAddress.getByName("239.255.255.250"), 1900))
+            sock = DatagramSocket().apply { soTimeout = 350 }
+            val mcast = InetAddress.getByName("239.255.255.250")
+            for (q in queries) {
+                val b = q.toByteArray()
+                try { sock.send(DatagramPacket(b, b.size, mcast, 1900)) } catch (_: Exception) {}
+            }
             val end = System.currentTimeMillis() + 2400
             val buf = ByteArray(4096)
             while (System.currentTimeMillis() < end) {
@@ -453,7 +602,7 @@ object ProtocolProbes {
                         }
                     }
                 } catch (_: Exception) {
-                    break
+                    // timeout tick — keep waiting until deadline
                 }
             }
         } catch (_: Exception) {
@@ -463,7 +612,7 @@ object ProtocolProbes {
 
         for ((loc, ip) in locations) {
             try {
-                val body = fetchUrlText(loc, 1500) ?: continue
+                val body = fetchUrlText(loc, 1400) ?: continue
                 val fn = Regex("<friendlyName>([^<]+)</friendlyName>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
                 val mfg = Regex("<manufacturer>([^<]+)</manufacturer>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
                 val model = Regex("<modelName>([^<]+)</modelName>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
@@ -473,15 +622,21 @@ object ProtocolProbes {
                 if (!model.isNullOrBlank() && parts.none { model.lowercase() in it.lowercase() }) parts.add(model)
                 val desc = parts.joinToString(" / ")
                 if (desc.isNotBlank()) results.getOrPut(ip) { mutableSetOf() }.add(desc)
+                if (macs[ip].isNullOrBlank()) {
+                    val macTag = Regex("<(?:MACAddress|macAddress|mac)>([^<]+)</", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)
+                    val m = OuiLookup.normalizeMac(macTag.orEmpty())
+                    if (m.isNotBlank()) macs[ip] = m
+                }
             } catch (_: Exception) {
             }
         }
-        return results.mapValues { it.value.toList() }
+        val allIps = results.keys + macs.keys
+        return allIps.associateWith { ip -> SsdpHostResult(results[ip].orEmpty().toList(), macs[ip].orEmpty()) }
     }
 
     fun discoverWsdd(targetSet: Set<String>): Map<String, String> {
         val results = mutableMapOf<String, String>()
-        val soap = (
+        val probes = listOf(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
                 "<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\" " +
                 "xmlns:w=\"http://schemas.xmlsoap.org/ws/2004/08/addressing\" " +
@@ -489,13 +644,26 @@ object ProtocolProbes {
                 "<e:Header><w:MessageID>urn:uuid:${UUID.randomUUID()}</w:MessageID>" +
                 "<w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To>" +
                 "<w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action>" +
-                "</e:Header><e:Body><d:Probe/></e:Body></e:Envelope>"
-            ).toByteArray()
+                "</e:Header><e:Body><d:Probe/></e:Body></e:Envelope>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\" " +
+                "xmlns:w=\"http://schemas.xmlsoap.org/ws/2004/08/addressing\" " +
+                "xmlns:d=\"http://schemas.xmlsoap.org/ws/2005/04/discovery\" " +
+                "xmlns:dn=\"http://www.onvif.org/ver10/network/wsdl\">" +
+                "<e:Header><w:MessageID>urn:uuid:${UUID.randomUUID()}</w:MessageID>" +
+                "<w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To>" +
+                "<w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action>" +
+                "</e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>"
+        )
         var sock: DatagramSocket? = null
         try {
-            sock = DatagramSocket().apply { soTimeout = 2000 }
-            sock.send(DatagramPacket(soap, soap.size, InetAddress.getByName("239.255.255.250"), 3702))
-            val end = System.currentTimeMillis() + 2200
+            sock = DatagramSocket().apply { soTimeout = 350 }
+            val mcast = InetAddress.getByName("239.255.255.250")
+            for (soap in probes) {
+                val b = soap.toByteArray()
+                try { sock.send(DatagramPacket(b, b.size, mcast, 3702)) } catch (_: Exception) {}
+            }
+            val end = System.currentTimeMillis() + 2100
             val buf = ByteArray(8192)
             while (System.currentTimeMillis() < end) {
                 try {
@@ -520,7 +688,7 @@ object ProtocolProbes {
                     }
                     results[ip] = summary
                 } catch (_: Exception) {
-                    break
+                    // timeout tick — keep waiting
                 }
             }
         } catch (_: Exception) {
@@ -532,55 +700,54 @@ object ProtocolProbes {
 
     data class UbntResult(val hostname: String, val model: String, val firmware: String, val mac: String)
 
-    fun discoverUbnt(ips: List<String>): Map<String, UbntResult> {
+    /**
+     * Enhanced Ubiquiti Discovery (UDP 10001): sends v1 + v2 probes via limited broadcast,
+     * subnet directed broadcast, UniFi L2 multicast (233.89.188.1), and unicast to alive hosts.
+     * Parses ALL TLVs (including 0x02 MAC+IP, 0x15 model_id, 0x16 software_ver) and MERGES replies per IP.
+     */
+    fun discoverUbnt(ips: List<String>, subnetBroadcast: String = "", targetSet: Set<String> = emptySet()): Map<String, UbntResult> {
         val results = mutableMapOf<String, UbntResult>()
         val packets = listOf(byteArrayOf(1, 0, 0, 0), byteArrayOf(2, 6, 0, 0))
         var sock: DatagramSocket? = null
         try {
             sock = DatagramSocket().apply {
                 broadcast = true
-                soTimeout = 1600
+                soTimeout = 350
             }
-            val bcast = InetAddress.getByName("255.255.255.255")
+            val dests = buildList {
+                add(InetAddress.getByName("255.255.255.255"))
+                if (subnetBroadcast.isNotBlank()) {
+                    try { add(InetAddress.getByName(subnetBroadcast)) } catch (_: Exception) {}
+                }
+                try { add(InetAddress.getByName("233.89.188.1")) } catch (_: Exception) {}
+            }
             for (p in packets) {
-                try { sock.send(DatagramPacket(p, p.size, bcast, 10001)) } catch (_: Exception) {}
-                for (ip in ips) {
+                for (d in dests) {
+                    try { sock.send(DatagramPacket(p, p.size, d, 10001)) } catch (_: Exception) {}
+                }
+                // Only unicast to discovered hosts (capped to avoid flooding on /16)
+                for (ip in ips.take(512)) {
                     try { sock.send(DatagramPacket(p, p.size, InetAddress.getByName(ip), 10001)) } catch (_: Exception) {}
                 }
             }
-            val end = System.currentTimeMillis() + 2000
+            val end = System.currentTimeMillis() + 2200
             val buf = ByteArray(4096)
             while (System.currentTimeMillis() < end) {
                 try {
                     val pkt = DatagramPacket(buf, buf.size)
                     sock.receive(pkt)
                     val ip = pkt.address.hostAddress ?: continue
-                    val len = pkt.length
-                    if (len < 4) continue
-                    var pos = 4
-                    var host = ""
-                    var model = ""
-                    var fw = ""
-                    var mac = ""
-                    while (pos + 3 <= len) {
-                        val t = buf[pos].toInt() and 0xFF
-                        val l = ((buf[pos + 1].toInt() and 0xFF) shl 8) or (buf[pos + 2].toInt() and 0xFF)
-                        if (pos + 3 + l > len) break
-                        val v = buf.copyOfRange(pos + 3, pos + 3 + l)
-                        pos += 3 + l
-                        when (t) {
-                            0x01 -> if (l == 6) mac = v.joinToString(":") { "%02x".format(it) }
-                            0x03 -> fw = String(v, Charsets.UTF_8).trim('\u0000')
-                            0x0b -> host = String(v, Charsets.UTF_8).trim('\u0000')
-                            0x0c -> if (model.isBlank()) model = String(v, Charsets.UTF_8).trim('\u0000')
-                            0x14 -> model = String(v, Charsets.UTF_8).trim('\u0000')
-                        }
-                    }
-                    if (host.isNotBlank() || model.isNotBlank()) {
-                        results[ip] = UbntResult(host, model, fw, mac)
-                    }
+                    if (targetSet.isNotEmpty() && ip !in targetSet) continue
+                    val parsed = parseUbntPacket(buf, pkt.length) ?: continue
+                    val prev = results[ip]
+                    results[ip] = if (prev == null) parsed else UbntResult(
+                        hostname = parsed.hostname.ifBlank { prev.hostname },
+                        model = parsed.model.ifBlank { prev.model },
+                        firmware = parsed.firmware.ifBlank { prev.firmware },
+                        mac = parsed.mac.ifBlank { prev.mac }
+                    )
                 } catch (_: Exception) {
-                    break
+                    // timeout tick — keep listening until window expires
                 }
             }
         } catch (_: Exception) {
@@ -590,18 +757,55 @@ object ProtocolProbes {
         return results
     }
 
+    internal fun parseUbntPacket(buf: ByteArray, len: Int): UbntResult? {
+        if (len < 4) return null
+        var pos = 4
+        var host = ""
+        var modelFull = ""
+        var modelShort = ""
+        var modelId = ""
+        var fw = ""
+        var swVer = ""
+        var mac = ""
+        while (pos + 3 <= len) {
+            val t = buf[pos].toInt() and 0xFF
+            val l = ((buf[pos + 1].toInt() and 0xFF) shl 8) or (buf[pos + 2].toInt() and 0xFF)
+            if (pos + 3 + l > len) break
+            val v = buf.copyOfRange(pos + 3, pos + 3 + l)
+            pos += 3 + l
+            when (t) {
+                0x01 -> if (l == 6 && mac.isBlank()) mac = v.joinToString(":") { "%02x".format(it) }
+                0x02 -> if (l == 10 && mac.isBlank()) mac = v.copyOfRange(0, 6).joinToString(":") { "%02x".format(it) }
+                0x03 -> fw = String(v, Charsets.UTF_8).trim('\u0000', ' ')
+                0x0b -> host = String(v, Charsets.UTF_8).trim('\u0000', ' ')
+                0x0c -> modelShort = String(v, Charsets.UTF_8).trim('\u0000', ' ')
+                0x14 -> modelFull = String(v, Charsets.UTF_8).trim('\u0000', ' ')
+                0x15 -> modelId = String(v, Charsets.UTF_8).trim('\u0000', ' ')
+                0x16 -> swVer = String(v, Charsets.UTF_8).trim('\u0000', ' ')
+            }
+        }
+        val bestModel = modelFull.ifBlank { modelId }.ifBlank { modelShort }
+        val bestFw = swVer.ifBlank { fw }
+        return if (host.isNotBlank() || bestModel.isNotBlank() || mac.isNotBlank() || bestFw.isNotBlank()) {
+            UbntResult(host, bestModel, bestFw, mac)
+        } else null
+    }
+
     data class MndpResult(val identity: String, val info: String, val mac: String)
 
-    fun discoverMndp(targetSet: Set<String>): Map<String, MndpResult> {
+    fun discoverMndp(targetSet: Set<String>, subnetBroadcast: String = ""): Map<String, MndpResult> {
         val results = mutableMapOf<String, MndpResult>()
         var sock: DatagramSocket? = null
         try {
             sock = DatagramSocket().apply {
                 broadcast = true
-                soTimeout = 1600
+                soTimeout = 350
             }
             val p = ByteArray(4)
-            sock.send(DatagramPacket(p, p.size, InetAddress.getByName("255.255.255.255"), 5678))
+            try { sock.send(DatagramPacket(p, p.size, InetAddress.getByName("255.255.255.255"), 5678)) } catch (_: Exception) {}
+            if (subnetBroadcast.isNotBlank()) {
+                try { sock.send(DatagramPacket(p, p.size, InetAddress.getByName(subnetBroadcast), 5678)) } catch (_: Exception) {}
+            }
             val end = System.currentTimeMillis() + 1800
             val buf = ByteArray(4096)
             while (System.currentTimeMillis() < end) {
@@ -634,7 +838,52 @@ object ProtocolProbes {
                         results[ip] = MndpResult(ident, listOf(board, ver).filter { it.isNotBlank() }.joinToString(" "), mac)
                     }
                 } catch (_: Exception) {
-                    break
+                    // timeout tick
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            sock?.close()
+        }
+        return results
+    }
+
+    data class RoombaResult(val name: String, val model: String, val mac: String)
+
+    /** iRobot Roomba / Braava UDP 5678 broadcast discovery — returns robot name, SKU & MAC on Android 11+! */
+    fun discoverRoomba(targetSet: Set<String>, subnetBroadcast: String = ""): Map<String, RoombaResult> {
+        val results = mutableMapOf<String, RoombaResult>()
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 300
+            }
+            val payload = "irobotmcs".toByteArray(Charsets.US_ASCII)
+            try { sock.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), 5678)) } catch (_: Exception) {}
+            if (subnetBroadcast.isNotBlank()) {
+                try { sock.send(DatagramPacket(payload, payload.size, InetAddress.getByName(subnetBroadcast), 5678)) } catch (_: Exception) {}
+            }
+            val end = System.currentTimeMillis() + 1400
+            val buf = ByteArray(4096)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val ip = pkt.address.hostAddress ?: continue
+                    if (targetSet.isNotEmpty() && ip !in targetSet) continue
+                    val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                    if (!text.startsWith("{")) continue
+                    val j = JSONObject(text)
+                    val name = j.optString("robotname", "").ifBlank { j.optString("hostname", "") }
+                    val sku = j.optString("sku", "")
+                    val mac = OuiLookup.normalizeMac(j.optString("mac", ""))
+                    if (name.isNotBlank() || sku.isNotBlank() || mac.isNotBlank()) {
+                        val model = if (sku.isNotBlank()) "iRobot Roomba ($sku)" else "iRobot Roomba"
+                        results[ip] = RoombaResult(name, model, mac)
+                    }
+                } catch (_: Exception) {
+                    // timeout tick
                 }
             }
         } catch (_: Exception) {
@@ -781,10 +1030,51 @@ object ProtocolProbes {
         }
     }
 
-    /** SNMPv2c GET sysDescr (1.3.6.1.2.1.1.1.0) & sysName (1.3.6.1.2.1.1.5.0) */
-    fun probeSnmp(ip: String): Triple<String, String, String>? {
+    data class SnmpResult(
+        val sysName: String,
+        val sysDescr: String,
+        val enterpriseVendor: String,
+        val community: String
+    )
+
+    private val SNMP_ENTERPRISE_VENDORS = mapOf(
+        9 to "Cisco Systems",
+        11 to "HP / Aruba",
+        43 to "3Com / HPE",
+        171 to "D-Link",
+        311 to "Microsoft",
+        318 to "APC (Schneider Electric)",
+        368 to "Axis Communications",
+        890 to "Zyxel",
+        1602 to "Canon",
+        2435 to "Brother Industries",
+        2636 to "Juniper Networks",
+        4526 to "Netgear",
+        6574 to "Synology",
+        8072 to "Net-SNMP (Linux)",
+        11863 to "TP-Link",
+        12356 to "Fortinet",
+        14823 to "Aruba Networks",
+        14988 to "MikroTik",
+        2011 to "Huawei",
+        24681 to "QNAP Systems",
+        25053 to "Ruckus Wireless",
+        39165 to "Hikvision",
+        41112 to "Ubiquiti Inc.",
+        4413 to "Broadcom / UniFi Switch"
+    )
+
+    internal fun enterpriseVendorFromOid(oid: String): String {
+        val m = Regex("^1\\.3\\.6\\.1\\.4\\.1\\.(\\d+)").find(oid.trim()) ?: return ""
+        val ent = m.groupValues[1].toIntOrNull() ?: return ""
+        return SNMP_ENTERPRISE_VENDORS[ent].orEmpty()
+    }
+
+    /** Proper BER-decoded SNMPv2c GET sysDescr (.1.1.0), sysObjectID (.1.2.0) & sysName (.1.5.0). */
+    fun probeSnmp(ip: String): SnmpResult? {
         val oids = listOf(
             byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00), // sysDescr
+            byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x02, 0x00), // sysObjectID
             byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x05, 0x00)  // sysName
         )
         for (comm in listOf("public", "private")) {
@@ -808,16 +1098,14 @@ object ProtocolProbes {
                 val buf = ByteArray(2048)
                 val resp = DatagramPacket(buf, buf.size)
                 sock.receive(resp)
-                val text = String(resp.data, 0, resp.length, Charsets.ISO_8859_1)
-                // Extract printable OCTET STRING values after the two OIDs
-                val strs = Regex("[\\x20-\\x7E]{4,140}").findAll(text)
-                    .map { it.value.trim() }
-                    .filter { it != comm && !it.startsWith("+") }
-                    .toList()
-                if (strs.isNotEmpty()) {
-                    val sysDescr = strs.firstOrNull().orEmpty()
-                    val sysName = strs.getOrNull(1).orEmpty()
-                    return Triple(sysName, sysDescr, comm)
+                val parsed = parseSnmpResponse(resp.data, resp.length)
+                if (parsed != null) {
+                    return SnmpResult(
+                        sysName = parsed.first,
+                        sysDescr = parsed.second,
+                        enterpriseVendor = enterpriseVendorFromOid(parsed.third),
+                        community = comm
+                    )
                 }
             } catch (_: Exception) {
             } finally {
@@ -825,6 +1113,83 @@ object ProtocolProbes {
             }
         }
         return null
+    }
+
+    private fun decodeBerLen(data: ByteArray, start: Int, end: Int): Pair<Int, Int>? {
+        if (start >= end) return null
+        val first = data[start].toInt() and 0xFF
+        if (first < 0x80) return first to (start + 1)
+        val n = first and 0x7F
+        if (n == 0 || n > 4 || start + 1 + n > end) return null
+        var len = 0
+        for (i in 0 until n) len = (len shl 8) or (data[start + 1 + i].toInt() and 0xFF)
+        return len to (start + 1 + n)
+    }
+
+    private fun decodeOidBytes(data: ByteArray, start: Int, len: Int): String {
+        if (len <= 0) return ""
+        val first = data[start].toInt() and 0xFF
+        val nums = mutableListOf(first / 40, first % 40)
+        var acc = 0
+        for (i in 1 until len) {
+            val b = data[start + i].toInt() and 0xFF
+            acc = (acc shl 7) or (b and 0x7F)
+            if ((b and 0x80) == 0) {
+                nums.add(acc)
+                acc = 0
+            }
+        }
+        return nums.joinToString(".")
+    }
+
+    /** Returns Triple(sysName, sysDescr, sysObjectId) or null. */
+    private fun parseSnmpResponse(data: ByteArray, len: Int): Triple<String, String, String>? {
+        if (len < 16 || data[0].toInt() != 0x30) return null
+        var pos = decodeBerLen(data, 1, len)?.second ?: return null
+        // skip version + community
+        repeat(2) {
+            if (pos + 2 > len) return null
+            val (l, next) = decodeBerLen(data, pos + 1, len) ?: return null
+            pos = next + l
+        }
+        if (pos >= len || (data[pos].toInt() and 0xFF) != 0xA2) return null
+        pos = decodeBerLen(data, pos + 1, len)?.second ?: return null
+        // skip req_id, err_status, err_index
+        repeat(3) {
+            if (pos + 2 > len) return null
+            val (l, next) = decodeBerLen(data, pos + 1, len) ?: return null
+            pos = next + l
+        }
+        if (pos >= len || data[pos].toInt() != 0x30) return null
+        val (vblLen, vblStart) = decodeBerLen(data, pos + 1, len) ?: return null
+        pos = vblStart
+        val vblEnd = (vblStart + vblLen).coerceAtMost(len)
+        var sysDescr = ""
+        var sysObjId = ""
+        var sysName = ""
+        while (pos < vblEnd && data[pos].toInt() == 0x30) {
+            val (vbLen, vbStart) = decodeBerLen(data, pos + 1, vblEnd) ?: break
+            val vbEnd = (vbStart + vbLen).coerceAtMost(vblEnd)
+            var vp = vbStart
+            if (vp >= vbEnd || data[vp].toInt() != 0x06) { pos = vbEnd; continue }
+            val (oidLen, oidStart) = decodeBerLen(data, vp + 1, vbEnd) ?: break
+            val oid = decodeOidBytes(data, oidStart, oidLen)
+            vp = oidStart + oidLen
+            if (vp >= vbEnd) { pos = vbEnd; continue }
+            val vtag = data[vp].toInt() and 0xFF
+            val (vlen, vstart) = decodeBerLen(data, vp + 1, vbEnd) ?: break
+            if (vstart + vlen <= vbEnd) {
+                when {
+                    oid == "1.3.6.1.2.1.1.1.0" && vtag == 0x04 -> sysDescr = String(data, vstart, vlen, Charsets.UTF_8).trim().take(160)
+                    oid == "1.3.6.1.2.1.1.2.0" && vtag == 0x06 -> sysObjId = decodeOidBytes(data, vstart, vlen)
+                    oid == "1.3.6.1.2.1.1.5.0" && vtag == 0x04 -> sysName = String(data, vstart, vlen, Charsets.UTF_8).trim().take(100)
+                }
+            }
+            pos = vbEnd
+        }
+        return if (sysDescr.isNotBlank() || sysName.isNotBlank() || sysObjId.isNotBlank()) {
+            Triple(sysName, sysDescr, sysObjId)
+        } else null
     }
 
     /** Safe IPP Printer Get-Printer-Attributes on port 631 (NEVER touches 9100!) */
@@ -884,6 +1249,8 @@ object ProtocolProbes {
             val sub = x509.subjectX500Principal.name
             val iss = x509.issuerX500Principal.name
             val cn = Regex("CN=([^,]+)").find(sub)?.groupValues?.get(1)?.trim().orEmpty()
+            val org = Regex("(?:^|,)O=([^,]+)").find(sub)?.groupValues?.get(1)?.trim().orEmpty()
+                .ifBlank { Regex("(?:^|,)O=([^,]+)").find(iss)?.groupValues?.get(1)?.trim().orEmpty() }
             val icn = Regex("CN=([^,]+)").find(iss)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { iss.take(60) }
             val sans = try {
                 x509.subjectAlternativeNames?.mapNotNull { entry ->
@@ -897,6 +1264,7 @@ object ProtocolProbes {
                 cn = cn,
                 sans = sans,
                 issuer = icn,
+                organization = org,
                 notAfter = notAfter,
                 daysLeft = daysLeft,
                 selfSigned = sub == iss,
@@ -925,6 +1293,7 @@ object ProtocolProbes {
             }
             val code = conn.responseCode
             val server = conn.getHeaderField("Server").orEmpty()
+            val powered = conn.getHeaderField("X-Powered-By").orEmpty()
             val loc = conn.getHeaderField("Location").orEmpty()
             val authH = conn.getHeaderField("WWW-Authenticate").orEmpty()
             var body = try {
@@ -949,8 +1318,10 @@ object ProtocolProbes {
                 val realm = Regex("realm=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(authH)?.groupValues?.get(1)
                 if (!realm.isNullOrBlank()) title = "Auth: $realm"
             }
+            val metaDesc = Regex("<meta[^>]+name=[\"'](?:application-name|description)[\"'][^>]+content=[\"']([^\"']+)", RegexOption.IGNORE_CASE)
+                .find(body)?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")?.trim()?.take(100).orEmpty()
 
-            val hay = "$body\n$title\n$loc\n$authH"
+            val hay = "$body\n$title\n$metaDesc\n$loc\n$authH\n$powered"
             val hints = APP_SIGNATURES.mapNotNull { (rx, label) -> if (rx.containsMatchIn(hay)) label else null }.distinct()
             HttpProbeInfo(scheme, code, title, server, loc.take(100), authH.take(80), hints)
         } catch (_: Exception) {
@@ -979,17 +1350,92 @@ object ProtocolProbes {
         }
     }
 
-    fun probeCast(ip: String): Pair<String, String>? {
-        for (url in listOf("https://$ip:8443/setup/eureka_info", "http://$ip:8008/setup/eureka_info")) {
+    data class CastProbeResult(
+        val name: String,
+        val model: String,
+        val manufacturer: String,
+        val mac: String
+    )
+
+    /**
+     * Deep Google Cast / Nest / Home probe:
+     * Queries BOTH :8008 and :8443 eureka_info (with `?options=detail`) AND falls back to `:8008/ssdp/device-desc.xml`,
+     * merging name, exact model (Google Home Mini / Google Nest Mini / Nest Hub / Chromecast), manufacturer, and MAC!
+     */
+    fun probeCast(ip: String): CastProbeResult? {
+        // Fast check whether either Cast HTTP/HTTPS port is open so we don't stall on non-Cast hosts
+        val has8008 = try {
+            Socket().use { it.connect(InetSocketAddress(ip, 8008), 260) }
+            true
+        } catch (_: Exception) { false }
+        val has8443 = if (!has8008) {
+            try {
+                Socket().use { it.connect(InetSocketAddress(ip, 8443), 260) }
+                true
+            } catch (_: Exception) { false }
+        } else true
+        if (!has8008 && !has8443) return null
+
+        var name = ""
+        var model = ""
+        var manufacturer = ""
+        var mac = ""
+
+        val urls = buildList {
+            if (has8008) {
+                add("http://$ip:8008/setup/eureka_info?options=detail")
+                add("http://$ip:8008/setup/eureka_info")
+            }
+            if (has8443) {
+                add("https://$ip:8443/setup/eureka_info?options=detail")
+                add("https://$ip:8443/setup/eureka_info")
+            }
+        }
+        for (url in urls) {
+            if (name.isNotBlank() && model.isNotBlank() && mac.isNotBlank()) break
             try {
                 val body = fetchUrlText(url, 1200) ?: continue
+                if (!body.trimStart().startsWith("{")) continue
                 val j = JSONObject(body)
-                val name = j.optString("name", "")
-                val model = j.optJSONObject("detail")?.optString("model_name", "").orEmpty().ifBlank { j.optString("model_name", "") }
-                if (name.isNotBlank() || model.isNotBlank()) return name to model
+                if (name.isBlank()) name = j.optString("name", "").trim()
+                val detail = j.optJSONObject("detail")
+                val devInfo = j.optJSONObject("device_info")
+                if (model.isBlank()) {
+                    model = detail?.optString("model_name", "").orEmpty()
+                        .ifBlank { devInfo?.optString("model_name", "").orEmpty() }
+                        .ifBlank { j.optString("model_name", "") }
+                        .trim()
+                }
+                if (manufacturer.isBlank()) {
+                    manufacturer = detail?.optString("manufacturer", "").orEmpty()
+                        .ifBlank { devInfo?.optString("manufacturer", "").orEmpty() }
+                        .ifBlank { j.optString("manufacturer", "") }
+                        .trim()
+                }
+                if (mac.isBlank()) {
+                    val rawMac = j.optString("mac_address", "")
+                        .ifBlank { devInfo?.optString("mac_address", "").orEmpty() }
+                        .ifBlank { j.optJSONObject("net")?.optString("mac_address", "").orEmpty() }
+                    mac = OuiLookup.normalizeMac(rawMac)
+                }
             } catch (_: Exception) {}
         }
-        return null
+
+        // Fallback to Cast UPnP device descriptor XML if model_name is still missing
+        if (has8008 && (model.isBlank() || name.isBlank() || manufacturer.isBlank())) {
+            try {
+                val xml = fetchUrlText("http://$ip:8008/ssdp/device-desc.xml", 1100)
+                if (!xml.isNullOrBlank()) {
+                    if (name.isBlank()) name = Regex("<friendlyName>([^<]+)</friendlyName>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)?.trim().orEmpty()
+                    if (model.isBlank()) model = Regex("<modelName>([^<]+)</modelName>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)?.trim().orEmpty()
+                    if (manufacturer.isBlank()) manufacturer = Regex("<manufacturer>([^<]+)</manufacturer>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)?.trim().orEmpty()
+                }
+            } catch (_: Exception) {}
+        }
+
+        return if (name.isNotBlank() || model.isNotBlank() || mac.isNotBlank()) {
+            CastProbeResult(name, model, manufacturer, mac)
+        } else null
     }
 
     fun probeTeamSpeak(ip: String, port: Int = 10011): String = try {
@@ -1038,35 +1484,45 @@ object ProtocolProbes {
         }
     } catch (_: Exception) { "" }
 
-    fun probeHue(ip: String): Pair<String, String>? = try {
+    data class SmartProbeResult(val name: String, val model: String, val mac: String = "")
+
+    fun probeHue(ip: String): SmartProbeResult? = try {
         val body = fetchUrlText("http://$ip/api/config", 1200) ?: return null
         val j = JSONObject(body)
-        if (j.has("bridgeid")) j.optString("name", "Philips Hue") to "Philips Hue Bridge ${j.optString("modelid", "")}".trim() else null
+        if (j.has("bridgeid")) {
+            val mac = OuiLookup.normalizeMac(j.optString("mac", ""))
+            SmartProbeResult(j.optString("name", "Philips Hue"), "Philips Hue Bridge ${j.optString("modelid", "")}".trim(), mac)
+        } else null
     } catch (_: Exception) { null }
 
-    fun probeSonos(ip: String): Pair<String, String>? = try {
+    fun probeSonos(ip: String): SmartProbeResult? = try {
         val body = fetchUrlText("http://$ip:1400/xml/device_description.xml", 1200) ?: return null
         val room = Regex("<roomName>([^<]+)</roomName>").find(body)?.groupValues?.get(1)?.trim().orEmpty()
         val model = Regex("<modelName>([^<]+)</modelName>").find(body)?.groupValues?.get(1)?.trim().orEmpty()
-        if (room.isNotBlank() || model.isNotBlank()) room to "Sonos $model".trim() else null
+        val mac = OuiLookup.normalizeMac(Regex("<MACAddress>([^<]+)</MACAddress>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1).orEmpty())
+        if (room.isNotBlank() || model.isNotBlank()) SmartProbeResult(room, "Sonos $model".trim(), mac) else null
     } catch (_: Exception) { null }
 
-    fun probeSamsungTv(ip: String): Pair<String, String>? = try {
+    fun probeSamsungTv(ip: String): SmartProbeResult? = try {
         val body = fetchUrlText("http://$ip:8001/api/v2/", 1200) ?: return null
         val dev = JSONObject(body).optJSONObject("device") ?: return null
         val name = dev.optString("name", "")
         val model = dev.optString("modelName", "")
-        if (name.isNotBlank() || model.isNotBlank()) name to "Samsung TV $model".trim() else null
+        val mac = OuiLookup.normalizeMac(dev.optString("wifiMac", ""))
+        if (name.isNotBlank() || model.isNotBlank()) SmartProbeResult(name, "Samsung TV $model".trim(), mac) else null
     } catch (_: Exception) { null }
 
-    fun probeRoku(ip: String): Pair<String, String>? = try {
+    fun probeRoku(ip: String): SmartProbeResult? = try {
         val body = fetchUrlText("http://$ip:8060/query/device-info", 1200) ?: return null
         val name = Regex("<(?:user-device-name|friendly-device-name)>([^<]+)<").find(body)?.groupValues?.get(1)?.trim().orEmpty()
         val model = Regex("<model-name>([^<]+)<").find(body)?.groupValues?.get(1)?.trim().orEmpty()
-        if (name.isNotBlank() || model.isNotBlank()) name to "Roku $model".trim() else null
+        val mac = OuiLookup.normalizeMac(
+            Regex("<(?:ethernet-mac|wifi-mac)>([^<]+)<", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1).orEmpty()
+        )
+        if (name.isNotBlank() || model.isNotBlank()) SmartProbeResult(name, "Roku $model".trim(), mac) else null
     } catch (_: Exception) { null }
 
-    fun probeDenonAvr(ip: String, ports: List<Int> = listOf(80, 8080)): Pair<String, String>? {
+    fun probeDenonAvr(ip: String, ports: List<Int> = listOf(80, 8080)): SmartProbeResult? {
         for (port in ports) {
             try {
                 val url = if (port == 80) "http://$ip/goform/Deviceinfo.xml" else "http://$ip:$port/goform/Deviceinfo.xml"
@@ -1074,18 +1530,151 @@ object ProtocolProbes {
                 val brandCode = Regex("<BrandCode>([^<]+)</BrandCode>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
                 val model = Regex("<ModelName>([^<]+)</ModelName>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim().orEmpty()
                 val friendly = Regex("<(?:FriendlyName|DeviceName)>([^<]+)</(?:FriendlyName|DeviceName)>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                val mac = OuiLookup.normalizeMac(Regex("<MacAddress>([^<]+)</MacAddress>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1).orEmpty())
                 val brand = when (brandCode) {
                     "0" -> "Denon"
                     "1" -> "Marantz"
                     else -> if ("marantz" in body.lowercase()) "Marantz" else "Denon"
                 }
                 if (model.isNotBlank() || friendly.isNotBlank()) {
-                    return friendly.ifBlank { "$brand $model".trim() } to "$brand AVR $model".trim()
+                    return SmartProbeResult(friendly.ifBlank { "$brand $model".trim() }, "$brand AVR $model".trim(), mac)
                 }
             } catch (_: Exception) {}
         }
         return null
     }
+
+    fun probeElasticsearch(ip: String, port: Int = 9200): String = try {
+        val body = fetchUrlText("http://$ip:$port/", 1200) ?: ""
+        val j = JSONObject(body)
+        val ver = j.optJSONObject("version")?.optString("number", "").orEmpty()
+        if (j.has("cluster_name") || ver.isNotBlank()) "Elasticsearch $ver".trim() else ""
+    } catch (_: Exception) { "" }
+
+    fun probeInfluxDb(ip: String, port: Int = 8086): String = try {
+        val conn = (URL("http://$ip:$port/ping").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 1100; readTimeout = 1100
+        }
+        val code = conn.responseCode
+        val ver = conn.getHeaderField("X-Influxdb-Version").orEmpty()
+        conn.disconnect()
+        if (ver.isNotBlank() || code == 204) "InfluxDB $ver".trim() else ""
+    } catch (_: Exception) { "" }
+
+    fun probeMemcached(ip: String, port: Int = 11211): String = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(ip, port), 1000); s.soTimeout = 1000
+            s.getOutputStream().write("version\r\n".toByteArray())
+            val line = s.getInputStream().bufferedReader().readLine().orEmpty().trim()
+            if (line.startsWith("VERSION ")) "Memcached ${line.substringAfter("VERSION ").trim()}" else ""
+        }
+    } catch (_: Exception) { "" }
+
+    fun probeEtcd(ip: String, port: Int = 2379): String = try {
+        val body = fetchUrlText("http://$ip:$port/version", 1100) ?: ""
+        val j = JSONObject(body)
+        val ver = j.optString("etcdserver", "")
+        if (ver.isNotBlank()) "etcd $ver" else ""
+    } catch (_: Exception) { "" }
+
+    fun probeRsync(ip: String, port: Int = 873): List<String> = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(ip, port), 1200); s.soTimeout = 1200
+            val br = s.getInputStream().bufferedReader()
+            val banner = br.readLine().orEmpty()
+            if (!banner.startsWith("@RSYNCD:")) return emptyList()
+            s.getOutputStream().write("@RSYNCD: 31.0\n\n".toByteArray())
+            val mods = mutableListOf<String>()
+            while (mods.size < 12) {
+                val line = br.readLine() ?: break
+                if (line.startsWith("@RSYNCD: EXIT")) break
+                if (line.isNotBlank() && !line.startsWith("@RSYNCD:")) mods.add(line.trim().take(70))
+            }
+            mods
+        }
+    } catch (_: Exception) { emptyList() }
+
+    fun probeSip(ip: String, port: Int = 5060): String {
+        val cid = UUID.randomUUID().toString().replace("-", "").take(12)
+        val req = (
+            "OPTIONS sip:$ip:$port SIP/2.0\r\n" +
+                "Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK$cid\r\n" +
+                "From: <sip:lanscan@local>;tag=$cid\r\n" +
+                "To: <sip:$ip:$port>\r\n" +
+                "Call-ID: $cid@local\r\n" +
+                "CSeq: 1 OPTIONS\r\n" +
+                "Max-Forwards: 70\r\n" +
+                "Content-Length: 0\r\n\r\n"
+            ).toByteArray()
+        var sock: DatagramSocket? = null
+        return try {
+            sock = DatagramSocket().apply { soTimeout = 1000 }
+            sock.send(DatagramPacket(req, req.size, InetAddress.getByName(ip), port))
+            val buf = ByteArray(2048)
+            val pkt = DatagramPacket(buf, buf.size)
+            sock.receive(pkt)
+            val resp = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+            if ("SIP/2.0" in resp) {
+                Regex("^(?:User-Agent|Server):\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+                    .find(resp)?.groupValues?.get(1)?.trim()?.take(60) ?: "SIP Endpoint"
+            } else ""
+        } catch (_: Exception) { "" } finally { sock?.close() }
+    }
+
+    fun probeMinecraft(ip: String, port: Int = 25565): String = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(ip, port), 1200); s.soTimeout = 1200
+            fun writeVarInt(out: ByteArrayOutputStream, value: Int) {
+                var v = value
+                while (true) {
+                    if ((v and 0x7F.inv()) == 0) { out.write(v); return }
+                    out.write((v and 0x7F) or 0x80)
+                    v = v ushr 7
+                }
+            }
+            fun readVarInt(inp: java.io.InputStream): Int {
+                var num = 0
+                for (i in 0 until 5) {
+                    val b = inp.read()
+                    if (b < 0) return -1
+                    num = num or ((b and 0x7F) shl (7 * i))
+                    if ((b and 0x80) == 0) return num
+                }
+                return -1
+            }
+            val hs = ByteArrayOutputStream()
+            hs.write(0x00)
+            writeVarInt(hs, 760)
+            val hb = ip.toByteArray(Charsets.UTF_8)
+            writeVarInt(hs, hb.size); hs.write(hb)
+            hs.write(port shr 8); hs.write(port and 0xFF)
+            hs.write(0x01)
+            val hsBytes = hs.toByteArray()
+            val frame = ByteArrayOutputStream()
+            writeVarInt(frame, hsBytes.size); frame.write(hsBytes)
+            frame.write(byteArrayOf(0x01, 0x00))
+            s.getOutputStream().write(frame.toByteArray())
+            val inp = s.getInputStream()
+            val pktLen = readVarInt(inp)
+            if (pktLen !in 1..65535) return ""
+            val pktId = readVarInt(inp)
+            if (pktId != 0) return ""
+            val jsonLen = readVarInt(inp)
+            if (jsonLen !in 1..65535) return ""
+            val buf = ByteArray(jsonLen)
+            var got = 0
+            while (got < jsonLen) {
+                val r = inp.read(buf, got, jsonLen - got)
+                if (r <= 0) break
+                got += r
+            }
+            val j = JSONObject(String(buf, 0, got, Charsets.UTF_8))
+            val ver = j.optJSONObject("version")?.optString("name", "").orEmpty()
+            val pl = j.optJSONObject("players")
+            val players = if (pl != null) "${pl.optInt("online", 0)}/${pl.optInt("max", 0)}" else ""
+            "Minecraft $ver${if (players.isNotBlank()) " ($players)" else ""}".trim()
+        }
+    } catch (_: Exception) { "" }
 
     fun probeAirPlay(ip: String, port: Int = 7000): Pair<String, String>? = try {
         Socket().use { s ->

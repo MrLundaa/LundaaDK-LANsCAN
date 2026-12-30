@@ -334,8 +334,34 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         bool(re.search(r"lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\bhvac\b|daikin|sensibo|tado", name_l))
         or ("lg innotek" in vendor_l and not any(k in name_l for k in ("webos", "smart tv", "smarttv", "oled", "qned")))
     )
-    # Smart displays (Google Nest Hub, Lenovo Smart Clock) belong in Smart Home, not TVs
-    is_smart_display = any(k in name_l for k in ("nest hub", "smart clock", "smart display"))
+    # Smart displays & smart-home voice assistants (Google Home/Nest Mini/Audio/Hub, Lenovo Smart Clock, Echo, HomePod) -> Smart Home
+    is_smart_display = any(k in name_l for k in ("nest hub", "smart clock", "smart display", "echo show"))
+    is_chromecast_tv = any(k in name_l for k in ("chromecast", "eureka dongle", "google tv", "android tv", "shield tv", "fire tv", "apple tv"))
+    is_smart_speaker = (
+        any(k in name_l for k in ("nest mini", "nest audio", "google home", "google nest", "nest wifi", "echo dot", "echo pop", "echo studio", "amazon echo", "homepod", "google cast group"))
+        or (
+            "google" in vendor_l
+            and not is_chromecast_tv
+            and not any(k in name_l for k in ("pixel", "chromebook", "phone", "tablet", "android-"))
+            and (bool(cast_name) or bool(cast_model) or 8008 in open_ports or 8009 in open_ports or 9000 in open_ports)
+        )
+    )
+    # Embedded network appliances running Dropbear SSH (e.g. UniFi switches/APs, OpenWrt APs) without server workloads
+    ssh_banner_l = next((s.banner.lower() for s in host.services if s.port == 22 and s.banner), "")
+    server_workload_ports = {
+        25, 110, 143, 465, 587, 993, 995, 3000, 3306, 5432, 6379,
+        8006, 8007, 8090, 8123, 8840, 9090, 9091, 10011, 11434,
+        26000, 27015, 27016, 27017, 27019, 28016,
+    }
+    is_dropbear_netdev = (
+        "dropbear" in ssh_banner_l
+        and not (open_ports & server_workload_ports)
+        and not host.cockpit
+        and not host.db_info
+        and not host.game_server
+        and not effective_hints
+        and not is_multi_app_dashboard
+    )
 
     if (
         (host.wsdd and host.wsdd.get("onvif"))
@@ -398,7 +424,8 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     elif (
         host.ubnt
         or host.lldp_info
-        or any(k in vendor_l for k in ("ubiquiti", "mikrotik", "cisco", "aruba", "juniper", "ruckus", "zyxel", "tp-link", "netgear", "d-link", "linksys", "cambium", "meraki"))
+        or is_dropbear_netdev
+        or any(k in vendor_l for k in ("ubiquiti", "mikrotik", "cisco", "aruba", "juniper", "ruckus", "zyxel", "tp-link", "netgear", "d-link", "linksys", "cambium", "meraki", "fortinet", "brocade", "extreme networks"))
         or has_word(name_l, "switch", "unifi", "access point", "omada", "deco", "eero", "orbi")
         or bool(re.search(r"(?<![a-z0-9])(u6-|u7-|uap-|usw-)", name_l))
     ):
@@ -419,7 +446,7 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         or "_heos" in mdns_types_l
         or "_spotify-connect" in mdns_types_l
         or any(k in vendor_l for k in ("denon", "marantz", "d&m holdings", "sound united", "sonos", "bose", "yamaha", "onkyo", "pioneer", "integra", "harman", "bang & olufsen", "bluesound", "lenbrook", "wiim", "kef", "bowers"))
-        or any(k in name_l for k in ("denon", "marantz", "heos", "avr-", "avc-", "sonos", "homepod", "bose", "yamaha", "onkyo", "pioneer", "soundbar", "receiver", "nest mini", "nest audio", "google home", "echo dot", "wiim", "bluesound"))
+        or any(k in name_l for k in ("denon", "marantz", "heos", "avr-", "avc-", "sonos", "bose", "yamaha", "onkyo", "pioneer", "soundbar", "receiver", "wiim", "bluesound"))
     ):
         detected_cat = "audio_av"
     elif (
@@ -431,10 +458,11 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     elif (
         is_lg_appliance
         or is_smart_display
+        or is_smart_speaker
         or (host.smart_device and "hue" in smart_type_l)
         or 6053 in open_ports
         or 8123 in open_ports
-        or any(k in mdns_types_l for k in ("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp."))
+        or any(k in mdns_types_l for k in ("_hap.", "_matter.", "_matterc.", "_meshcop.", "_weave.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp."))
         or any(k in vendor_l for k in ("philips", "signify", "ikea", "espressif", "tuya", "shelly", "allterco", "irobot", "roborock", "aqara", "lumi", "lutron", "ecobee", "nest", "netatmo", "switchbot", "sonoff", "itead", "meross", "kasa", "nanoleaf", "govee", "lifx", "wemo"))
         or any(k in name_l for k in ("home assistant", "dirigera", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "thermostat", "smartthings", "homebridge", "wled", "tuya"))
         or has_word(name_l, "hue", "matter")

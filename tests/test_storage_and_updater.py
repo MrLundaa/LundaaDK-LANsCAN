@@ -9,7 +9,7 @@ from unittest import mock
 
 import netscan.storage as storage_mod
 from netscan.models import HostRecord, ServiceInfo
-from netscan.network_env import parse_target_ips
+from netscan.network_env import count_target_ips, local_slash24_range, parse_target_ips
 from netscan.updater import is_newer_version, parse_semver
 
 
@@ -124,6 +124,13 @@ class TestStorageAndUpdater(unittest.TestCase):
         self.assertEqual(parse_target_ips("10.10.0.5-8"), ["10.10.0.5", "10.10.0.6", "10.10.0.7", "10.10.0.8"])
         self.assertEqual(parse_target_ips("10.10.0.5-10.10.0.6"), ["10.10.0.5", "10.10.0.6"])
         self.assertEqual(parse_target_ips("10.10.0.42"), ["10.10.0.42"])
+
+        # Scalable /16 (255.255.0.0) support
+        self.assertEqual(count_target_ips("10.10.0.0/16"), 65534)
+        self.assertEqual(len(parse_target_ips("10.10.0.0/16")), 65534)
+        self.assertEqual(local_slash24_range("10.10.42.19"), "10.10.42.1-10.10.42.254")
+        with self.assertRaises(ValueError):
+            parse_target_ips("10.10.0.0/15")
 
 
 if __name__ == "__main__":

@@ -143,6 +143,52 @@ class TestClassification(unittest.TestCase):
         enrich_host_classification(clock, gateway_ip="10.10.0.1")
         self.assertEqual(clock.category, "smarthome")
 
+    def test_google_home_and_nest_speakers_classify_as_smarthome(self) -> None:
+        home_mini = HostRecord(
+            ip="10.10.0.51",
+            vendor="Google, Inc.",
+            cast={"name": "Spisestue Home", "model": "Google Home Mini"},
+            services=[ServiceInfo(port=8008), ServiceInfo(port=8009), ServiceInfo(port=8443)],
+        )
+        enrich_host_classification(home_mini, gateway_ip="10.10.0.1")
+        self.assertEqual(home_mini.category, "smarthome")
+        self.assertIn("Google Home Mini", home_mini.summary)
+
+        nest_mini = HostRecord(
+            ip="10.10.0.52",
+            vendor="Google, Inc.",
+            cast={"name": "Saras Værelse", "model": "Google Nest Mini"},
+            services=[ServiceInfo(port=8008), ServiceInfo(port=8009)],
+        )
+        enrich_host_classification(nest_mini, gateway_ip="10.10.0.1")
+        self.assertEqual(nest_mini.category, "smarthome")
+
+        nest_audio = HostRecord(
+            ip="10.10.0.59",
+            vendor="Google, Inc.",
+            cast={"name": "Spisestue", "model": "Google Nest Audio"},
+        )
+        enrich_host_classification(nest_audio, gateway_ip="10.10.0.1")
+        self.assertEqual(nest_audio.category, "smarthome")
+
+        # Chromecast TV dongles remain in tv_streaming
+        chromecast = HostRecord(
+            ip="10.10.0.158",
+            vendor="Google, Inc.",
+            cast={"name": "TV Soveværelse", "model": "Chromecast"},
+            services=[ServiceInfo(port=8008), ServiceInfo(port=8009)],
+        )
+        enrich_host_classification(chromecast, gateway_ip="10.10.0.1")
+        self.assertEqual(chromecast.category, "tv_streaming")
+
+    def test_dropbear_ssh_switch_without_mac_classifies_as_switch_ap(self) -> None:
+        sw = HostRecord(
+            ip="10.10.0.2",
+            services=[ServiceInfo(port=22, banner="SSH-2.0-dropbear")],
+        )
+        enrich_host_classification(sw, gateway_ip="10.10.0.1")
+        self.assertEqual(sw.category, "switch_ap")
+
     def test_multi_app_dashboard_server_not_misclassified(self) -> None:
         host = HostRecord(
             ip="10.10.0.248",

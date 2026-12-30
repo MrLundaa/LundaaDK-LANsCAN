@@ -7,6 +7,26 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.6.0] - 2026-12-30
+
+### Added & Improved (Android Deep Scan Engine, Large `/16` Subnets & Swipe UX)
+- **Scalable `/16` (`255.255.0.0`, 65,534 Hosts) Large-Subnet Engine (Desktop & Android):**
+  - Lifted the 4,096-host limit up to full `/16` (`65,536` addresses) with O(1) range detection and instant `count_target_ips` / `countTargetIps` sizing.
+  - Added **Passive-First + Prioritized Chunked Turbo Sweep** for subnets > 1,024 hosts: runs multicast/broadcast discovery first, prioritizes your local `/24` and gateway `/24` blocks so immediate neighbors appear in seconds, and streams live results chunk-by-chunk (fast `nmap -sn` chunks on Desktop; zero-subprocess high-concurrency coroutine chunks on Android).
+  - Added a **Large Subnet Helper Banner** on both Desktop and Android with a 1-click **`Local /24 (254 hosts)`** quick-scope switch.
+- **Supercharged Android Multi-Protocol Scan Engine:**
+  - **2-Stage Active mDNS / DNS-SD Resolver:** Sends `_services._dns-sd._udp.local` meta-queries + 47 service types and actively resolves discovered instances with follow-up `SRV` + `TXT` queries (mirroring `avahi-browse -r`) to capture exact Google Cast models (`Google Home Mini`, `Google Nest Mini`, `Google Nest Audio`, `Google Nest Hub`), AirPrint `ty`, KDE Connect `type`/`name`, Apple `model`, and embedded MACs.
+  - **Enhanced Google Cast Probe & Android 11+ Protocol MAC Harvesting:** Merges `:8008` + `:8443` `eureka_info?options=detail` and `:8008/ssdp/device-desc.xml` fallback and harvests real MAC addresses & manufacturers from Cast, Ubiquiti, NetBIOS, MNDP, mDNS, SSDP, Philips Hue, Sonos, Samsung TV, Roku, Denon/Marantz, and iRobot Roomba — plus **BER-parsed SNMP `sysObjectID` enterprise vendor mapping** and **TLS certificate `O=` organization fallback**.
+  - **Enhanced Ubiquiti Discovery (`UDP 10001`):** Sends v1 + v2 probes via limited broadcast, subnet directed broadcast, UniFi L2 multicast (`233.89.188.1`), and unicast; parses and merges all TLVs (`0x01`, `0x02`, `0x03`, `0x0b`, `0x0c`, `0x14`, `0x15`, `0x16`).
+  - **New Desktop-Parity Android Probes:** Unicast **LLMNR (`UDP 5355`)**, **iRobot Roomba (`UDP 5678`)**, dual-query **SSDP** (`ssdp:all` + `upnp:rootdevice`), explicit **ONVIF** probe, **RDP TLS cert hostname (`:3389`)**, **Elasticsearch (`:9200`)**, **InfluxDB (`:8086`)**, **Memcached (`:11211`)**, **etcd (`:2379`)**, **rsync (`:873`)**, **SIP (`:5060`)**, **Minecraft (`:25565`)**, and HTTP `<meta>` / `X-Powered-By` parsing.
+- **Android Swipe Actions & Proper Back Navigation:**
+  - Added full **`BackHandler`** navigation stack: swiping back exits Host Detail → Hosts list, secondary tabs → Hosts tab, active filters → clear filters, and requires double-back at the root to prevent accidental app exits.
+  - Added **Pull-to-Refresh** on the Hosts list, **Swipe-Right** on host cards for Quick Ping (5×) / Wake-on-LAN, **Swipe-Left** on host cards for Quick Category Picker, and **Swipeable Detail Sub-tabs (`HorizontalPager`)** across Ports / Security / Protocols / Notes.
+
+### Fixed (Classification Accuracy — Desktop & Android)
+- **Google Home & Nest Smart Speakers → Smart Home:** Reclassified Google Home, Google Home Mini, Google Nest Mini, Google Nest Audio, Google Nest Hub, Amazon Echo, and Apple HomePod from **Audio & AV** into **Smart Home & Hubs** (keeping Chromecasts in **TV & Streaming** and Hi-Fi AV gear in **Audio & AV**).
+- **Dropbear SSH Switches/APs → Switches & Wi-Fi APs:** Fixed Android 11+ misclassifying managed switches (such as UniFi switches running Dropbear SSH on port 22 without ARP MAC visibility) as **Servers/VMs** while keeping OpenSSH Linux VMs/containers in **Servers/VMs**.
+
 ## [0.5.1] - 2026-12-30
 
 ### Fixed & Improved (Automatic Update Notifications on Android & Desktop)

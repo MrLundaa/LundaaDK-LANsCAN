@@ -95,6 +95,21 @@ object HostClassifier {
             val short = mh.removeSuffix(".local")
             !Regex("^[0-9a-fA-F\\-]{12,}$").matches(short)
         }
+        val sshBannerL = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()
+        val serverWorkloadPorts = setOf(
+            25, 110, 143, 465, 587, 993, 995, 3000, 3306, 5432, 6379,
+            8006, 8007, 8090, 8123, 8840, 9090, 9091, 10011, 11434,
+            26000, 27015, 27016, 27017, 27019, 28016
+        )
+        val openPortsPre = h.openPorts().toSet()
+        val effectiveHintsPre = if (isDashboard) emptyList() else httpHints
+        val isDropbearNetDevPre = "dropbear" in sshBannerL &&
+            openPortsPre.none { it in serverWorkloadPorts } &&
+            h.cockpitHostname.isBlank() &&
+            h.dbInfo.isEmpty() &&
+            h.gameServer.isBlank() &&
+            effectiveHintsPre.isEmpty() &&
+            !isDashboard
         val vendorFallbackName = when {
             "ubiquiti" in h.vendor.lowercase() -> "UniFi Device"
             "proxmox" in h.vendor.lowercase() -> "Proxmox VM / LXC"
@@ -103,6 +118,8 @@ object HostClassifier {
             "nest labs" in h.vendor.lowercase() -> "Nest Device"
             "nintendo" in h.vendor.lowercase() -> "Nintendo Device"
             "philips" in h.vendor.lowercase() || "signify" in h.vendor.lowercase() -> "Philips Hue Bridge"
+            "google" in h.vendor.lowercase() && h.castModel.isNotBlank() -> h.castModel
+            isDropbearNetDevPre -> "Managed Switch / AP"
             else -> null
         }
         val bestName = listOfNotNull(
@@ -121,6 +138,7 @@ object HostClassifier {
             if (isDashboard) httpTitles.firstOrNull() else httpHints.firstOrNull(),
             httpTitles.firstOrNull(),
             if (!isDashboard) httpHints.firstOrNull() else null,
+            h.castModel.takeIf { it.isNotBlank() },
             vendorFallbackName,
             h.bestName.takeIf { it.isNotBlank() }
         ).firstOrNull().orEmpty()
@@ -186,7 +204,18 @@ object HostClassifier {
             )
         val isLgAppliance = Regex("lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\\bhvac\\b|daikin|sensibo|tado").containsMatchIn(blob) ||
             ("lg innotek" in vendorL && listOf("webos", "smart tv", "smarttv", "oled", "qned").none { it in blob })
-        val isSmartDisplay = listOf("nest hub", "smart clock", "smart display").any { it in blob }
+        val isSmartDisplay = listOf("nest hub", "smart clock", "smart display", "echo show").any { it in blob }
+        val isChromecastTv = listOf("chromecast", "eureka dongle", "google tv", "android tv", "shield tv", "fire tv", "apple tv").any { it in blob }
+        val isSmartSpeaker = listOf(
+            "nest mini", "nest audio", "google home", "google nest", "nest wifi",
+            "echo dot", "echo pop", "echo studio", "amazon echo", "homepod", "google cast group"
+        ).any { it in blob } || (
+            "google" in vendorL &&
+                !isChromecastTv &&
+                listOf("pixel", "chromebook", "phone", "tablet", "android-").none { it in blob } &&
+                (h.castName.isNotBlank() || h.castModel.isNotBlank() || 8008 in openPorts || 8009 in openPorts || 9000 in openPorts)
+            )
+        val isDropbearNetDev = isDropbearNetDevPre
 
         val category = when {
             "onvif" in blob || h.rtspInfo.isNotBlank() || 554 in openPorts || 8554 in openPorts || 37777 in openPorts ||
@@ -207,25 +236,26 @@ object HostClassifier {
                 listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik").any { it in blob } ||
                 hasWord(blob, "router", "gateway", "udm", "ucg", "usg", "uxg", "udr") -> DeviceCategory.ROUTER_GW
             isDedicatedDns -> DeviceCategory.DNS_SERVER
-            h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() ||
-                listOf("ubiquiti", "cisco", "aruba", "tp-link", "netgear", "omada").any { it in blob } ||
+            h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() || isDropbearNetDev ||
+                listOf("ubiquiti", "mikrotik", "cisco", "aruba", "juniper", "ruckus", "zyxel", "tp-link", "netgear", "d-link", "linksys", "cambium", "meraki", "fortinet", "brocade", "omada").any { it in blob } ||
                 hasWord(blob, "switch", "unifi", "access point", "deco", "eero", "orbi") ||
                 Regex("(?<![a-z0-9])(u6-|u7-|uap-|usw-)").containsMatchIn(blob) -> DeviceCategory.SWITCH_AP
-            3260 in openPorts ||
-                listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor").any { it in blob } ||
+            (3260 in openPorts && 26000 !in openPorts) ||
+                listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor", "terramaster", "openmediavault").any { it in blob } ||
                 hasWord(blob, "nas") -> DeviceCategory.STORAGE
             isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
                 "_sonos" in mdnsL || "_heos" in mdnsL || "_spotify-connect" in mdnsL ||
-                listOf("sonos", "bose", "homepod", "soundbar", "nest mini", "nest audio", "google home", "echo dot", "bang & olufsen", "wiim", "bluesound").any { it in blob } -> DeviceCategory.AUDIO_AV
-            listOf("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest").any { it in blob } ||
+                listOf("sonos", "bose", "soundbar", "bang & olufsen", "wiim", "bluesound", "kef", "bowers").any { it in blob } -> DeviceCategory.AUDIO_AV
+            listOf("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest", "oculus").any { it in blob } ||
                 hasWord(blob, "ps4", "ps5") -> DeviceCategory.GAMING
-            isLgAppliance || isSmartDisplay || isDirigera || 6053 in openPorts || 8123 in openPorts ||
-                listOf("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp.").any { it in mdnsL } ||
-                listOf("home assistant", "dirigera", "ikea", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "aqara", "wled", "thermostat").any { it in blob } ||
+            isLgAppliance || isSmartDisplay || isSmartSpeaker || isDirigera || 6053 in openPorts || 8123 in openPorts ||
+                listOf("_hap.", "_matter.", "_matterc.", "_meshcop.", "_weave.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp.").any { it in mdnsL } ||
+                listOf("philips", "signify", "ikea", "espressif", "tuya", "shelly", "allterco", "irobot", "roborock", "aqara", "lumi", "lutron", "ecobee", "nest", "netatmo", "switchbot", "sonoff", "itead", "meross", "kasa", "nanoleaf", "govee", "lifx", "wemo").any { it in vendorL } ||
+                listOf("home assistant", "dirigera", "ikea", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "aqara", "wled", "thermostat", "smartthings", "homebridge").any { it in blob } ||
                 hasWord(blob, "hue", "matter") -> DeviceCategory.SMARTHOME
             h.castName.isNotBlank() || kdeType == "tv" || 8001 in openPorts || 8060 in openPorts || 6466 in openPorts || 6467 in openPorts ||
                 "_androidtvremote2" in mdnsL || "airplay" in blob ||
-                listOf("chromecast", "apple tv", "appletv", "roku", "fire tv", "nvidia shield", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "smart tv", "kodi").any { it in blob } ||
+                listOf("chromecast", "eureka dongle", "apple tv", "appletv", "roku", "fire tv", "nvidia shield", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "smart tv", "kodi").any { it in blob } ||
                 ("lg electronics" in vendorL) -> DeviceCategory.TV_STREAMING
             h.probeMethod == "local" || 62078 in openPorts || "_apple-mobdev2" in mdnsL ||
                 listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android").any { it in blob } ||
@@ -263,7 +293,6 @@ object HostClassifier {
             }
         }
 
-        val sshBannerL = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()
         val summaryParts = buildList {
             if (isAdguard && effectiveHints.none { "adguard" in it.lowercase() }) add("AdGuard Home (DNS)")
             if (isLgAppliance && Regex("lge_ac|lg_ac").containsMatchIn(blob)) add("LG ThinQ Air Conditioner / Heat Pump")
@@ -286,9 +315,11 @@ object HostClassifier {
             else if (effectiveHints.isNotEmpty()) add(effectiveHints.take(2).joinToString(", "))
             else if (httpTitles.isNotEmpty()) add(httpTitles.first().take(42))
             if (h.cockpitHostname.isNotBlank() && none { "Cockpit" in it }) add("Cockpit")
+            if (isDropbearNetDev && isEmpty()) add("Embedded Switch / AP")
             if ("dropbear" in sshBannerL) add("Dropbear SSH")
             else if ("debian" in sshBannerL && size < 3) add("Debian")
             else if ("ubuntu" in sshBannerL && size < 3) add("Ubuntu")
+            if (h.snmpSysDescr.isNotBlank() && isEmpty()) add(h.snmpSysDescr.take(45))
             if (h.wsddInfo.isNotBlank() && isEmpty()) add(h.wsddInfo)
             if (h.ssdpFriendly.isNotEmpty() && isEmpty()) add(h.ssdpFriendly.first().take(45))
         }.distinct().take(3)

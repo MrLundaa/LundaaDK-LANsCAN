@@ -11,6 +11,9 @@ import java.net.Inet4Address
 
 object NetworkEnv {
 
+    const val MAX_TARGET_HOSTS = 65536
+    const val LARGE_SUBNET_THRESHOLD = 1024
+
     fun detectActiveNetwork(context: Context): NetworkEnvInfo? {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
         val network = cm.activeNetwork ?: return null
@@ -111,30 +114,81 @@ object NetworkEnv {
         else -> null
     }
 
-    fun parseTargetIps(target: String): List<String> {
+    fun subnetBroadcast(env: NetworkEnvInfo?): String {
+        if (env == null || env.localIp.isBlank()) return ""
+        return try {
+            val ipInt = ipv4ToInt(env.localIp)
+            val prefix = env.prefixLen.coerceIn(16, 30)
+            val mask = -1 shl (32 - prefix)
+            intToIpv4((ipInt and mask) or mask.inv())
+        } catch (_: Exception) { "" }
+    }
+
+    fun localSlash24Range(ip: String): String = try {
+        val ipInt = ipv4ToInt(ip)
+        val net24 = ipInt and 0xFFFFFF00.toInt()
+        "${intToIpv4(net24 + 1)}-${intToIpv4(net24 + 254)}"
+    } catch (_: Exception) { "" }
+
+    /** O(1) host count estimate for UI badges & large-subnet warnings (no giant list allocation). */
+    fun countTargetIps(target: String): Int {
+        val cleaned = target.trim()
+        if (cleaned.isEmpty()) return 0
+        var total = 0L
+        for (part in cleaned.split(Regex("[,;\\s]+"))) {
+            val tok = part.trim()
+            if (tok.isEmpty()) continue
+            try {
+                total += when {
+                    "/" in tok -> {
+                        val (base, prefStr) = tok.split("/", limit = 2)
+                        ipv4ToInt(base)
+                        val prefix = prefStr.toIntOrNull() ?: continue
+                        if (prefix !in 16..32) continue
+                        if (prefix == 32) 1L else ((1L shl (32 - prefix)) - 2L).coerceAtLeast(1L)
+                    }
+                    "-" in tok -> {
+                        val (left, right) = tok.split("-", limit = 2)
+                        val s = ipv4ToInt(left.trim()).toLong() and 0xFFFFFFFFL
+                        val endStr = if ("." in right) right.trim() else left.trim().substringBeforeLast(".") + "." + right.trim()
+                        val e = ipv4ToInt(endStr).toLong() and 0xFFFFFFFFL
+                        if (e >= s) (e - s + 1L) else 0L
+                    }
+                    else -> {
+                        ipv4ToInt(tok)
+                        1L
+                    }
+                }
+            } catch (_: Exception) {
+                return 0
+            }
+        }
+        return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    /** Parse target into compact LongRange blocks (supports up to /16 = 65,536 addresses cleanly). */
+    fun parseTargetRanges(target: String): List<LongRange> {
         val cleaned = target.trim()
         if (cleaned.isEmpty()) return emptyList()
-        val out = LinkedHashSet<String>()
+        val ranges = mutableListOf<LongRange>()
+        var total = 0L
 
         for (part in cleaned.split(Regex("[,;\\s]+"))) {
             val tok = part.trim()
             if (tok.isEmpty()) continue
-            when {
+            val r: LongRange = when {
                 "/" in tok -> {
                     val (base, prefStr) = tok.split("/", limit = 2)
-                    val prefix = prefStr.toIntOrNull()?.coerceIn(20, 32)
+                    val prefix = prefStr.toIntOrNull()
                         ?: throw IllegalArgumentException("Invalid CIDR: $tok")
+                    if (prefix !in 16..32) {
+                        throw IllegalArgumentException("CIDR /$prefix is outside supported LAN range (/16–/32, max $MAX_TARGET_HOSTS hosts)")
+                    }
                     val ipInt = ipv4ToInt(base)
                     val mask = if (prefix == 32) -1 else (-1 shl (32 - prefix))
-                    val netInt = ipInt and mask
-                    val bcastInt = netInt or mask.inv()
-                    val count = (bcastInt.toLong() and 0xFFFFFFFFL) - (netInt.toLong() and 0xFFFFFFFFL)
-                    if (count > 4096) throw IllegalArgumentException("Range $tok exceeds 4096 hosts")
-                    if (prefix == 32) {
-                        out.add(intToIpv4(netInt))
-                    } else {
-                        for (v in (netInt + 1) until bcastInt) out.add(intToIpv4(v))
-                    }
+                    val netL = (ipInt and mask).toLong() and 0xFFFFFFFFL
+                    val bcastL = ((ipInt and mask) or mask.inv()).toLong() and 0xFFFFFFFFL
+                    if (prefix == 32) netL..netL else (netL + 1L)..(bcastL - 1L)
                 }
                 "-" in tok -> {
                     val (left, right) = tok.split("-", limit = 2)
@@ -146,17 +200,38 @@ object NetworkEnv {
                     val s = startInt.toLong() and 0xFFFFFFFFL
                     val e = endInt.toLong() and 0xFFFFFFFFL
                     if (e < s) throw IllegalArgumentException("Invalid IP range: $tok")
-                    if (e - s + 1 > 4096) throw IllegalArgumentException("Range $tok exceeds 4096 hosts")
-                    var cur = s
-                    while (cur <= e) {
-                        out.add(intToIpv4(cur.toInt()))
-                        cur++
-                    }
+                    s..e
                 }
                 else -> {
-                    ipv4ToInt(tok) // validates IPv4
-                    out.add(tok)
+                    val v = ipv4ToInt(tok).toLong() and 0xFFFFFFFFL
+                    v..v
                 }
+            }
+            val size = r.last - r.first + 1L
+            total += size
+            if (total > MAX_TARGET_HOSTS) {
+                throw IllegalArgumentException("Range $tok exceeds $MAX_TARGET_HOSTS hosts (max /16 subnet)")
+            }
+            ranges.add(r)
+        }
+        return ranges
+    }
+
+    fun ipInRanges(ip: String, ranges: List<LongRange>): Boolean {
+        if (ranges.isEmpty()) return true
+        val v = try { ipv4ToInt(ip).toLong() and 0xFFFFFFFFL } catch (_: Exception) { return false }
+        return ranges.any { v in it }
+    }
+
+    fun parseTargetIps(target: String): List<String> {
+        val ranges = parseTargetRanges(target)
+        if (ranges.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (r in ranges) {
+            var cur = r.first
+            while (cur <= r.last) {
+                out.add(intToIpv4(cur.toInt()))
+                cur++
             }
         }
         return out.toList()

@@ -1,10 +1,12 @@
 package io.github.mrlundaa.lanscan.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,10 +36,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NetworkPing
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -70,19 +75,26 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -99,6 +111,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mrlundaa.lanscan.BuildConfig
+import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
@@ -118,6 +131,8 @@ fun LanScanApp(vm: MainViewModel) {
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Settings
     var preferredDetailTab by remember { mutableIntStateOf(0) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    val appScope = rememberCoroutineScope()
 
     // Re-check network & updates whenever the user opens/resumes the app from background
     DisposableEffect(lifecycleOwner) {
@@ -139,9 +154,16 @@ fun LanScanApp(vm: MainViewModel) {
     }
 
     val riskAlertCount = state.hosts.count { it.riskLevel.order >= RiskLevel.MEDIUM.order }
+    val hasActiveHostFilters = state.searchQuery.isNotBlank() ||
+        state.categoryFilterKey != null ||
+        state.onlyWeb || state.onlySsh || state.onlyRisks || state.onlyDnsMismatch || state.onlyChanges
 
     // On phones, if a host is selected in tab 0, show dedicated Host Detail screen
     if (!isTablet && activeTab == 0 && state.selectedHost() != null) {
+        // Intercept Android system back / edge swipe-back so it returns to Hosts list instead of exiting!
+        BackHandler {
+            vm.selectHost(null)
+        }
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
@@ -176,6 +198,36 @@ fun LanScanApp(vm: MainViewModel) {
             }
         }
         return
+    }
+
+    // Intercept system back / edge swipe-back on main screens:
+    // 1) Non-default tab -> return to Hosts tab
+    // 2) Active search/filters -> clear filters
+    // 3) Clean Hosts root -> require double-back within 2.5s to prevent accidental app exit
+    BackHandler {
+        when {
+            activeTab != 0 -> activeTab = 0
+            hasActiveHostFilters -> {
+                vm.setSearchQuery("")
+                vm.setCategoryFilter(null)
+                if (state.onlyWeb) vm.toggleWeb()
+                if (state.onlySsh) vm.toggleSsh()
+                if (state.onlyRisks) vm.toggleRisks()
+                if (state.onlyDnsMismatch) vm.toggleDnsMismatch()
+                if (state.onlyChanges) vm.toggleChanges()
+            }
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2500L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    appScope.launch {
+                        snackbarHostState.showSnackbar("Swipe or press back again to exit LANsCAN")
+                    }
+                }
+            }
+        }
     }
 
     Scaffold(
@@ -400,6 +452,7 @@ fun LanScanApp(vm: MainViewModel) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HostsWorkspace(
     state: MainUiState,
@@ -409,6 +462,25 @@ private fun HostsWorkspace(
     preferredDetailTab: Int,
     onSelectHostFromList: (String) -> Unit
 ) {
+    var swipeCategoryHost by remember { mutableStateOf<HostRecord?>(null) }
+
+    swipeCategoryHost?.let { targetHost ->
+        CategoryPickerDialog(
+            host = targetHost,
+            state = state,
+            onDismiss = { swipeCategoryHost = null },
+            onSelect = { ov ->
+                vm.setHostCategory(targetHost, ov)
+                swipeCategoryHost = null
+            },
+            onCreateCustomAndAssign = { name, hex ->
+                val created = vm.addCustomCategory(name, hex)
+                if (created != null) vm.setHostCategory(targetHost, created.id)
+                swipeCategoryHost = null
+            }
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
         // ---- Top Scan Command Bar (mirrors Desktop LANsCAN) ----
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -463,6 +535,52 @@ private fun HostsWorkspace(
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
                     )
                     Text(state.progressMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                // Large Subnet Helper Banner (e.g., /16 255.255.0.0 with up to 65,534 hosts)
+                val targetHostCount = remember(state.targetRange) { NetworkEnv.countTargetIps(state.targetRange) }
+                if (targetHostCount > NetworkEnv.LARGE_SUBNET_THRESHOLD) {
+                    val local24 = remember(state.env?.localIp) {
+                        state.env?.localIp?.let { NetworkEnv.localSlash24Range(it) }.orEmpty()
+                    }
+                    Surface(
+                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (targetHostCount > NetworkEnv.MAX_TARGET_HOSTS) {
+                                        "Range exceeds max /16 (${targetHostCount} hosts)"
+                                    } else {
+                                        "Large subnet ($targetHostCount hosts) · Turbo chunked sweep"
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                )
+                                Text(
+                                    "Passive discovery & your local /24 run first, streaming live results.",
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (local24.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { vm.setTargetRange(local24) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Text("Local /24", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -650,28 +768,43 @@ private fun HostsWorkspace(
 
         // ---- Main Content: Adaptive Split-Pane on Tablets, Single List on Phones ----
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            if (filtered.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (state.hosts.isEmpty()) "Tap 'Scan' to discover devices on your network." else "No hosts match the current filters.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(24.dp)
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(if (isTablet) 1.25f else 1f).fillMaxHeight(),
-                    contentPadding = PaddingValues(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(filtered, key = { it.ip }) { host ->
-                        HostRowCard(
-                            host = host,
-                            state = state,
-                            selected = host.ip == state.selectedIp,
-                            subtleTint = state.subtleRowTint,
-                            onClick = { onSelectHostFromList(host.ip) }
+            PullToRefreshBox(
+                isRefreshing = state.scanning,
+                onRefresh = { if (!state.scanning) vm.startOrStopScan() },
+                modifier = Modifier.weight(if (isTablet) 1.25f else 1f).fillMaxHeight()
+            ) {
+                if (filtered.isEmpty()) {
+                    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (state.hosts.isEmpty()) "Pull down or tap 'Scan' to discover devices on your network." else "No hosts match the current filters.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp)
                         )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered, key = { it.ip }) { host ->
+                            SwipeableHostRowCard(
+                                host = host,
+                                state = state,
+                                selected = host.ip == state.selectedIp,
+                                subtleTint = state.subtleRowTint,
+                                onClick = { onSelectHostFromList(host.ip) },
+                                onSwipePingOrWol = {
+                                    if (host.diffStatus == DiffStatus.OFFLINE && host.mac.isNotBlank()) {
+                                        vm.sendWakeOnLan(host)
+                                    } else {
+                                        vm.runPingDiagnostics(host)
+                                        onSelectHostFromList(host.ip)
+                                    }
+                                },
+                                onSwipeCategory = { swipeCategoryHost = host }
+                            )
+                        }
                     }
                 }
             }
@@ -714,6 +847,93 @@ private fun HostsWorkspace(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableHostRowCard(
+    host: HostRecord,
+    state: MainUiState,
+    selected: Boolean,
+    subtleTint: Boolean,
+    onClick: () -> Unit,
+    onSwipePingOrWol: () -> Unit,
+    onSwipeCategory: () -> Unit
+) {
+    val isOfflineWol = host.diffStatus == DiffStatus.OFFLINE && host.mac.isNotBlank()
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onSwipePingOrWol()
+                    false // snap cleanly back
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    onSwipeCategory()
+                    false // snap cleanly back
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val dir = dismissState.dismissDirection
+            val bgColor = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> if (isOfflineWol) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                SwipeToDismissBoxValue.EndToStart -> Color(0xFF8B5CF6)
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            val align = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                SwipeToDismissBoxValue.Settled -> Alignment.Center
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(bgColor.copy(alpha = 0.22f))
+                    .padding(horizontal = 16.dp),
+                contentAlignment = align
+            ) {
+                when (dir) {
+                    SwipeToDismissBoxValue.StartToEnd -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(
+                                if (isOfflineWol) Icons.Default.PowerSettingsNew else Icons.Default.NetworkPing,
+                                contentDescription = null,
+                                tint = bgColor
+                            )
+                            Text(
+                                if (isOfflineWol) "Wake-on-LAN" else "Ping (5x)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                color = bgColor
+                            )
+                        }
+                    }
+                    SwipeToDismissBoxValue.EndToStart -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Category", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = bgColor)
+                            Icon(Icons.Default.Category, contentDescription = null, tint = bgColor)
+                        }
+                    }
+                    SwipeToDismissBoxValue.Settled -> {}
+                }
+            }
+        }
+    ) {
+        HostRowCard(
+            host = host,
+            state = state,
+            selected = selected,
+            subtleTint = subtleTint,
+            onClick = onClick
+        )
     }
 }
 

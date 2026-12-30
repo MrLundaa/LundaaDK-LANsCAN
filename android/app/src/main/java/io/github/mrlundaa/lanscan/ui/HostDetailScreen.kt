@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,11 +47,13 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -84,7 +88,12 @@ internal fun HostDetailInspector(
     val palette = LocalLanScanPalette.current
     val effCatKey = host.effectiveCategoryKey(state.validCustomIds())
     val accent = palette.categoryColorForKey(effCatKey, state.customCategories)
-    var detailTab by remember(host.ip, initialDetailTab) { mutableIntStateOf(initialDetailTab) }
+    val pagerState = rememberPagerState(initialPage = initialDetailTab.coerceIn(0, 3), pageCount = { 4 })
+    val pagerScope = rememberCoroutineScope()
+    LaunchedEffect(host.ip, initialDetailTab) {
+        val target = initialDetailTab.coerceIn(0, 3)
+        if (pagerState.currentPage != target) pagerState.scrollToPage(target)
+    }
     var labelEdit by remember(host.ip) { mutableStateOf(host.customLabel) }
     var notesEdit by remember(host.ip) { mutableStateOf(host.notes) }
     var showCategoryDialog by remember(host.ip) { mutableStateOf(false) }
@@ -117,7 +126,7 @@ internal fun HostDetailInspector(
                 Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(host.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Box(Modifier.clickable { detailTab = 1 }) {
+                        Box(Modifier.clickable { pagerScope.launch { pagerState.animateScrollToPage(1) } }) {
                             RiskPill(host.riskLevel)
                         }
                     }
@@ -165,11 +174,11 @@ internal fun HostDetailInspector(
         }
 
         // Quick Risk Summary Callout (one tap jumps directly to Security explanations)
-        if (host.securityFindings.isNotEmpty() && detailTab != 1) {
+        if (host.securityFindings.isNotEmpty() && pagerState.currentPage != 1) {
             val riskColor = palette.riskColor(host.riskLevel)
             val topFinding = host.securityFindings.first()
             Card(
-                modifier = Modifier.fillMaxWidth().clickable { detailTab = 1 },
+                modifier = Modifier.fillMaxWidth().clickable { pagerScope.launch { pagerState.animateScrollToPage(1) } },
                 colors = CardDefaults.cardColors(containerColor = riskColor.copy(alpha = 0.13f)),
                 border = BorderStroke(1.dp, riskColor.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(10.dp)
@@ -277,146 +286,155 @@ internal fun HostDetailInspector(
             }
         }
 
-        // Sub-Tabs: Ports | Security | Protocols | Notes
-        TabRow(selectedTabIndex = detailTab) {
-            Tab(selected = detailTab == 0, onClick = { detailTab = 0 }, text = { Text("Ports (${host.services.size})", fontSize = 11.sp) })
-            Tab(selected = detailTab == 1, onClick = { detailTab = 1 }, text = { Text("Security (${host.securityFindings.size})", fontSize = 11.sp) })
-            Tab(selected = detailTab == 2, onClick = { detailTab = 2 }, text = { Text("Protocols", fontSize = 11.sp) })
-            Tab(selected = detailTab == 3, onClick = { detailTab = 3 }, text = { Text("Notes", fontSize = 11.sp) })
+        // Swipeable Sub-Tabs: Ports | Security | Protocols | Notes
+        TabRow(selectedTabIndex = pagerState.currentPage) {
+            Tab(selected = pagerState.currentPage == 0, onClick = { pagerScope.launch { pagerState.animateScrollToPage(0) } }, text = { Text("Ports (${host.services.size})", fontSize = 11.sp) })
+            Tab(selected = pagerState.currentPage == 1, onClick = { pagerScope.launch { pagerState.animateScrollToPage(1) } }, text = { Text("Security (${host.securityFindings.size})", fontSize = 11.sp) })
+            Tab(selected = pagerState.currentPage == 2, onClick = { pagerScope.launch { pagerState.animateScrollToPage(2) } }, text = { Text("Protocols", fontSize = 11.sp) })
+            Tab(selected = pagerState.currentPage == 3, onClick = { pagerScope.launch { pagerState.animateScrollToPage(3) } }, text = { Text("Notes", fontSize = 11.sp) })
         }
 
-        when (detailTab) {
-            0 -> {
-                if (host.services.isEmpty()) {
-                    Text("No open TCP ports detected.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                } else {
-                    host.services.forEach { s ->
-                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp)) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(":${s.port}/${s.proto}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    if (s.serviceName.isNotBlank()) Text(s.serviceName, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                }
-                                s.http?.let { ht ->
-                                    val txt = listOf(ht.hints.joinToString(", "), ht.title, ht.server).filter { it.isNotBlank() }.joinToString(" · ")
-                                    if (txt.isNotBlank()) Text(txt, fontSize = 12.sp)
-                                }
-                                s.tls?.let { tl ->
-                                    val exp = tl.daysLeft?.let { if (it < 0) "EXPIRED ${-it}d" else "${it}d left" }.orEmpty()
-                                    Text("TLS ${tl.tlsVersion} · CN=${tl.cn.ifBlank { "—" }} · $exp", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (s.banner.isNotBlank()) {
-                                    Text(s.banner, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalPager(
+            state = pagerState,
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth()
+        ) { page ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (page) {
+                    0 -> {
+                        if (host.services.isEmpty()) {
+                            Text("No open TCP ports detected.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                        } else {
+                            host.services.forEach { s ->
+                                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp)) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(":${s.port}/${s.proto}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            if (s.serviceName.isNotBlank()) Text(s.serviceName, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        s.http?.let { ht ->
+                                            val txt = listOf(ht.hints.joinToString(", "), ht.title, ht.server).filter { it.isNotBlank() }.joinToString(" · ")
+                                            if (txt.isNotBlank()) Text(txt, fontSize = 12.sp)
+                                        }
+                                        s.tls?.let { tl ->
+                                            val exp = tl.daysLeft?.let { if (it < 0) "EXPIRED ${-it}d" else "${it}d left" }.orEmpty()
+                                            Text("TLS ${tl.tlsVersion} · CN=${tl.cn.ifBlank { "—" }} · $exp", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (s.banner.isNotBlank()) {
+                                            Text(s.banner, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
-            1 -> {
-                val rkColor = palette.riskColor(host.riskLevel)
-                Surface(
-                    color = rkColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, rkColor.copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            "Host Risk Level: ${host.riskLevel.label.uppercase()}",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp
-                        )
-                        Text(
-                            host.riskLevel.guide,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                if (host.securityFindings.isEmpty()) {
-                    Text(
-                        "No security issues detected on the scanned ports of this device.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp
-                    )
-                } else {
-                    host.securityFindings.forEach { f ->
-                        SecurityFindingCard(
-                            finding = f,
-                            hostHeader = null,
-                            initiallyExpanded = host.securityFindings.size <= 3,
-                            onInspectHost = null
-                        )
-                    }
-                }
-            }
-            2 -> {
-                val protoText = buildString {
-                    appendLine("Probe: ${host.probeMethod}  |  Deep: ${if (host.deepScanned) "Yes" else "No"}")
-                    if (host.ptr.isNotEmpty()) {
-                        appendLine("\n[Reverse DNS / PTR]")
-                        host.ptr.forEach { (k, v) -> appendLine("  $k: ${v.joinToString(", ")}") }
-                    }
-                    if (host.mdnsHosts.isNotEmpty() || host.mdnsServices.isNotEmpty() || host.mdnsTxt.isNotEmpty()) {
-                        appendLine("\n[mDNS / Bonjour]")
-                        if (host.mdnsHosts.isNotEmpty()) appendLine("  hosts: ${host.mdnsHosts.joinToString(", ")}")
-                        if (host.mdnsTxt.isNotEmpty()) {
-                            appendLine("  txt: " + host.mdnsTxt.entries.take(10).joinToString(", ") { "${it.key}=${it.value}" })
+                    1 -> {
+                        val rkColor = palette.riskColor(host.riskLevel)
+                        Surface(
+                            color = rkColor.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, rkColor.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    "Host Risk Level: ${host.riskLevel.label.uppercase()}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    host.riskLevel.guide,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        host.mdnsServices.take(10).forEach { appendLine("  • $it") }
+                        if (host.securityFindings.isEmpty()) {
+                            Text(
+                                "No security issues detected on the scanned ports of this device.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp
+                            )
+                        } else {
+                            host.securityFindings.forEach { f ->
+                                SecurityFindingCard(
+                                    finding = f,
+                                    hostHeader = null,
+                                    initiallyExpanded = host.securityFindings.size <= 3,
+                                    onInspectHost = null
+                                )
+                            }
+                        }
                     }
-                    if (host.netbiosNames.isNotEmpty()) appendLine("\n[NetBIOS]\n  ${host.netbiosNames.joinToString(", ")}")
-                    if (host.ubntHostname.isNotBlank() || host.ubntModel.isNotBlank()) {
-                        appendLine("\n[Ubiquiti Discovery]\n  ${host.ubntHostname} / ${host.ubntModel} (${host.ubntFirmware})")
+                    2 -> {
+                        val protoText = buildString {
+                            appendLine("Probe: ${host.probeMethod}  |  Deep: ${if (host.deepScanned) "Yes" else "No"}")
+                            if (host.ptr.isNotEmpty()) {
+                                appendLine("\n[Reverse DNS / PTR]")
+                                host.ptr.forEach { (k, v) -> appendLine("  $k: ${v.joinToString(", ")}") }
+                            }
+                            if (host.mdnsHosts.isNotEmpty() || host.mdnsServices.isNotEmpty() || host.mdnsTxt.isNotEmpty()) {
+                                appendLine("\n[mDNS / Bonjour]")
+                                if (host.mdnsHosts.isNotEmpty()) appendLine("  hosts: ${host.mdnsHosts.joinToString(", ")}")
+                                if (host.mdnsTxt.isNotEmpty()) {
+                                    appendLine("  txt: " + host.mdnsTxt.entries.take(10).joinToString(", ") { "${it.key}=${it.value}" })
+                                }
+                                host.mdnsServices.take(10).forEach { appendLine("  • $it") }
+                            }
+                            if (host.netbiosNames.isNotEmpty()) appendLine("\n[NetBIOS]\n  ${host.netbiosNames.joinToString(", ")}")
+                            if (host.ubntHostname.isNotBlank() || host.ubntModel.isNotBlank()) {
+                                appendLine("\n[Ubiquiti Discovery]\n  ${host.ubntHostname} / ${host.ubntModel} (${host.ubntFirmware})")
+                            }
+                            if (host.mndpInfo.isNotBlank()) appendLine("\n[MikroTik MNDP]\n  ${host.mndpInfo}")
+                            if (host.snmpSysDescr.isNotBlank()) appendLine("\n[SNMP (${host.snmpCommunity})]\n  ${host.snmpSysName}\n  ${host.snmpSysDescr}")
+                            if (host.ippModel.isNotBlank()) appendLine("\n[IPP Printer]\n  ${host.ippModel}")
+                            if (host.castName.isNotBlank() || host.castModel.isNotBlank()) appendLine("\n[Google Cast]\n  ${host.castName} (${host.castModel})")
+                            if (host.wsddInfo.isNotBlank()) appendLine("\n[WS-Discovery / ONVIF]\n  ${host.wsddInfo}")
+                            if (host.ssdpFriendly.isNotEmpty()) appendLine("\n[SSDP / UPnP]\n  ${host.ssdpFriendly.joinToString("\n  ")}")
+                            if (host.gameServer.isNotBlank()) appendLine("\n[Game Server]\n  ${host.gameServer}")
+                            if (host.rsyncModules.isNotEmpty()) appendLine("\n[rsync Modules]\n  ${host.rsyncModules.joinToString(", ")}")
+                        }
+                        Surface(tonalElevation = 2.dp, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(protoText.trim(), fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, modifier = Modifier.padding(10.dp))
+                        }
                     }
-                    if (host.mndpInfo.isNotBlank()) appendLine("\n[MikroTik MNDP]\n  ${host.mndpInfo}")
-                    if (host.snmpSysDescr.isNotBlank()) appendLine("\n[SNMP (${host.snmpCommunity})]\n  ${host.snmpSysName}\n  ${host.snmpSysDescr}")
-                    if (host.ippModel.isNotBlank()) appendLine("\n[IPP Printer]\n  ${host.ippModel}")
-                    if (host.castName.isNotBlank()) appendLine("\n[Google Cast]\n  ${host.castName} (${host.castModel})")
-                    if (host.wsddInfo.isNotBlank()) appendLine("\n[WS-Discovery / ONVIF]\n  ${host.wsddInfo}")
-                    if (host.ssdpFriendly.isNotEmpty()) appendLine("\n[SSDP / UPnP]\n  ${host.ssdpFriendly.joinToString("\n  ")}")
-                    if (host.gameServer.isNotBlank()) appendLine("\n[Game Server]\n  ${host.gameServer}")
-                }
-                Surface(tonalElevation = 2.dp, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text(protoText.trim(), fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, modifier = Modifier.padding(10.dp))
-                }
-            }
-            3 -> {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Device Category", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            if (host.categoryOverride.isBlank()) "Auto-detected: ${host.category.label}"
-                            else "Manual: ${state.categoryLabel(effCatKey)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    3 -> {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Device Category", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    if (host.categoryOverride.isBlank()) "Auto-detected: ${host.category.label}"
+                                    else "Manual: ${state.categoryLabel(effCatKey)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(onClick = { showCategoryDialog = true }) {
+                                Text("Change")
+                            }
+                        }
+                        OutlinedTextField(
+                            value = labelEdit,
+                            onValueChange = { labelEdit = it },
+                            label = { Text("Custom Name / Label") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedTextField(
+                            value = notesEdit,
+                            onValueChange = { notesEdit = it },
+                            label = { Text("Notes") },
+                            minLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(onClick = { onSaveNotes(host, labelEdit, notesEdit, host.categoryOverride) }) {
+                            Text("Save Label & Notes")
+                        }
                     }
-                    OutlinedButton(onClick = { showCategoryDialog = true }) {
-                        Text("Change")
-                    }
-                }
-                OutlinedTextField(
-                    value = labelEdit,
-                    onValueChange = { labelEdit = it },
-                    label = { Text("Custom Name / Label") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = notesEdit,
-                    onValueChange = { notesEdit = it },
-                    label = { Text("Notes") },
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(onClick = { onSaveNotes(host, labelEdit, notesEdit, host.categoryOverride) }) {
-                    Text("Save Label & Notes")
                 }
             }
         }

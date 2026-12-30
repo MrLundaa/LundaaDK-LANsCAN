@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 from .. import __app_name__, __author__, __author_url__, __copyright__, __license__, __repo_url__, __sponsor_url__, __version__
 from ..exporters import export_csv, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
-from ..network_env import detect_interfaces
+from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
 from ..storage import StorageManager
 from ..tools import send_desktop_notification, send_wake_on_lan
 from .color_utils import (
@@ -347,9 +347,10 @@ class MainWindow(QMainWindow):
 
         top_bar.addWidget(QLabel("<b>Target:</b>"))
         self.target_edit = QLineEdit()
-        self.target_edit.setPlaceholderText("192.168.1.1-192.168.1.254 or 192.168.1.0/24")
+        self.target_edit.setPlaceholderText("192.168.1.1-192.168.1.254 or 192.168.1.0/24 (supports up to /16)")
         self.target_edit.setMinimumWidth(190)
         self.target_edit.returnPressed.connect(self._on_scan_clicked)
+        self.target_edit.textChanged.connect(self._update_large_subnet_banner)
         top_bar.addWidget(self.target_edit, 1)
 
         self.profiles_btn = QToolButton()
@@ -472,6 +473,24 @@ class MainWindow(QMainWindow):
         ub_lay.addWidget(ub_details_btn)
         ub_lay.addWidget(ub_dismiss_btn)
         root.addWidget(self.update_banner)
+
+        # ---- Large Subnet Helper Banner (shown automatically for >1,024 hosts, e.g. /16 255.255.0.0) ----
+        self.large_subnet_banner = QFrame()
+        self.large_subnet_banner.setFrameShape(QFrame.Shape.StyledPanel)
+        self.large_subnet_banner.setStyleSheet(
+            "QFrame { border-left: 5px solid #f59e0b; background-color: rgba(245, 158, 11, 24); border-radius: 6px; }"
+        )
+        self.large_subnet_banner.setVisible(False)
+        ls_lay = QHBoxLayout(self.large_subnet_banner)
+        ls_lay.setContentsMargins(10, 5, 10, 5)
+        ls_lay.setSpacing(8)
+        self.large_subnet_lbl = QLabel("")
+        self.large_subnet_lbl.setWordWrap(True)
+        ls_lay.addWidget(self.large_subnet_lbl, 1)
+        self.btn_switch_local24 = QPushButton("Switch to Local /24 (254 hosts)")
+        self.btn_switch_local24.clicked.connect(self._on_switch_to_local_24)
+        ls_lay.addWidget(self.btn_switch_local24)
+        root.addWidget(self.large_subnet_banner)
 
         # ---- Row 2: Live Progress Bar ----
         self.progress_frame = QFrame()
@@ -753,6 +772,35 @@ class MainWindow(QMainWindow):
     def _current_dns_domain(self) -> str:
         info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
         return info.dns_domain if info else ""
+
+    def _update_large_subnet_banner(self) -> None:
+        target = self.target_edit.text().strip()
+        cnt = count_target_ips(target)
+        if cnt > LARGE_SUBNET_THRESHOLD:
+            info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+            has_local24 = bool(info and local_slash24_range(info.ip))
+            self.btn_switch_local24.setVisible(has_local24)
+            if cnt > MAX_TARGET_HOSTS:
+                self.large_subnet_lbl.setText(
+                    f"<b>Oversized target ({cnt:,} hosts):</b> Maximum supported LAN scan is /16 ({MAX_TARGET_HOSTS:,} addresses). "
+                    "Narrow the range or switch to your local /24."
+                )
+            else:
+                self.large_subnet_lbl.setText(
+                    f"<b>Large subnet ({cnt:,} hosts):</b> Turbo chunked discovery will run automatically "
+                    "(passive discovery + local /24 prioritized first, streaming live results)."
+                )
+            self.large_subnet_banner.setVisible(True)
+        else:
+            self.large_subnet_banner.setVisible(False)
+
+    def _on_switch_to_local_24(self) -> None:
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        if not info:
+            return
+        r24 = local_slash24_range(info.ip)
+        if r24:
+            self.target_edit.setText(r24)
 
     def _refresh_all_views(self) -> None:
         self._refresh_category_chips()

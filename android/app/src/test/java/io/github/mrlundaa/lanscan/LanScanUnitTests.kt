@@ -33,9 +33,20 @@ class LanScanUnitTests {
         NetworkEnv.parseTargetIps("10.10.0.20-10.10.0.10")
     }
 
+    @Test
+    fun parseTargetIps_supportsSlash16LargeSubnetAndCountsFast() {
+        assertEquals(65534, NetworkEnv.countTargetIps("10.10.0.0/16"))
+        assertEquals("10.10.42.1-10.10.42.254", NetworkEnv.localSlash24Range("10.10.42.19"))
+        val ranges = NetworkEnv.parseTargetRanges("10.10.0.0/16")
+        assertEquals(1, ranges.size)
+        assertEquals(65534L, ranges.first().last - ranges.first().first + 1L)
+        assertTrue(NetworkEnv.ipInRanges("10.10.200.5", ranges))
+        assertFalse(NetworkEnv.ipInRanges("10.11.0.1", ranges))
+    }
+
     @Test(expected = IllegalArgumentException::class)
-    fun parseTargetIps_rejectsOversizedRange() {
-        NetworkEnv.parseTargetIps("10.10.0.1-10.10.25.254")
+    fun parseTargetIps_rejectsOversizedRangeBeyondSlash16() {
+        NetworkEnv.parseTargetIps("10.10.0.0/15")
     }
 
     @Test
@@ -226,5 +237,84 @@ class LanScanUnitTests {
             gatewayIp = "10.10.0.1"
         )
         assertEquals(DeviceCategory.SMARTHOME, dirigera.category)
+
+        // 7) Google Home Mini, Nest Mini & Nest Audio -> Smart Home (NOT Audio & AV!)
+        val homeMini = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.51",
+                vendor = "Google, Inc.",
+                castName = "Spisestue Home",
+                castModel = "Google Home Mini",
+                services = listOf(ServiceInfo(port = 8008), ServiceInfo(port = 8009))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, homeMini.category)
+        assertTrue(homeMini.summary.contains("Google Home Mini"))
+
+        val nestMini = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.52",
+                vendor = "Google, Inc.",
+                castName = "Saras Værelse",
+                castModel = "Google Nest Mini"
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, nestMini.category)
+
+        // Chromecast stays in TV & Streaming
+        val chromecast = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.158",
+                vendor = "Google, Inc.",
+                castName = "TV Soveværelse",
+                castModel = "Chromecast"
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.TV_STREAMING, chromecast.category)
+
+        // 8) UniFi / Managed Switch running Dropbear SSH on port 22 with NO MAC on Android 11+ -> Switch/AP (NOT Server!)
+        val dropbearSwitch = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.2",
+                services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-dropbear"))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SWITCH_AP, dropbearSwitch.category)
+        assertEquals("Managed Switch / AP", dropbearSwitch.bestName)
+        assertTrue(dropbearSwitch.summary.contains("Dropbear SSH"))
+
+        // 9) Linux Debian LXC with OpenSSH on port 22 only -> still Server!
+        val debianVm = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.91",
+                services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SERVER, debianVm.category)
+    }
+
+    @Test
+    fun protocolProbes_parsesUbntTlvsAndSnmpEnterpriseOids() {
+        assertEquals("Ubiquiti Inc.", ProtocolProbes.enterpriseVendorFromOid("1.3.6.1.4.1.41112.1.6"))
+        assertEquals("Cisco Systems", ProtocolProbes.enterpriseVendorFromOid("1.3.6.1.4.1.9.1.222"))
+        assertEquals("Synology", ProtocolProbes.enterpriseVendorFromOid("1.3.6.1.4.1.6574.1"))
+
+        // Build synthetic UBNT v1 packet with TLV 0x01 (MAC), 0x0b (hostname), 0x15 (model_id)
+        val macBytes = byteArrayOf(0x68, 0xD7.toByte(), 0x9A.toByte(), 0x4D, 0xF1.toByte(), 0x7E)
+        val hostBytes = "USW-Lite-8".toByteArray()
+        val modelBytes = "USL8P".toByteArray()
+        val pkt = byteArrayOf(0x01, 0x00, 0x00, 0x00) +
+            byteArrayOf(0x01, 0x00, 0x06) + macBytes +
+            byteArrayOf(0x0b, 0x00, hostBytes.size.toByte()) + hostBytes +
+            byteArrayOf(0x15, 0x00, modelBytes.size.toByte()) + modelBytes
+        val parsed = ProtocolProbes.parseUbntPacket(pkt, pkt.size)
+        assertEquals("USW-Lite-8", parsed?.hostname)
+        assertEquals("USL8P", parsed?.model)
+        assertEquals("68:d7:9a:4d:f1:7e", parsed?.mac)
     }
 }

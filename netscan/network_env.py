@@ -30,6 +30,55 @@ def _run_cmd(cmd: list[str], timeout: float = 4.0) -> str:
         return ""
 
 
+MAX_TARGET_HOSTS = 65536
+LARGE_SUBNET_THRESHOLD = 1024
+
+
+def local_slash24_range(ip: str) -> str:
+    """Return the enclosing /24 usable host range (e.g. '10.10.0.1-10.10.0.254') for quick local scanning."""
+    try:
+        net = ipaddress.IPv4Network(f"{ip.strip()}/24", strict=False)
+        return f"{net.network_address + 1}-{net.broadcast_address - 1}"
+    except ValueError:
+        return ""
+
+
+def count_target_ips(target: str) -> int:
+    """Fast O(1) host count estimate for UI badges & large-subnet warnings (no giant list allocation)."""
+    target = target.strip()
+    if not target:
+        return 0
+    total = 0
+    for part in re.split(r"[,;\s]+", target):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            if "/" in part:
+                net = ipaddress.IPv4Network(part, strict=False)
+                total += max(1, net.num_addresses - 2) if net.num_addresses > 2 else net.num_addresses
+            elif "-" in part:
+                left, right = part.split("-", 1)
+                start_ip = ipaddress.IPv4Address(left.strip())
+                if "." in right:
+                    end_ip = ipaddress.IPv4Address(right.strip())
+                else:
+                    prefix = ".".join(left.strip().split(".")[:3])
+                    end_ip = ipaddress.IPv4Address(f"{prefix}.{right.strip()}")
+                if int(end_ip) >= int(start_ip):
+                    total += int(end_ip) - int(start_ip) + 1
+            else:
+                ipaddress.IPv4Address(part)
+                total += 1
+        except ValueError:
+            return 0
+    return total
+
+
+def _range_str_for_network(net: ipaddress.IPv4Network) -> str:
+    if net.num_addresses > 2:
+        return f"{net.network_address + 1}-{net.broadcast_address - 1}"
+    return str(net)
 def get_local_hostname() -> str:
     try:
         return socket.gethostname()
@@ -140,8 +189,7 @@ def _detect_interfaces_linux() -> list[NetworkInterfaceInfo]:
             try:
                 iface_ip = ipaddress.IPv4Interface(token)
                 net = iface_ip.network
-                hosts = list(net.hosts())
-                range_str = f"{hosts[0]}-{hosts[-1]}" if hosts else str(net)
+                range_str = _range_str_for_network(net)
                 dns_servers, dns_domain = get_dns_info(iface)
                 gw = gateways.get(iface, "")
                 results.append(
@@ -200,8 +248,7 @@ def _detect_interfaces_windows() -> list[NetworkInterfaceInfo]:
                     continue
                 iface_ip = ipaddress.IPv4Interface(f"{ip}/{prefix}")
                 net = iface_ip.network
-                hosts = list(net.hosts())
-                range_str = f"{hosts[0]}-{hosts[-1]}" if hosts else str(net)
+                range_str = _range_str_for_network(net)
                 dns_raw = it.get("DNS") or []
                 if isinstance(dns_raw, str):
                     dns_raw = [dns_raw]
@@ -282,8 +329,8 @@ def parse_target_ips(target: str) -> list[str]:
             continue
         if "/" in part:
             net = ipaddress.IPv4Network(part, strict=False)
-            if net.num_addresses > 4096:
-                raise ValueError(f"Range {part} has {net.num_addresses} addresses (max 4096 for LAN scan).")
+            if net.num_addresses > MAX_TARGET_HOSTS:
+                raise ValueError(f"Range {part} has {net.num_addresses} addresses (max {MAX_TARGET_HOSTS} / /16 for LAN scan).")
             for h in net.hosts():
                 add_ip(str(h))
         elif "-" in part:
@@ -298,12 +345,14 @@ def parse_target_ips(target: str) -> list[str]:
             if int(end_ip) < int(start_ip):
                 raise ValueError(f"Invalid IP range: {part} (end < start).")
             count = int(end_ip) - int(start_ip) + 1
-            if count > 4096:
-                raise ValueError(f"Range {part} has {count} addresses (max 4096 for LAN scan).")
+            if count > MAX_TARGET_HOSTS:
+                raise ValueError(f"Range {part} has {count} addresses (max {MAX_TARGET_HOSTS} / /16 for LAN scan).")
             for val in range(int(start_ip), int(end_ip) + 1):
                 add_ip(str(ipaddress.IPv4Address(val)))
         else:
             addr = ipaddress.IPv4Address(part)
             add_ip(str(addr))
+        if len(ips) > MAX_TARGET_HOSTS:
+            raise ValueError(f"Combined target exceeds {MAX_TARGET_HOSTS} addresses (max /16 for LAN scan).")
 
     return ips

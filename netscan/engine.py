@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .classifier import MAIL_PORTS, enrich_host_classification
 from .models import HostRecord, ScanConfig, ServiceInfo
-from .network_env import parse_target_ips
+from .network_env import LARGE_SUBNET_THRESHOLD, parse_target_ips
 from .probes import (
     check_unauth_services,
     discover_mdns_zeroconf,
@@ -608,15 +608,16 @@ class NetworkScanner:
             return results
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.settimeout(1.8)
+        sock.settimeout(0.4)
         packets = [b"\x01\x00\x00\x00", b"\x02\x06\x00\x00"]
         try:
             for pkt in packets:
-                try:
-                    sock.sendto(pkt, ("255.255.255.255", 10001))
-                except Exception:
-                    pass
-                for ip in ips:
+                for bcast in ("255.255.255.255", "233.89.188.1"):
+                    try:
+                        sock.sendto(pkt, (bcast, 10001))
+                    except Exception:
+                        pass
+                for ip in ips[:512]:
                     try:
                         sock.sendto(pkt, (ip, 10001))
                     except Exception:
@@ -635,7 +636,11 @@ class NetworkScanner:
                         l = struct.unpack("!H", data[pos + 1:pos + 3])[0]
                         val = data[pos + 3:pos + 3 + l]
                         pos += 3 + l
-                        if t == 0x03:
+                        if t == 0x01 and l == 6 and not info.get("mac"):
+                            info["mac"] = ":".join(f"{b:02x}" for b in val)
+                        elif t == 0x02 and l == 10 and not info.get("mac"):
+                            info["mac"] = ":".join(f"{b:02x}" for b in val[:6])
+                        elif t == 0x03:
                             info["firmware"] = val.decode("utf-8", errors="ignore").strip("\x00")
                         elif t == 0x0b:
                             info["hostname"] = val.decode("utf-8", errors="ignore").strip("\x00")
@@ -652,7 +657,7 @@ class NetworkScanner:
                     if info:
                         results[ip] = info
                 except socket.timeout:
-                    break
+                    continue
         except Exception:
             pass
         finally:
@@ -730,27 +735,49 @@ class NetworkScanner:
         elif not self.cancelled:
             info["netbios"] = probe_netbios_udp(ip)
 
-        # Google Cast / Chromecast on :8008
+        # Google Cast / Chromecast on :8008 / :8443 (merges eureka_info?options=detail + SSDP fallback)
         if not self.cancelled:
+            cast_name = cast_model = cast_mfg = ""
+            has_8008 = False
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(0.35)
+            s.settimeout(0.3)
             try:
-                if s.connect_ex((ip, 8008)) == 0:
-                    s.close()
-                    with urllib.request.urlopen(f"http://{ip}:8008/setup/eureka_info", timeout=1.8) as r:
-                        data = json.loads(r.read().decode("utf-8", errors="ignore"))
-                        info["cast"] = {
-                            "name": data.get("name"),
-                            "model": data.get("detail", {}).get("model_name") or data.get("model_name"),
-                            "manufacturer": data.get("detail", {}).get("manufacturer"),
-                        }
-                else:
-                    s.close()
+                has_8008 = (s.connect_ex((ip, 8008)) == 0)
             except Exception:
-                try:
-                    s.close()
-                except Exception:
-                    pass
+                pass
+            finally:
+                s.close()
+            if has_8008:
+                for url in (f"http://{ip}:8008/setup/eureka_info?options=detail", f"http://{ip}:8008/setup/eureka_info"):
+                    if cast_name and cast_model:
+                        break
+                    try:
+                        with urllib.request.urlopen(url, timeout=1.5) as r:
+                            data = json.loads(r.read().decode("utf-8", errors="ignore"))
+                            cast_name = cast_name or data.get("name") or ""
+                            det = data.get("detail") if isinstance(data.get("detail"), dict) else {}
+                            dinf = data.get("device_info") if isinstance(data.get("device_info"), dict) else {}
+                            cast_model = cast_model or det.get("model_name") or dinf.get("model_name") or data.get("model_name") or ""
+                            cast_mfg = cast_mfg or det.get("manufacturer") or dinf.get("manufacturer") or ""
+                    except Exception:
+                        pass
+                if not cast_model:
+                    try:
+                        with urllib.request.urlopen(f"http://{ip}:8008/ssdp/device-desc.xml", timeout=1.2) as r:
+                            xml_t = r.read(16384).decode("utf-8", errors="ignore")
+                            m_fn = re.search(r"<friendlyName>([^<]+)</friendlyName>", xml_t, re.I)
+                            m_md = re.search(r"<modelName>([^<]+)</modelName>", xml_t, re.I)
+                            m_mf = re.search(r"<manufacturer>([^<]+)</manufacturer>", xml_t, re.I)
+                            if m_fn and not cast_name:
+                                cast_name = m_fn.group(1).strip()
+                            if m_md:
+                                cast_model = m_md.group(1).strip()
+                            if m_mf and not cast_mfg:
+                                cast_mfg = m_mf.group(1).strip()
+                    except Exception:
+                        pass
+                if cast_name or cast_model:
+                    info["cast"] = {"name": cast_name, "model": cast_model, "manufacturer": cast_mfg}
 
         # Pure-Python SNMP v2c quick check (UDP 161)
         if not self.cancelled:
@@ -1251,6 +1278,121 @@ class NetworkScanner:
     def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         enrich_host_classification(host, gateway_ip=gateway_ip)
 
+    def _run_large_subnet_sweep(
+        self,
+        ips: list[str],
+        local_ip: str,
+        gateway_ip: str,
+        on_chunk_hits: Callable[[dict[str, tuple[bool, str, float | None, int | None]], int, int], None],
+    ) -> dict[str, tuple[bool, str, float | None, int | None]]:
+        """High-speed chunked streaming host discovery for massive subnets (/16–/21, >1,024 hosts).
+        Prioritizes local /24 and gateway /24 first, uses fast nmap -sn when installed (or high-concurrency
+        adaptive TCP/ICMP sweep otherwise), and streams live hosts chunk-by-chunk."""
+        local_prefix = ".".join(local_ip.split(".")[:3]) if local_ip else ""
+        gw_prefix = ".".join(gateway_ip.split(".")[:3]) if gateway_ip else ""
+
+        # Group into /22-sized chunks (1024 IPs) or /24 blocks for priority ordering
+        by_24: dict[str, list[str]] = {}
+        for ip in ips:
+            p24 = ".".join(ip.split(".")[:3])
+            by_24.setdefault(p24, []).append(ip)
+
+        priority_24s: list[list[str]] = []
+        other_ips: list[str] = []
+        for p24, grp in by_24.items():
+            if p24 in (local_prefix, gw_prefix) and p24:
+                priority_24s.append(grp)
+            else:
+                other_ips.extend(grp)
+
+        chunks: list[list[str]] = list(priority_24s)
+        chunk_size = 1024
+        for i in range(0, len(other_ips), chunk_size):
+            chunks.append(other_ips[i:i + chunk_size])
+
+        probe_res: dict[str, tuple[bool, str, float | None, int | None]] = {}
+        nmap_bin = find_nmap_bin()
+        total_chunks = len(chunks)
+
+        def fast_probe_one(ip: str) -> tuple[str, bool, str, float | None, int | None]:
+            if self.cancelled:
+                return (ip, False, "", None, None)
+            if ip == local_ip:
+                return (ip, True, "local", 0.0, 64)
+            refused = {111, 10061}
+            for port in (80, 443, 22, 445):
+                if self.cancelled:
+                    return (ip, False, "", None, None)
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.12)
+                t0 = time.monotonic()
+                try:
+                    err = s.connect_ex((ip, port))
+                    if err == 0 or err in refused:
+                        return (ip, True, f"tcp:{port}:{'open' if err == 0 else 'refused'}", round((time.monotonic() - t0) * 1000.0, 2), None)
+                except Exception:
+                    pass
+                finally:
+                    s.close()
+            return (ip, False, "", None, None)
+
+        for idx, chunk in enumerate(chunks, start=1):
+            if self.cancelled:
+                break
+            chunk_hits: dict[str, tuple[bool, str, float | None, int | None]] = {}
+            if local_ip in chunk:
+                chunk_hits[local_ip] = (True, "local", 0.0, 64)
+
+            if nmap_bin:
+                fd, xml_path = tempfile.mkstemp(prefix="lanscan_sn_", suffix=".xml")
+                os.close(fd)
+                try:
+                    # Group contiguous chunk as start-end range if possible to keep CLI args compact
+                    target_arg = f"{chunk[0]}-{chunk[-1]}" if len(chunk) > 16 else " ".join(chunk)
+                    cmd = [
+                        nmap_bin, "-sn", "-n", "-T4",
+                        "--min-rate", "2500", "--max-retries", "1", "--host-timeout", "1500ms",
+                        "-PS80,443,22,445,3389,8080,8008", "-PA80,443",
+                        "-oX", xml_path,
+                    ] + ([target_arg] if len(chunk) > 16 else chunk)
+                    self._run_subprocess(cmd, timeout=45.0)
+                    if os.path.exists(xml_path) and os.path.getsize(xml_path) > 0:
+                        tree = ET.parse(xml_path)
+                        for h_el in tree.getroot().findall("host"):
+                            st_el = h_el.find("status")
+                            if st_el is None or st_el.attrib.get("state") != "up":
+                                continue
+                            addr_el = h_el.find("address[@addrtype='ipv4']")
+                            if addr_el is None:
+                                continue
+                            ip = addr_el.attrib["addr"]
+                            times_el = h_el.find("times")
+                            rtt = None
+                            if times_el is not None and times_el.attrib.get("srtt"):
+                                try:
+                                    rtt = round(int(times_el.attrib["srtt"]) / 1000.0, 2)
+                                except ValueError:
+                                    pass
+                            reason = st_el.attrib.get("reason", "nmap-sn")
+                            chunk_hits[ip] = (True, reason, rtt, None)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        os.remove(xml_path)
+                    except OSError:
+                        pass
+            else:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=192) as ex:
+                    for ip, alive, how, rtt, ttl in ex.map(fast_probe_one, chunk):
+                        if alive:
+                            chunk_hits[ip] = (alive, how, rtt, ttl)
+
+            probe_res.update(chunk_hits)
+            on_chunk_hits(chunk_hits, idx, total_chunks)
+
+        return probe_res
+
     # ------------------------------------------------------------------
     # Full Scan Pipeline
     # ------------------------------------------------------------------
@@ -1275,11 +1417,12 @@ class NetworkScanner:
         if not ips:
             raise ValueError("No valid IP addresses in target range.")
         target_set = set(ips)
+        is_large_subnet = len(ips) > LARGE_SUBNET_THRESHOLD
         use_priv = bool(config.privileged or config.mode == "aggressive")
         priv_data: dict[str, Any] | None = None
 
         # ---- Optional Single-Auth Privileged Bundle (ARP + SYN + OS + UDP) ----
-        if use_priv and not self.cancelled:
+        if use_priv and not self.cancelled and not is_large_subnet:
             port_spec = config.deep_port_range if config.mode == "deep" else ",".join(str(p) for p in HOMELAB_PORTS)
             emit_progress(5, "Privileged mode: requesting elevation (pkexec) for ARP sweep, SYN, OS FP & UDP...")
             priv_data = self._run_privileged_bundle(
@@ -1294,21 +1437,56 @@ class NetworkScanner:
             if priv_data is None and not self.cancelled:
                 emit_progress(8, "Elevation skipped/cancelled — falling back to standard rootless scan...")
 
-        # ---- Phase 1: Ping (RTT/TTL) + TCP + ARP + IPv6 ----
-        emit_progress(12, f"Phase 1/4: Sweeping {len(ips)} IPs (ICMP RTT/TTL + TCP + ARP + IPv6)...")
+        # ---- Phase 1: Ping (RTT/TTL) + TCP + ARP + IPv6 (Adaptive Turbo Sweep for >1,024 IPs / /16!) ----
         probe_res: dict[str, tuple[bool, str, float | None, int | None]] = {}
-        completed = 0
-        with concurrent.futures.ThreadPoolExecutor(max_workers=config.max_workers) as ex:
-            futs = {ex.submit(self._probe_ip, ip, config.local_ip, config.ping_timeout_sec): ip for ip in ips}
-            for fut in concurrent.futures.as_completed(futs):
-                if self.cancelled:
-                    break
-                ip, alive, how, rtt, ttl = fut.result()
-                probe_res[ip] = (alive, how, rtt, ttl)
-                completed += 1
-                if completed % 30 == 0 or completed == len(ips):
-                    pct = 12 + int((completed / len(ips)) * 20)
-                    emit_progress(pct, f"Phase 1/4: Probed {completed}/{len(ips)} IPs...")
+        hosts: dict[str, HostRecord] = {}
+
+        if is_large_subnet:
+            emit_progress(8, f"Phase 1/4: Large subnet ({len(ips):,} IPs) — starting instant passive + prioritized chunked sweep...")
+            arp_pre = self._get_arp_table(target_set, config.interface)
+            for aip, ainfo in arp_pre.items():
+                if ainfo.get("mac") and ainfo.get("state") not in ("FAILED", "INCOMPLETE"):
+                    rec = HostRecord(
+                        ip=aip, alive_probe=False, probe_method="arp", arp_state=ainfo.get("state", ""),
+                        mac=ainfo["mac"], vendor=lookup_vendor(ainfo["mac"], self.oui),
+                    )
+                    self.enrich_host_classification(rec, gateway_ip=config.gateway_ip)
+                    hosts[aip] = rec
+            if hosts:
+                emit_hosts(hosts)
+
+            def _on_chunk(chunk_hits: dict[str, tuple[bool, str, float | None, int | None]], idx: int, total: int) -> None:
+                changed = False
+                for hip, (alive, how, rtt, ttl) in chunk_hits.items():
+                    if hip not in hosts:
+                        rec = HostRecord(
+                            ip=hip, alive_probe=alive, probe_method=how,
+                            local_hostname=config.local_hostname if hip == config.local_ip else "",
+                            mac=config.local_mac if hip == config.local_ip else "",
+                            rtt_ms=rtt, ttl=ttl,
+                        )
+                        hosts[hip] = rec
+                        changed = True
+                pct = 10 + int((idx / max(total, 1)) * 24)
+                emit_progress(pct, f"Phase 1/4: Large-subnet sweep — chunk {idx}/{total} ({len(hosts)} active hosts found)...")
+                if changed:
+                    emit_hosts(hosts)
+
+            probe_res = self._run_large_subnet_sweep(ips, config.local_ip, config.gateway_ip, _on_chunk)
+        else:
+            emit_progress(12, f"Phase 1/4: Sweeping {len(ips)} IPs (ICMP RTT/TTL + TCP + ARP + IPv6)...")
+            completed = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=config.max_workers) as ex:
+                futs = {ex.submit(self._probe_ip, ip, config.local_ip, config.ping_timeout_sec): ip for ip in ips}
+                for fut in concurrent.futures.as_completed(futs):
+                    if self.cancelled:
+                        break
+                    ip, alive, how, rtt, ttl = fut.result()
+                    probe_res[ip] = (alive, how, rtt, ttl)
+                    completed += 1
+                    if completed % 30 == 0 or completed == len(ips):
+                        pct = 12 + int((completed / len(ips)) * 20)
+                        emit_progress(pct, f"Phase 1/4: Probed {completed}/{len(ips)} IPs...")
 
         if self.cancelled:
             return []
@@ -1327,8 +1505,13 @@ class NetworkScanner:
             time.sleep(0.4)
             arp = self._get_arp_table(target_set, config.interface)
 
-        hosts: dict[str, HostRecord] = {}
-        for ip in ips:
+        hosts = {}
+        active_candidates = (
+            set(probe_res.keys()) | set(arp.keys()) | set(priv_arp.keys()) | ({config.local_ip} if config.local_ip in target_set else set())
+        ) if is_large_subnet else ips
+        for ip in active_candidates:
+            if ip not in target_set:
+                continue
             alive, how, rtt, ttl = probe_res.get(ip, (False, "", None, None))
             a = arp.get(ip, {})
             mac = config.local_mac if ip == config.local_ip else (priv_arp.get(ip) or a.get("mac", ""))
@@ -1346,7 +1529,7 @@ class NetworkScanner:
                     ttl=ttl,
                     ipv6_addrs=ipv6_by_mac.get(mac.lower(), []) if mac else [],
                 )
-                self.enrich_host_classification(rec)
+                self.enrich_host_classification(rec, gateway_ip=config.gateway_ip)
                 hosts[ip] = rec
 
         emit_hosts(hosts)

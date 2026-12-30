@@ -174,6 +174,7 @@ data class TlsCertInfo(
     val cn: String = "",
     val sans: List<String> = emptyList(),
     val issuer: String = "",
+    val organization: String = "",
     val notAfter: String = "",
     val daysLeft: Int? = null,
     val selfSigned: Boolean = false,
