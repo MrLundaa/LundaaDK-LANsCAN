@@ -3,9 +3,11 @@ package io.github.mrlundaa.lanscan.engine
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import io.github.mrlundaa.lanscan.model.NetworkEnvInfo
 import java.net.Inet4Address
-import java.net.InetAddress
 
 object NetworkEnv {
 
@@ -39,10 +41,49 @@ object NetworkEnv {
             .distinct()
 
         val domain = lp.domains?.split(",", " ")?.firstOrNull { it.isNotBlank() }?.trim() ?: "lan"
-        val ifaceName = lp.interfaceName ?: when {
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+        val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val isEth = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        val transportType = when {
+            isWifi -> "Wi-Fi"
+            isEth -> "Ethernet"
             else -> "LAN"
+        }
+        val ifaceName = lp.interfaceName ?: transportType
+
+        var rssi: Int? = null
+        var linkSpeed: Int? = null
+        var freq: Int? = null
+        var channel: Int? = null
+        var wifiStd = ""
+
+        if (isWifi) {
+            try {
+                val wifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    (caps?.transportInfo as? WifiInfo)
+                        ?: @Suppress("DEPRECATION") (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
+                } else {
+                    @Suppress("DEPRECATION")
+                    (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
+                }
+                if (wifiInfo != null) {
+                    if (wifiInfo.rssi in -120..-1) rssi = wifiInfo.rssi
+                    if (wifiInfo.linkSpeed > 0) linkSpeed = wifiInfo.linkSpeed
+                    if (wifiInfo.frequency > 2000) {
+                        freq = wifiInfo.frequency
+                        channel = frequencyToChannel(wifiInfo.frequency)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        wifiStd = when (wifiInfo.wifiStandard) {
+                            4 -> "Wi-Fi 4 (802.11n)"
+                            5 -> "Wi-Fi 5 (802.11ac)"
+                            6 -> "Wi-Fi 6 (802.11ax)"
+                            7 -> "Wi-Fi 6E / 7"
+                            8 -> "Wi-Fi 7 (802.11be)"
+                            else -> ""
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
         }
 
         return NetworkEnvInfo(
@@ -52,8 +93,22 @@ object NetworkEnv {
             rangeStr = rangeStr,
             gatewayIp = gateway,
             dnsServers = dnsServers,
-            dnsDomain = domain
+            dnsDomain = domain,
+            transportType = transportType,
+            wifiRssiDbm = rssi,
+            wifiLinkSpeedMbps = linkSpeed,
+            wifiFrequencyMhz = freq,
+            wifiChannel = channel,
+            wifiStandard = wifiStd
         )
+    }
+
+    private fun frequencyToChannel(freqMhz: Int): Int? = when {
+        freqMhz == 2484 -> 14
+        freqMhz in 2412..2472 -> (freqMhz - 2407) / 5
+        freqMhz in 5170..5825 -> (freqMhz - 5000) / 5
+        freqMhz in 5955..7115 -> (freqMhz - 5950) / 5
+        else -> null
     }
 
     fun parseTargetIps(target: String): List<String> {

@@ -1,6 +1,7 @@
 package io.github.mrlundaa.lanscan.engine
 
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
+import io.github.mrlundaa.lanscan.model.PingResult
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.TlsCertInfo
@@ -11,6 +12,7 @@ import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
 import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
@@ -103,6 +105,146 @@ object ProtocolProbes {
     // ------------------------------------------------------------------
     // Multicast / Broadcast Discovery
     // ------------------------------------------------------------------
+    /**
+     * Pure-Kotlin mDNS / Bonjour multicast discovery (224.0.0.251:5353).
+     * Returns Map<ip, Pair<hostnames, serviceLabels>> for Apple, Smart Home, Audio, TV, Printer & Server devices.
+     */
+    fun discoverMdns(targetSet: Set<String>): Map<String, Pair<List<String>, List<String>>> {
+        val hostnamesByIp = mutableMapOf<String, MutableSet<String>>()
+        val servicesByIp = mutableMapOf<String, MutableSet<String>>()
+        val types = listOf(
+            "_googlecast._tcp.local",
+            "_airplay._tcp.local",
+            "_raop._tcp.local",
+            "_apple-mobdev2._tcp.local",
+            "_companion-link._tcp.local",
+            "_hap._tcp.local",
+            "_matter._tcp.local",
+            "_ipp._tcp.local",
+            "_printer._tcp.local",
+            "_sonos._tcp.local",
+            "_heos._tcp.local",
+            "_spotify-connect._tcp.local",
+            "_esphomelib._tcp.local",
+            "_home-assistant._tcp.local",
+            "_androidtvremote2._tcp.local",
+            "_smb._tcp.local",
+            "_ssh._tcp.local",
+            "_http._tcp.local",
+            "_workstation._tcp.local"
+        )
+        var sock: MulticastSocket? = null
+        try {
+            val group = InetAddress.getByName("224.0.0.251")
+            sock = MulticastSocket().apply {
+                soTimeout = 450
+                timeToLive = 2
+            }
+            // Send queries in small batches (5 questions per packet)
+            for (batch in types.chunked(5)) {
+                val bo = ByteArrayOutputStream()
+                bo.write(byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, batch.size.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                for (t in batch) {
+                    for (lbl in t.split(".")) {
+                        val b = lbl.toByteArray(Charsets.UTF_8)
+                        bo.write(b.size)
+                        bo.write(b)
+                    }
+                    bo.write(byteArrayOf(0x00, 0x00, 0x0C, 0x80.toByte(), 0x01)) // PTR, QU=1, IN
+                }
+                val pkt = bo.toByteArray()
+                try { sock.send(DatagramPacket(pkt, pkt.size, group, 5353)) } catch (_: Exception) {}
+            }
+
+            val end = System.currentTimeMillis() + 2100
+            val buf = ByteArray(4096)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val srcIp = pkt.address.hostAddress ?: continue
+                    if (targetSet.isNotEmpty() && srcIp !in targetSet) continue
+                    parseMdnsPacket(pkt.data, pkt.length, srcIp, hostnamesByIp, servicesByIp)
+                } catch (_: Exception) {
+                    // timeout tick — keep listening until window expires
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { sock?.close() } catch (_: Exception) {}
+        }
+
+        val allIps = hostnamesByIp.keys + servicesByIp.keys
+        return allIps.associateWith { ip ->
+            hostnamesByIp[ip].orEmpty().toList() to servicesByIp[ip].orEmpty().toList()
+        }
+    }
+
+    private fun parseMdnsPacket(
+        data: ByteArray,
+        len: Int,
+        srcIp: String,
+        hostnamesByIp: MutableMap<String, MutableSet<String>>,
+        servicesByIp: MutableMap<String, MutableSet<String>>
+    ) {
+        if (len < 12) return
+        val qdCount = ((data[4].toInt() and 0xFF) shl 8) or (data[5].toInt() and 0xFF)
+        val anCount = ((data[6].toInt() and 0xFF) shl 8) or (data[7].toInt() and 0xFF)
+        val nsCount = ((data[8].toInt() and 0xFF) shl 8) or (data[9].toInt() and 0xFF)
+        val arCount = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
+        var pos = 12
+
+        fun skipName(): String {
+            val decoded = decodeDnsName(data, pos, len)
+            while (pos < len) {
+                val c = data[pos].toInt() and 0xFF
+                if (c == 0) { pos++; break }
+                if ((c and 0xC0) == 0xC0) { pos += 2; break }
+                pos += 1 + c
+            }
+            return decoded
+        }
+
+        repeat(qdCount) {
+            if (pos >= len) return
+            skipName()
+            pos += 4
+        }
+
+        val totalRr = (anCount + nsCount + arCount).coerceAtMost(64)
+        repeat(totalRr) {
+            if (pos + 10 > len) return
+            val rrName = skipName()
+            if (pos + 10 > len) return
+            val rtype = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF)
+            val rdlen = ((data[pos + 8].toInt() and 0xFF) shl 8) or (data[pos + 9].toInt() and 0xFF)
+            pos += 10
+            if (pos + rdlen > len) return
+            when (rtype) {
+                1 -> { // A record -> hostname
+                    if (rdlen == 4) {
+                        val ip = "${data[pos].toInt() and 0xFF}.${data[pos + 1].toInt() and 0xFF}.${data[pos + 2].toInt() and 0xFF}.${data[pos + 3].toInt() and 0xFF}"
+                        val cleanHost = rrName.removeSuffix(".local").trim()
+                        if (cleanHost.isNotBlank()) hostnamesByIp.getOrPut(ip) { mutableSetOf() }.add(cleanHost)
+                    }
+                }
+                12 -> { // PTR record -> service instance
+                    val target = decodeDnsName(data, pos, len).removeSuffix(".local").trim()
+                    if (target.isNotBlank()) servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
+                }
+                33 -> { // SRV record -> target host + service
+                    if (rdlen >= 6) {
+                        val target = decodeDnsName(data, pos + 6, len).removeSuffix(".local").trim()
+                        if (target.isNotBlank()) hostnamesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
+                        val cleanSvc = rrName.removeSuffix(".local").trim()
+                        if (cleanSvc.isNotBlank()) servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(cleanSvc)
+                    }
+                }
+            }
+            pos += rdlen
+        }
+    }
+
     fun discoverSsdp(targetSet: Set<String>): Map<String, List<String>> {
         val results = mutableMapOf<String, MutableSet<String>>()
         val locations = mutableMapOf<String, String>()
@@ -678,6 +820,95 @@ object ProtocolProbes {
         val model = dev.optString("modelName", "")
         if (name.isNotBlank() || model.isNotBlank()) name to "Samsung TV $model".trim() else null
     } catch (_: Exception) { null }
+
+    fun probeRoku(ip: String): Pair<String, String>? = try {
+        val body = fetchUrlText("http://$ip:8060/query/device-info", 1200) ?: return null
+        val name = Regex("<(?:user-device-name|friendly-device-name)>([^<]+)<").find(body)?.groupValues?.get(1)?.trim().orEmpty()
+        val model = Regex("<model-name>([^<]+)<").find(body)?.groupValues?.get(1)?.trim().orEmpty()
+        if (name.isNotBlank() || model.isNotBlank()) name to "Roku $model".trim() else null
+    } catch (_: Exception) { null }
+
+    fun probeDenonAvr(ip: String, ports: List<Int> = listOf(80, 8080)): Pair<String, String>? {
+        for (port in ports) {
+            try {
+                val url = if (port == 80) "http://$ip/goform/Deviceinfo.xml" else "http://$ip:$port/goform/Deviceinfo.xml"
+                val body = fetchUrlText(url, 1200) ?: continue
+                val brandCode = Regex("<BrandCode>([^<]+)</BrandCode>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
+                val model = Regex("<ModelName>([^<]+)</ModelName>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                val friendly = Regex("<(?:FriendlyName|DeviceName)>([^<]+)</(?:FriendlyName|DeviceName)>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                val brand = when (brandCode) {
+                    "0" -> "Denon"
+                    "1" -> "Marantz"
+                    else -> if ("marantz" in body.lowercase()) "Marantz" else "Denon"
+                }
+                if (model.isNotBlank() || friendly.isNotBlank()) {
+                    return friendly.ifBlank { "$brand $model".trim() } to "$brand AVR $model".trim()
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    fun probeAirPlay(ip: String, port: Int = 7000): Pair<String, String>? = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(ip, port), 1100)
+            s.soTimeout = 1100
+            s.getOutputStream().write("GET /info HTTP/1.1\r\nHost: $ip:$port\r\nUser-Agent: LANsCAN\r\n\r\n".toByteArray())
+            val buf = ByteArray(1536)
+            val n = s.getInputStream().read(buf)
+            if (n > 0) {
+                val txt = String(buf, 0, n, Charsets.UTF_8)
+                if ("AirTunes" in txt || "AirPlay" in txt) {
+                    val srv = Regex("^Server:\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+                        .find(txt)?.groupValues?.get(1)?.trim()?.take(48) ?: "AirPlay Device"
+                    "" to srv
+                } else null
+            } else null
+        }
+    } catch (_: Exception) { null }
+
+    fun probeNutUps(ip: String, port: Int = 3493): Pair<String, String>? = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(ip, port), 1200)
+            s.soTimeout = 1200
+            s.getOutputStream().write("LIST UPS\n".toByteArray())
+            val buf = ByteArray(1024)
+            val n = s.getInputStream().read(buf)
+            if (n > 0) {
+                val txt = String(buf, 0, n, Charsets.UTF_8)
+                val m = Regex("""UPS\s+(\S+)\s+"([^"]*)"""").find(txt)
+                if (m != null) {
+                    val id = m.groupValues[1]
+                    val desc = m.groupValues[2].ifBlank { id }
+                    desc to "NUT UPS ($id)"
+                } else null
+            } else null
+        }
+    } catch (_: Exception) { null }
+
+    fun runPingTest(ip: String, count: Int = 5): PingResult {
+        return try {
+            val p = ProcessBuilder("/system/bin/ping", "-c", count.toString(), "-W", "1", ip)
+                .redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            val times = Regex("time[=<]\\s*([\\d.]+)\\s*ms", RegexOption.IGNORE_CASE)
+                .findAll(out).mapNotNull { it.groupValues[1].toDoubleOrNull() }.toList()
+            val rec = times.size
+            val lossPct = ((count - rec) * 100) / count.coerceAtLeast(1)
+            val min = times.minOrNull()
+            val avg = if (times.isNotEmpty()) times.average() else null
+            val max = times.maxOrNull()
+            val sum = if (rec > 0) {
+                "$rec/$count replies ($lossPct% loss) · min %.1f / avg %.1f / max %.1f ms".format(min, avg, max)
+            } else {
+                "0/$count replies (100% loss — ICMP may be blocked by firewall)"
+            }
+            PingResult(ip, count, rec, min, avg, max, sum)
+        } catch (e: Exception) {
+            PingResult(ip, count, 0, summary = "Ping failed: ${e.message ?: "error"}")
+        }
+    }
 
     fun probeCockpit(ip: String): String = try {
         val body = fetchUrlText("https://$ip:9090/cockpit/login", 1500) ?: fetchUrlText("https://$ip:9090/", 1500).orEmpty()

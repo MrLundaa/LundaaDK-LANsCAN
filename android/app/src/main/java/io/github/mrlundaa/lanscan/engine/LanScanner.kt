@@ -34,13 +34,13 @@ class LanScanner(private val context: Context) {
         // Curated homelab + enterprise + mail + smart-home + game ports (excludes 515 & 9100-9107!)
         val CURATED_PORTS = listOf(
             21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 139, 143, 389, 443, 445, 465,
-            502, 548, 554, 587, 631, 636, 873, 993, 995, 1400, 1880, 1883, 2049, 2222,
-            2375, 2379, 3000, 3001, 3260, 3306, 3389, 3493, 4190, 4443, 4533, 5000,
-            5001, 5432, 5540, 5900, 6053, 6379, 6443, 7000, 7125, 7443, 7777, 7878,
+            502, 548, 554, 587, 631, 636, 873, 993, 995, 1255, 1400, 1880, 1883, 2049, 2222,
+            2375, 2379, 3000, 3001, 3260, 3306, 3389, 3493, 3689, 4190, 4443, 4533, 5000,
+            5001, 5060, 5357, 5432, 5540, 5900, 6053, 6379, 6443, 6466, 6467, 7000, 7125, 7443, 7777, 7878,
             8000, 8001, 8006, 8007, 8008, 8009, 8060, 8080, 8081, 8086, 8090, 8096,
             8123, 8291, 8384, 8443, 8554, 8840, 8880, 8920, 8989, 9000, 9090, 9091,
             9200, 9443, 10001, 10011, 10250, 11211, 11434, 25565, 26000, 27015, 27016,
-            27017, 27019, 28016, 28082, 30033, 32400, 62078, 64738
+            27017, 27019, 28016, 28082, 30033, 32400, 60128, 62078, 64738
         )
         private val TLS_LIKELY = setOf(443, 636, 4443, 5001, 6443, 7443, 8006, 8007, 8443, 8920, 9090, 9443)
         private val TLS_BANNER = setOf(465, 993, 995)
@@ -93,8 +93,9 @@ class LanScanner(private val context: Context) {
             }
 
             // ---- Phase 2: Multi-Protocol Naming & LAN Broadcast Discovery ----
-            onProgress(38, "Phase 2/3: Found ${hostMap.size} hosts. Running DNS, SSDP, WSDD/ONVIF, UBNT, MNDP, NetBIOS, Cast, SNMP...")
+            onProgress(38, "Phase 2/3: Found ${hostMap.size} hosts. Running mDNS, DNS, SSDP, WSDD/ONVIF, UBNT, MNDP, NetBIOS, Cast, SNMP...")
             val hostIps = hostMap.keys.toList()
+            val arpMap = OuiLookup.readArpTable()
             val resolvers = buildList {
                 if (!env?.gatewayIp.isNullOrBlank()) add("gw_${env!!.gatewayIp}" to env.gatewayIp)
                 env?.dnsServers?.forEach { srv ->
@@ -103,6 +104,7 @@ class LanScanner(private val context: Context) {
             }
 
             coroutineScope {
+                val fMdns = async { ProtocolProbes.discoverMdns(targetSet) }
                 val fSsdp = async { ProtocolProbes.discoverSsdp(targetSet) }
                 val fWsdd = async { ProtocolProbes.discoverWsdd(targetSet) }
                 val fUbnt = async { ProtocolProbes.discoverUbnt(hostIps) }
@@ -132,6 +134,7 @@ class LanScanner(private val context: Context) {
                     }
                 }.awaitAll().filterNotNull()
 
+                val mdns = fMdns.await()
                 val ssdp = fSsdp.await()
                 val wsdd = fWsdd.await()
                 val ubnt = fUbnt.await()
@@ -148,12 +151,17 @@ class LanScanner(private val context: Context) {
                     val snmp = extra[3] as? Triple<String, String, String>
                     val u = ubnt[ip]
                     val m = mndp[ip]
-                    val bestMac = h.mac.ifBlank { u?.mac.orEmpty().ifBlank { nbMac } }
+                    val md = mdns[ip]
+                    val bestMac = h.mac.ifBlank { u?.mac.orEmpty().ifBlank { nbMac.ifBlank { arpMap[ip].orEmpty() } } }
+                    val vendor = h.vendor.ifBlank { OuiLookup.lookupVendor(bestMac) }
 
                     hostMap[ip] = enrich(
                         h.copy(
                             mac = bestMac,
+                            vendor = vendor,
                             ptr = ptrs,
+                            mdnsHosts = md?.first.orEmpty(),
+                            mdnsServices = md?.second.orEmpty(),
                             netbiosNames = nbNames,
                             ssdpFriendly = ssdp[ip].orEmpty(),
                             wsddInfo = wsdd[ip].orEmpty(),
@@ -166,7 +174,8 @@ class LanScanner(private val context: Context) {
                             snmpSysName = snmp?.first.orEmpty(),
                             snmpSysDescr = snmp?.second.orEmpty(),
                             snmpCommunity = snmp?.third.orEmpty()
-                        )
+                        ),
+                        gatewayIp = env?.gatewayIp.orEmpty()
                     )
                 }
             }
@@ -194,7 +203,7 @@ class LanScanner(private val context: Context) {
                         hostSem.withPermit {
                             if (!isActive) return@withPermit
                             val base = hostMap[ip] ?: return@withPermit
-                            val updated = scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP)
+                            val updated = scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP, env?.gatewayIp.orEmpty())
                             hostMap[ip] = updated
                             val c = fpDone.incrementAndGet()
                             onProgress(60 + (c * 38 / hostIps.size), "Phase 3/3: Fingerprinted $c/${hostIps.size} hosts...")
@@ -224,7 +233,7 @@ class LanScanner(private val context: Context) {
 
     private fun probeReachable(ip: String, localIp: String): HostRecord? {
         if (ip == localIp) {
-            return HostRecord(ip = ip, aliveProbe = true, probeMethod = "local", rttMs = 0.0, ttl = 64, bestName = "This Device", category = DeviceCategory.WORKSTATION)
+            return HostRecord(ip = ip, aliveProbe = true, probeMethod = "local", rttMs = 0.0, ttl = 64, bestName = "This Device", category = DeviceCategory.MOBILE)
         }
         // 1) System ping (returns RTT & TTL on Android!)
         try {
@@ -256,7 +265,7 @@ class LanScanner(private val context: Context) {
         return null
     }
 
-    private suspend fun scanAndFingerprintHost(host: HostRecord, ports: List<Int>, deep: Boolean): HostRecord = coroutineScope {
+    private suspend fun scanAndFingerprintHost(host: HostRecord, ports: List<Int>, deep: Boolean, gatewayIp: String = ""): HostRecord = coroutineScope {
         val openList = mutableListOf<Int>()
         val closed = AtomicInteger(0)
         val filtered = AtomicInteger(0)
@@ -305,7 +314,14 @@ class LanScanner(private val context: Context) {
         var smartDev = host.smartDevice
         if (1400 in openSet) ProtocolProbes.probeSonos(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
         else if (8001 in openSet) ProtocolProbes.probeSamsungTv(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
-        else if (80 in openSet) ProtocolProbes.probeHue(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
+        else if (8060 in openSet) ProtocolProbes.probeRoku(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
+        else if (3493 in openSet) ProtocolProbes.probeNutUps(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
+        else if (1255 in openSet || (23 in openSet && (80 in openSet || 8080 in openSet))) {
+            ProtocolProbes.probeDenonAvr(host.ip, listOf(80, 8080).filter { it in openSet }.ifEmpty { listOf(80, 8080) })
+                ?.let { smartDev = "${it.first} (${it.second})" }
+        }
+        if (smartDev.isBlank() && 80 in openSet) ProtocolProbes.probeHue(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
+        if (smartDev.isBlank() && 7000 in openSet) ProtocolProbes.probeAirPlay(host.ip)?.let { smartDev = it.second }
 
         val a2sPorts = listOf(27015, 27016, 27017, 27019, 28016).filter { it in openSet }
         val game = if (a2sPorts.isNotEmpty() && host.ubntHostname.isBlank()) ProtocolProbes.probeValveA2s(host.ip, a2sPorts) else ""
@@ -348,7 +364,7 @@ class LanScanner(private val context: Context) {
             dbInfo = dbs,
             deepScanned = host.deepScanned || deep
         )
-        enrich(merged, unauth)
+        enrich(merged, unauth, gatewayIp)
     }
 
     private fun fingerprintPort(ip: String, port: Int): ServiceInfo {
@@ -390,8 +406,8 @@ class LanScanner(private val context: Context) {
         else -> ""
     }
 
-    /** Synthesize bestName, category, tags, summary, OS hint, and security risk score. */
-    private fun enrich(h: HostRecord, extraFindings: List<SecurityFinding> = emptyList()): HostRecord {
+    /** Synthesize bestName, granular 16-category classification, tags, summary, OS hint, and security risk score. */
+    private fun enrich(h: HostRecord, extraFindings: List<SecurityFinding> = emptyList(), gatewayIp: String = ""): HostRecord {
         val tags = mutableListOf<DiscoveryTag>()
         val allPtrs = h.ptr.values.flatten().distinct()
         val nonSysPtrs = h.ptr.filterKeys { it != "sys" }
@@ -472,6 +488,7 @@ class LanScanner(private val context: Context) {
             mailHost.takeIf { it.isNotBlank() },
             h.ippModel.takeIf { it.isNotBlank() },
             h.smartDevice.substringBefore(" (").takeIf { it.isNotBlank() },
+            h.mdnsHosts.firstOrNull(),
             allPtrs.firstOrNull(),
             h.netbiosNames.firstOrNull(),
             h.ssdpFriendly.firstOrNull()?.substringBefore(" / "),
@@ -516,21 +533,61 @@ class LanScanner(private val context: Context) {
             else -> ""
         }
 
+        val vendorL = h.vendor.lowercase()
+        val mdnsL = "${h.mdnsHosts.joinToString(" ")} ${h.mdnsServices.joinToString(" ")}".lowercase()
+        val ubntModelL = h.ubntModel.lowercase()
+        val isGateway = gatewayIp.isNotBlank() && h.ip == gatewayIp
+
         val category = when {
-            h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() || h.mndpInfo.isNotBlank() ||
-                "unifi" in blob || "adguard" in blob || "pi-hole" in blob || "onvif" in blob ||
-                8291 in openPorts || (53 in openPorts && (80 in openPorts || 443 in openPorts)) -> DeviceCategory.NETWORK
-            "qnap" in blob || "synology" in blob || "truenas" in blob || "proxmox backup" in blob -> DeviceCategory.STORAGE
-            isAvr || h.castName.isNotBlank() || "hue" in blob || "sonos" in blob || "samsung tv" in blob ||
-                "nest" in blob || "chromecast" in blob || "home assistant" in blob -> DeviceCategory.SMARTHOME
-            h.ippModel.isNotBlank() || h.klipperInfo.isNotBlank() || "printer" in blob ||
-                631 in openPorts || 6053 in openPorts || 502 in openPorts -> DeviceCategory.IOT_PRINTER
+            "onvif" in blob || 554 in openPorts || 8554 in openPorts ||
+                listOf("hikvision", "dahua", "reolink", "axis", "amcrest", "frigate", "unifi protect", "ip camera", "doorbell", "nvr", "ring", "eufy", "wyze", "camera").any { it in blob } -> DeviceCategory.CAMERA_SEC
+            h.klipperInfo.isNotBlank() || 7125 in openPorts ||
+                listOf("klipper", "fluidd", "mainsail", "octoprint", "moonraker", "bambu", "prusa", "creality", "flashforge", "3d printer").any { it in blob } -> DeviceCategory.PRINTER_3D
+            h.ippModel.isNotBlank() || 631 in openPorts || "_ipp" in mdnsL || "_printer" in mdnsL ||
+                listOf("printer", "laserjet", "officejet", "brother", "epson", "canon", "xerox", "kyocera", "cups").any { it in blob } -> DeviceCategory.PRINTER
+            5060 in openPorts ||
+                listOf("yealink", "polycom", "grandstream", "freepbx", "asterisk", "voip", "sip phone", "intercom").any { it in blob } -> DeviceCategory.VOIP_COMM
+            3493 in openPorts || 502 in openPorts ||
+                listOf("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
+            isGateway || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
+                listOf("udm", "ucg", "usg", "uxg", "udr", "er-").any { it in ubntModelL } ||
+                listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "router", "gateway", "mikrotik", "adguard", "pi-hole", "wireguard").any { it in blob } ||
+                (53 in openPorts && (80 in openPorts || 443 in openPorts) && h.cockpitHostname.isBlank() && 8006 !in openPorts) -> DeviceCategory.ROUTER_GW
+            h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() ||
+                listOf("ubiquiti", "cisco", "aruba", "tp-link", "netgear", "switch", "unifi", "u6-", "u7-", "uap-", "usw-", "access point", "omada").any { it in blob } -> DeviceCategory.SWITCH_AP
+            3260 in openPorts ||
+                listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor", "nas").any { it in blob } -> DeviceCategory.STORAGE
+            isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
+                "_sonos" in mdnsL || "_heos" in mdnsL || "_spotify-connect" in mdnsL ||
+                listOf("sonos", "bose", "homepod", "soundbar", "nest mini", "nest audio", "google home", "echo dot", "bang & olufsen", "wiim", "bluesound").any { it in blob } -> DeviceCategory.AUDIO_AV
+            listOf("playstation", "ps4", "ps5", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest").any { it in blob } -> DeviceCategory.GAMING
+            h.castName.isNotBlank() || 8001 in openPorts || 8060 in openPorts || 6466 in openPorts || 6467 in openPorts ||
+                "_androidtvremote2" in mdnsL || "airplay" in blob ||
+                listOf("chromecast", "apple tv", "appletv", "roku", "fire tv", "nvidia shield", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "smart tv", "kodi").any { it in blob } ||
+                ("lg electronics" in vendorL) -> DeviceCategory.TV_STREAMING
+            6053 in openPorts || 8123 in openPorts ||
+                listOf("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.").any { it in mdnsL } ||
+                listOf("hue", "home assistant", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "nest hub", "smart clock", "aqara", "wled", "thermostat").any { it in blob } -> DeviceCategory.SMARTHOME
+            h.probeMethod == "local" || 62078 in openPorts || "_apple-mobdev2" in mdnsL ||
+                listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android", "phone", "tablet").any { it in blob } -> DeviceCategory.MOBILE
             h.cockpitHostname.isNotBlank() || hasMail || h.dbInfo.isNotEmpty() || h.gameServer.isNotBlank() ||
-                8006 in openPorts || 22 in openPorts || httpHints.isNotEmpty() -> DeviceCategory.SERVER
-            3389 in openPorts || 62078 in openPorts || h.probeMethod == "local" -> DeviceCategory.WORKSTATION
+                8006 in openPorts || 8007 in openPorts || 22 in openPorts || httpHints.isNotEmpty() ||
+                listOf("proxmox", "vmware", "qemu", "raspberry pi", "supermicro").any { it in vendorL } -> DeviceCategory.SERVER
+            3389 in openPorts || 548 in openPorts || 5357 in openPorts ||
+                listOf("macbook", "imac", "desktop-", "laptop-", "workstation", "intel", "realtek", "gigabyte", "msi", "asustek", "dell", "lenovo", "microsoft", "apple").any { it in blob } -> DeviceCategory.WORKSTATION
             else -> h.category
         }
-        val isConsumerIot = isAvr || category == DeviceCategory.SMARTHOME || category == DeviceCategory.IOT_PRINTER
+        val isConsumerIot = isAvr || category in setOf(
+            DeviceCategory.AUDIO_AV,
+            DeviceCategory.TV_STREAMING,
+            DeviceCategory.GAMING,
+            DeviceCategory.SMARTHOME,
+            DeviceCategory.PRINTER,
+            DeviceCategory.PRINTER_3D,
+            DeviceCategory.CAMERA_SEC,
+            DeviceCategory.POWER_IOT,
+            DeviceCategory.VOIP_COMM
+        )
 
         val osGuess = h.osGuess.ifBlank {
             val sshB = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()

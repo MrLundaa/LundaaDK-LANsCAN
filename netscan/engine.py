@@ -61,6 +61,8 @@ def find_nmap_bin() -> str:
 from .probes_extra import (
     discover_mndp,
     discover_wsdd,
+    probe_airplay,
+    probe_denon_avr,
     probe_dns_version,
     probe_elasticsearch,
     probe_etcd,
@@ -90,17 +92,17 @@ RAW_PRINTER_PORTS = {515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107}
 # Note: 515 and 9100-9107 are intentionally omitted to keep network printers safe.
 HOMELAB_PORTS = sorted(set([
     21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
-    502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1400, 1433, 1521, 1880, 1883, 1900,
+    502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1255, 1400, 1433, 1521, 1880, 1883, 1900,
     2022, 2049, 2222, 2283, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3389,
-    3478, 3493, 4000, 4190, 4222, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353,
-    5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6680, 6767,
+    3478, 3493, 3689, 4000, 4190, 4222, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5357,
+    5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467, 6680, 6767,
     6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878, 8000, 8001, 8002,
     8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088, 8090, 8095, 8096,
     8112, 8123, 8181, 8188, 8200, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
     8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117, 9200, 9443, 9696,
     9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672, 16000, 16509, 19999,
     21115, 21116, 25565, 26000, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30033,
-    32400, 32469, 37777, 49152, 50000, 62078, 64738,
+    32400, 32469, 37777, 49152, 50000, 60128, 62078, 64738,
 ]))
 
 TLS_LIKELY_PORTS = {443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250}
@@ -1091,7 +1093,7 @@ class NetworkScanner:
                     svc.banner = self._grab_banner(ip, port)
         return svc
 
-    def _fingerprint_host_services(self, host: HostRecord, ports: list[dict[str, Any]]) -> None:
+    def _fingerprint_host_services(self, host: HostRecord, ports: list[dict[str, Any]], gateway_ip: str = "") -> None:
         services: list[ServiceInfo] = []
         has_cockpit_port = False
         klipper_port: int | None = None
@@ -1159,8 +1161,14 @@ class NetworkScanner:
                 host.smart_device = probe_roku(host.ip)
             elif 3493 in open_set:
                 host.smart_device = probe_nut_ups(host.ip, 3493)
-            elif 80 in open_set and ("philips" in host.vendor.lower() or "signify" in host.vendor.lower()):
+            elif 1255 in open_set or (23 in open_set and (80 in open_set or 8080 in open_set)):
+                denon = probe_denon_avr(host.ip, tuple(p for p in (80, 8080) if p in open_set) or (80, 8080))
+                if denon:
+                    host.smart_device = denon
+            if not host.smart_device and 80 in open_set and ("philips" in host.vendor.lower() or "signify" in host.vendor.lower()):
                 host.smart_device = probe_hue_bridge(host.ip)
+            if not host.smart_device and 7000 in open_set:
+                host.smart_device = probe_airplay(host.ip, 7000)
 
         # Database & Cache probes (MySQL/MariaDB, Elasticsearch, InfluxDB, Memcached, etcd)
         dbs: list[dict[str, Any]] = []
@@ -1221,26 +1229,26 @@ class NetworkScanner:
         # Live Game & Voice Server queries (Valve A2S_INFO, Minecraft, TeamSpeak)
         if not self.cancelled:
             a2s_ports = [p for p in (27015, 27016, 27017, 27018, 27019, 27020, 28015, 28016) if p in open_set]
-            if a2s_ports and host.category != "network":
+            if a2s_ports and host.category not in ("router_gw", "switch_ap"):
                 gs = probe_valve_a2s(host.ip, a2s_ports)
                 if gs:
                     host.game_server = gs
             if not host.game_server and 25565 in open_set:
                 host.game_server = probe_minecraft(host.ip, 25565)
-            if not host.game_server and 10011 in open_set and host.category != "smarthome":
+            if not host.game_server and 10011 in open_set and host.category not in ("smarthome", "audio_av", "tv_streaming"):
                 host.game_server = probe_teamspeak(host.ip, 10011)
 
         # Unauthenticated high-risk service checks (Redis, Docker, VNC, MQTT, FTP)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
         host.firewall_status = classify_firewall_posture(host)
-        self.enrich_host_classification(host)
+        self.enrich_host_classification(host, gateway_ip=gateway_ip)
         evaluate_host_security(host, extra_findings=extra_findings)
 
     # ------------------------------------------------------------------
     # Smart Synthesis: Best Name, Discovery Tags, OS Hint & Category
     # ------------------------------------------------------------------
     @staticmethod
-    def enrich_host_classification(host: HostRecord) -> None:
+    def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         tags: list[str] = []
 
         # 1) DNS / PTR + mismatch check
@@ -1504,144 +1512,160 @@ class NetworkScanner:
             k in mdns_types_l for k in ("printer", "_ipp.", "_ipps.", "_pdl-datastream", "_print-caps")
         )
 
-        # --- Smart Categorization ---
+        # --- Granular 16-Category Smart Classification ---
         vendor_l = host.vendor.lower()
         effective_hints = [] if is_multi_app_dashboard else http_hints
-        name_l = " ".join(candidates + ptr_all + effective_hints + http_titles + tls_cns).lower()
+        ssdp_l = " ".join((host.ssdp.get("friendly", []) if host.ssdp else []) + (host.ssdp.get("servers", []) if host.ssdp else [])).lower()
+        mdns_txt_l = " ".join(
+            f"{s.get('name', '')} {s.get('type', '')} {s.get('txt', '')}"
+            for s in (host.mdns.get("services", []) if host.mdns else [])
+        ).lower()
+        smart_type_l = (host.smart_device.get("type", "") if host.smart_device else "").lower()
+        name_l = " ".join(candidates + ptr_all + effective_hints + http_titles + tls_cns + [ssdp_l, mdns_txt_l, smart_type_l]).lower()
         open_ports = {s.port for s in host.services}
+        ubnt_model_l = (ubnt_model or "").lower()
+        is_gateway = bool(gateway_ip and host.ip == gateway_ip)
 
         if (
-            host.ubnt
-            or host.mndp
-            or host.lldp_info
-            or (host.wsdd and host.wsdd.get("onvif"))
+            (host.wsdd and host.wsdd.get("onvif"))
             or (host.rtsp_sip and host.rtsp_sip.get("rtsp"))
-            or "ubiquiti" in vendor_l
-            or "mikrotik" in vendor_l
-            or "cisco" in vendor_l
-            or "tp-link" in vendor_l
-            or "netgear" in vendor_l
-            or "hikvision" in vendor_l
-            or "dahua" in vendor_l
-            or "reolink" in vendor_l
-            or "axis" in vendor_l
-            or "adguard" in name_l
-            or "pi-hole" in name_l
-            or "unifi" in name_l
-            or "pfsense" in name_l
-            or "opnsense" in name_l
-            or "nginx proxy manager" in name_l
-            or "traefik" in name_l
-            or "camera" in name_l
-            or 8291 in open_ports
-            or (53 in open_ports and (80 in open_ports or 443 in open_ports))
+            or any(k in vendor_l for k in ("hikvision", "dahua", "reolink", "axis ", "amcrest", "ubiquiti protect", "wyze", "eufy", "ring ", "arlo", "foscam", "vivotek"))
+            or any(k in name_l for k in ("onvif", "frigate", "unifi protect", "ipcam", "ip camera", "doorbell", "nvr", "hikvision", "dahua", "reolink", "camera"))
+            or 554 in open_ports
+            or 8554 in open_ports
+            or 37777 in open_ports
         ):
-            host.category = "network"
-        elif (
-            "qnap" in vendor_l
-            or "synology" in vendor_l
-            or "truenas" in name_l
-            or "freenas" in name_l
-            or "proxmox backup" in name_l
-            or (3260 in open_ports and 26000 not in open_ports)
-            or (445 in open_ports and 2049 in open_ports and "qnap" in name_l)
-        ):
-            host.category = "storage"
-        elif (
-            cast_name
-            or (host.smart_device and host.smart_device.get("type") in ("Sonos", "Samsung TV", "Roku", "Philips Hue Bridge"))
-            or "google" in vendor_l
-            or "chromecast" in name_l
-            or "nest" in vendor_l
-            or "nest" in name_l
-            or "sonos" in vendor_l
-            or "smart clock" in name_l
-            or "philips" in vendor_l
-            or "signify" in vendor_l
-            or "hue" in name_l
-            or "home assistant" in name_l
-            or ("samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or "tv" in name_l))
-            or "lg electronics" in vendor_l
-            or "lg innotek" in vendor_l
-            or "nintendo" in vendor_l
-            or "playstation" in name_l
-            or "xbox" in name_l
-            or "apple tv" in name_l
-            or "roku" in name_l
-            or "denon" in vendor_l
-            or "denon" in name_l
-            or "marantz" in vendor_l
-            or "marantz" in name_l
-            or "d&m holdings" in vendor_l
-            or "sound united" in vendor_l
-            or "heos" in name_l
-            or "onkyo" in vendor_l
-            or "onkyo" in name_l
-            or "yamaha" in vendor_l
-            or "yamaha" in name_l
-            or "pioneer" in vendor_l
-            or "avr-" in name_l
-            or "avc-" in name_l
-        ):
-            host.category = "smarthome"
+            detected_cat = "camera_sec"
         elif (
             host.klipper
-            or is_mdns_printer
-            or (host.smart_device and host.smart_device.get("type") == "NUT UPS")
-            or 502 in open_ports
-            or 6053 in open_ports
-            or "klipper" in name_l
-            or "fluidd" in name_l
-            or "mainsail" in name_l
-            or "roomba" in name_l
-            or "irobot" in vendor_l
-            or "espressif" in vendor_l
-            or "espressif" in name_l
-            or "tuya" in vendor_l
-            or "shelly" in name_l
-            or "tasmota" in name_l
-            or "printer" in name_l
-            or 631 in open_ports
-            or "bambu" in vendor_l
-            or "flashforge" in name_l
+            or 7125 in open_ports
+            or any(k in vendor_l for k in ("bambu", "prusa", "creality", "flashforge", "ultimaker", "anycubic", "elegoo", "voron"))
+            or any(k in name_l for k in ("klipper", "fluidd", "mainsail", "octoprint", "moonraker", "bambu", "prusa", "creality", "flashforge", "3d printer"))
+            or "_octoprint" in mdns_types_l
+            or "_moonraker" in mdns_types_l
         ):
-            host.category = "iot_printer"
+            detected_cat = "printer_3d"
         elif (
-            "proxmox" in vendor_l
-            or "vmware" in vendor_l
-            or "qemu" in vendor_l
-            or "raspberry pi" in vendor_l
+            is_mdns_printer
+            or 631 in open_ports
+            or any(k in vendor_l for k in ("brother", "epson", "seiko epson", "canon", "xerox", "kyocera", "lexmark", "ricoh", "konica", "pantum"))
+            or any(k in name_l for k in ("laserjet", "officejet", "deskjet", "printer", "cups print", "airprint", "brother ", "epson "))
+        ):
+            detected_cat = "printer"
+        elif (
+            (host.rtsp_sip and host.rtsp_sip.get("sip"))
+            or 5060 in open_ports
+            or any(k in vendor_l for k in ("yealink", "polycom", "grandstream", "snom", "fanvil", "gigaset", "obihai"))
+            or any(k in name_l for k in ("freepbx", "asterisk", "3cx", "yealink", "polycom", "grandstream", "sip phone", "voip", "intercom"))
+        ):
+            detected_cat = "voip_comm"
+        elif (
+            (host.smart_device and host.smart_device.get("type") == "NUT UPS")
+            or 3493 in open_ports
+            or 502 in open_ports
+            or any(k in vendor_l for k in ("american power conversion", "apc ", "cyberpower", "eaton", "fronius", "sma solar", "solaredge", "enphase", "victron", "wallbox", "easee"))
+            or any(k in name_l for k in ("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "ups ", "powerwall", "enphase", "victron"))
+        ):
+            detected_cat = "power_iot"
+        elif (
+            is_gateway
+            or host.dhcp_server_info is not None
+            or host.mndp
+            or any(k in name_l for k in ("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "udm", "ucg", "usg", "router", "gateway", "mikrotik", "adguard", "pi-hole", "pihole", "wireguard", "edgerouter"))
+            or any(k in ubnt_model_l for k in ("udm", "ucg", "usg", "uxg", "udr", "er-"))
+            or 8291 in open_ports
+            or (53 in open_ports and (80 in open_ports or 443 in open_ports) and not host.cockpit and 8006 not in open_ports)
+        ):
+            detected_cat = "router_gw"
+        elif (
+            host.ubnt
+            or host.lldp_info
+            or any(k in vendor_l for k in ("ubiquiti", "mikrotik", "cisco", "aruba", "juniper", "ruckus", "zyxel", "tp-link", "netgear", "d-link", "linksys", "cambium", "meraki"))
+            or any(k in name_l for k in ("switch", "unifi", "u6-", "u7-", "uap-", "usw-", "access point", "omada", "deco", "eero", "orbi"))
+        ):
+            detected_cat = "switch_ap"
+        elif (
+            any(k in vendor_l for k in ("qnap", "synology", "asustor", "terramaster", "buffalo", "western digital", "drobo"))
+            or any(k in name_l for k in ("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "openmediavault", "nas"))
+            or (3260 in open_ports and 26000 not in open_ports)
+        ):
+            detected_cat = "storage"
+        elif (
+            any(k in smart_type_l for k in ("denon", "marantz", "sonos"))
+            or 1400 in open_ports
+            or 1255 in open_ports
+            or 60128 in open_ports
+            or "_sonos" in mdns_types_l
+            or "_heos" in mdns_types_l
+            or "_spotify-connect" in mdns_types_l
+            or any(k in vendor_l for k in ("denon", "marantz", "d&m holdings", "sound united", "sonos", "bose", "yamaha", "onkyo", "pioneer", "integra", "harman", "bang & olufsen", "bluesound", "lenbrook", "wiim", "kef", "bowers"))
+            or any(k in name_l for k in ("denon", "marantz", "heos", "avr-", "avc-", "sonos", "homepod", "bose", "yamaha", "onkyo", "pioneer", "soundbar", "receiver", "nest mini", "nest audio", "google home", "echo dot", "wiim", "bluesound"))
+        ):
+            detected_cat = "audio_av"
+        elif (
+            any(k in vendor_l for k in ("nintendo", "sony interactive", "valve"))
+            or any(k in name_l for k in ("playstation", "ps4", "ps5", "xbox", "nintendo", "switch", "steamdeck", "steam deck", "meta quest", "oculus"))
+        ):
+            detected_cat = "gaming"
+        elif (
+            cast_name
+            or any(k in smart_type_l for k in ("samsung tv", "roku", "airplay"))
+            or 8001 in open_ports
+            or 8060 in open_ports
+            or 6466 in open_ports
+            or 6467 in open_ports
+            or "_androidtvremote2" in mdns_types_l
+            or any(k in name_l for k in ("chromecast", "apple tv", "appletv", "roku", "fire tv", "firetv", "nvidia shield", "shield tv", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "kodi", "smart tv", "smarttv"))
+            or ("samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or "tv" in name_l))
+            or any(k in vendor_l for k in ("roku", "lg electronics", "lg innotek", "tcl ", "hisense", "vizio", "sony visual"))
+        ):
+            detected_cat = "tv_streaming"
+        elif (
+            (host.smart_device and "hue" in smart_type_l)
+            or 6053 in open_ports
+            or 8123 in open_ports
+            or any(k in mdns_types_l for k in ("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue."))
+            or any(k in vendor_l for k in ("philips", "signify", "espressif", "tuya", "shelly", "allterco", "irobot", "roborock", "aqara", "lumi", "lutron", "ecobee", "nest", "netatmo", "switchbot", "sonoff", "itead", "meross", "kasa", "nanoleaf", "govee", "lifx", "wemo"))
+            or any(k in name_l for k in ("home assistant", "hue", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "thermostat", "nest hub", "smart clock", "smartthings", "homebridge", "matter", "wled", "tuya"))
+        ):
+            detected_cat = "smarthome"
+        elif (
+            62078 in open_ports
+            or "_apple-mobdev2" in mdns_types_l
+            or any(k in name_l for k in ("iphone", "ipad", "pixel-", "pixel ", "galaxy-", "galaxy ", "oneplus", "xiaomi", "redmi", "android-", "phone", "tablet"))
+            or any(k in vendor_l for k in ("oneplus", "xiaomi", "oppo", "vivo ", "huawei", "motorola", "nothing technology", "fairphone"))
+        ):
+            detected_cat = "mobile"
+        elif (
+            any(k in vendor_l for k in ("proxmox", "vmware", "qemu", "xen", "supermicro", "raspberry pi", "dell emc", "hewlett packard enterprise"))
             or host.cockpit is not None
+            or host.game_server is not None
+            or bool(host.db_info)
             or 8006 in open_ports
             or 8007 in open_ports
-            or bool(http_hints)
+            or bool(effective_hints)
             or (22 in open_ports and len(open_ports) >= 2)
             or any(
                 p in open_ports
                 for p in (25, 3306, 5432, 6379, 8000, 8080, 8090, 8840, 9000, 9090, 9091, 11434, 26000, 27015, 27016, 27017, 27019, 28016)
             )
         ):
-            host.category = "server"
+            detected_cat = "server"
         elif (
             host.local_hostname
-            or "apple" in vendor_l
-            or "intel" in vendor_l
-            or "realtek" in vendor_l
-            or "giga-byte" in vendor_l
-            or "gigabyte" in vendor_l
-            or "micro-star" in vendor_l
-            or "asustek" in vendor_l
-            or "dell" in vendor_l
-            or "lenovo" in vendor_l
-            or "hp " in vendor_l
-            or "microsoft" in vendor_l
-            or "randomized mac" in vendor_l
+            or any(k in vendor_l for k in ("apple", "intel", "realtek", "giga-byte", "gigabyte", "micro-star", "asustek", "asus", "dell", "lenovo", "hp ", "hewlett-packard", "microsoft", "acer", "framework", "razer", "system76", "randomized mac"))
             or 3389 in open_ports
-            or 62078 in open_ports
+            or 548 in open_ports
+            or 5357 in open_ports
+            or any(k in name_l for k in ("macbook", "imac", "desktop-", "laptop-", "workstation", "pc"))
         ):
-            host.category = "workstation"
+            detected_cat = "workstation"
         else:
-            host.category = "unknown"
+            detected_cat = "unknown"
+
+        host.auto_category = detected_cat
+        if not host.category_override:
+            host.category = detected_cat
 
         # --- Concise Services / Notes summary ---
         parts: list[str] = []
@@ -1920,7 +1944,7 @@ class NetworkScanner:
                 h.wsdd = wsdd[ip]
             if ip in mndp:
                 h.mndp = mndp[ip]
-            self.enrich_host_classification(h)
+            self.enrich_host_classification(h, gateway_ip=config.gateway_ip)
 
         emit_hosts(hosts)
 
@@ -1971,10 +1995,10 @@ class NetworkScanner:
         done_fp = 0
 
         def fp_worker(ip: str) -> str:
-            self._fingerprint_host_services(hosts[ip], open_ports.get(ip, []))
+            self._fingerprint_host_services(hosts[ip], open_ports.get(ip, []), gateway_ip=config.gateway_ip)
             if config.mode == "deep":
                 hosts[ip].deep_scanned = True
-            self.enrich_host_classification(hosts[ip])
+            self.enrich_host_classification(hosts[ip], gateway_ip=config.gateway_ip)
             return ip
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:

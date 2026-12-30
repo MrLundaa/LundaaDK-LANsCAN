@@ -6,18 +6,58 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 
-# Device categories (ordered for display & reports)
+# Device categories (16 granular built-in categories, ordered for display & reports)
 CATEGORIES = [
-    ("network", "Network Infrastructure"),
-    ("server", "Servers & VMs"),
-    ("storage", "Storage & NAS"),
-    ("smarthome", "Smart Home & Media"),
-    ("iot_printer", "IoT & Printers"),
-    ("workstation", "Workstations & Clients"),
-    ("unknown", "Unknown"),
+    ("router_gw", "Routers & Gateways"),
+    ("switch_ap", "Switches & Wi-Fi APs"),
+    ("server", "Servers, VMs & Containers"),
+    ("storage", "NAS & Storage"),
+    ("workstation", "PCs & Laptops"),
+    ("mobile", "Phones & Tablets"),
+    ("tv_streaming", "TVs & Streaming"),
+    ("audio_av", "Audio & AV Receivers"),
+    ("gaming", "Gaming Consoles"),
+    ("camera_sec", "Cameras & Security"),
+    ("smarthome", "Smart Home & Hubs"),
+    ("printer", "Printers & Scanners"),
+    ("printer_3d", "3D Printers & CNC"),
+    ("voip_comm", "VoIP & Intercoms"),
+    ("power_iot", "UPS, Solar & Sensors"),
+    ("unknown", "Uncategorized"),
 ]
 
 CATEGORY_LABELS = dict(CATEGORIES)
+
+CATEGORY_SHORT_LABELS: dict[str, str] = {
+    "router_gw": "Routers",
+    "switch_ap": "Switches/APs",
+    "server": "Servers/VMs",
+    "storage": "NAS/Storage",
+    "workstation": "PCs/Laptops",
+    "mobile": "Phones/Tablets",
+    "tv_streaming": "TV & Stream",
+    "audio_av": "Audio & AV",
+    "gaming": "Gaming",
+    "camera_sec": "Cameras/NVR",
+    "smarthome": "Smart Home",
+    "printer": "Printers",
+    "printer_3d": "3D Printers",
+    "voip_comm": "VoIP/Phones",
+    "power_iot": "Power/IoT",
+    "unknown": "Unknown",
+}
+
+# Backwards-compatibility migration for pre-v0.4.0 saved snapshots & overrides
+LEGACY_CATEGORY_MAP: dict[str, str] = {
+    "network": "router_gw",
+    "iot_printer": "printer",
+}
+
+
+def normalize_category_key(key: str | None) -> str:
+    if not key:
+        return "unknown"
+    return LEGACY_CATEGORY_MAP.get(key, key)
 
 # Discovery protocol / evidence types (user-customizable!)
 DISCOVERY_TYPES = [
@@ -71,12 +111,21 @@ RISK_ORDER = {"clean": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 DEFAULT_COLORS: dict[str, dict[str, str]] = {
     "categories": {
-        "network": "#3b82f6",      # Blue
+        "router_gw": "#2563eb",    # Royal blue
+        "switch_ap": "#0ea5e9",    # Sky blue
         "server": "#8b5cf6",       # Purple
         "storage": "#f59e0b",      # Amber
-        "smarthome": "#10b981",    # Emerald
-        "iot_printer": "#06b6d4",  # Cyan
         "workstation": "#ec4899",  # Pink
+        "mobile": "#f43f5e",       # Rose
+        "tv_streaming": "#a855f7", # Violet
+        "audio_av": "#14b8a6",     # Teal
+        "gaming": "#6366f1",       # Indigo
+        "camera_sec": "#ef4444",   # Red
+        "smarthome": "#10b981",    # Emerald
+        "printer": "#06b6d4",      # Cyan
+        "printer_3d": "#f97316",   # Orange
+        "voip_comm": "#84cc16",    # Lime
+        "power_iot": "#eab308",    # Yellow
         "unknown": "#6b7280",      # Slate gray
     },
     "discoveries": {
@@ -225,6 +274,8 @@ class HostRecord:
     best_name: str = ""
     summary: str = ""
     category: str = "unknown"
+    auto_category: str = ""
+    category_override: str = ""
     discovery_tags: list[str] = field(default_factory=list)
     dns_mismatch: bool = False
     security_findings: list[dict[str, Any]] = field(default_factory=list)
@@ -334,7 +385,9 @@ class HostRecord:
             audited=bool(d.get("audited", False)),
             best_name=d.get("best_name", ""),
             summary=d.get("summary", ""),
-            category=d.get("category", "unknown"),
+            category=normalize_category_key(d.get("category", "unknown")),
+            auto_category=normalize_category_key(d.get("auto_category", "")) if d.get("auto_category") else "",
+            category_override=normalize_category_key(d.get("category_override", "")) if d.get("category_override") else "",
             discovery_tags=d.get("discovery_tags", []) or [],
             dns_mismatch=bool(d.get("dns_mismatch", False)),
             security_findings=d.get("security_findings", []) or [],

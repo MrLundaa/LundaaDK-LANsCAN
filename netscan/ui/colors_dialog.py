@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -30,12 +32,21 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
     "Vibrant (Default)": DEFAULT_COLORS,
     "Soft / Pastel": {
         "categories": {
-            "network": "#60a5fa",
+            "router_gw": "#60a5fa",
+            "switch_ap": "#38bdf8",
             "server": "#a78bfa",
             "storage": "#fbbf24",
-            "smarthome": "#34d399",
-            "iot_printer": "#22d3ee",
             "workstation": "#f472b6",
+            "mobile": "#fb7185",
+            "tv_streaming": "#c084fc",
+            "audio_av": "#2dd4bf",
+            "gaming": "#818cf8",
+            "camera_sec": "#f87171",
+            "smarthome": "#34d399",
+            "printer": "#22d3ee",
+            "printer_3d": "#fb923c",
+            "voip_comm": "#a3e635",
+            "power_iot": "#facc15",
             "unknown": "#94a3b8",
         },
         "discoveries": {
@@ -78,12 +89,21 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
     },
     "Nord / Cool": {
         "categories": {
-            "network": "#5e81ac",
+            "router_gw": "#5e81ac",
+            "switch_ap": "#81a1c1",
             "server": "#b48ead",
             "storage": "#ebcb8b",
-            "smarthome": "#a3be8c",
-            "iot_printer": "#88c0d0",
             "workstation": "#d08770",
+            "mobile": "#bf616a",
+            "tv_streaming": "#a38db0",
+            "audio_av": "#8fbcbb",
+            "gaming": "#6c8ebf",
+            "camera_sec": "#c1666b",
+            "smarthome": "#a3be8c",
+            "printer": "#88c0d0",
+            "printer_3d": "#d08770",
+            "voip_comm": "#9fb886",
+            "power_iot": "#e5c07b",
             "unknown": "#4c566a",
         },
         "discoveries": {
@@ -126,12 +146,21 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
     },
     "High Contrast": {
         "categories": {
-            "network": "#2563eb",
+            "router_gw": "#1d4ed8",
+            "switch_ap": "#0284c7",
             "server": "#7c3aed",
             "storage": "#d97706",
-            "smarthome": "#059669",
-            "iot_printer": "#0891b2",
             "workstation": "#db2777",
+            "mobile": "#e11d48",
+            "tv_streaming": "#9333ea",
+            "audio_av": "#0d9488",
+            "gaming": "#4f46e5",
+            "camera_sec": "#dc2626",
+            "smarthome": "#059669",
+            "printer": "#0891b2",
+            "printer_3d": "#ea580c",
+            "voip_comm": "#65a30d",
+            "power_iot": "#ca8a04",
             "unknown": "#4b5563",
         },
         "discoveries": {
@@ -182,13 +211,19 @@ class ColorsDialog(QDialog):
         row_tint_mode: str,
         row_tint_alpha: int,
         parent=None,
+        custom_categories: list[dict[str, str]] | None = None,
+        start_tab: int = 0,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Customize Discovery & Category Colors")
-        self.resize(560, 560)
+        self.setWindowTitle("Customize Colors & Custom Categories")
+        self.resize(610, 600)
         self.colors = copy.deepcopy(current_colors)
+        self.custom_categories = copy.deepcopy(custom_categories or [])
+        self.deleted_custom_ids: list[str] = []
         self.row_tint_mode = row_tint_mode
         self.row_tint_alpha = row_tint_alpha
+        self._start_tab = start_tab
+        self._new_cat_color = "#6366f1"
         self._widgets: dict[tuple[str, str], tuple[QLabel, QPushButton]] = {}
 
         self._build_ui()
@@ -238,13 +273,16 @@ class ColorsDialog(QDialog):
         tint_layout.addWidget(self.alpha_label)
         layout.addWidget(tint_box)
 
-        # Tabs for Categories, Discovery Protocols, Diff Status, and Security Risk
-        tabs = QTabWidget()
-        tabs.addTab(self._make_section_tab("categories", CATEGORIES), "Device Categories")
-        tabs.addTab(self._make_section_tab("discoveries", DISCOVERY_TYPES), "Discovery Protocols")
-        tabs.addTab(self._make_section_tab("risk", RISK_LEVELS), "Security Risk")
-        tabs.addTab(self._make_section_tab("status", DIFF_STATUSES), "Diff / Status")
-        layout.addWidget(tabs, 1)
+        # Tabs for Categories, Custom Categories, Discovery Protocols, Risk, and Status
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._make_section_tab("categories", CATEGORIES), "Device Categories")
+        self.tabs.addTab(self._make_custom_categories_tab(), "Custom Categories")
+        self.tabs.addTab(self._make_section_tab("discoveries", DISCOVERY_TYPES), "Discovery Protocols")
+        self.tabs.addTab(self._make_section_tab("risk", RISK_LEVELS), "Security Risk")
+        self.tabs.addTab(self._make_section_tab("status", DIFF_STATUSES), "Diff / Status")
+        if 0 <= self._start_tab < self.tabs.count():
+            self.tabs.setCurrentIndex(self._start_tab)
+        layout.addWidget(self.tabs, 1)
 
         # OK / Cancel
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -309,15 +347,146 @@ class ColorsDialog(QDialog):
             self.preset_combo.setCurrentIndex(0)
             self.preset_combo.blockSignals(False)
 
+    def _make_custom_categories_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(10)
+
+        lay.addWidget(QLabel(
+            "Create your own custom device categories (e.g., <i>Kids' Devices</i>, <i>Studio Audio</i>, <i>Lab Gear</i>). "
+            "Assign them from any host's Category pill, right-click menu, or Notes tab."
+        ))
+
+        add_row = QHBoxLayout()
+        self.new_cat_name = QLineEdit()
+        self.new_cat_name.setPlaceholderText("New category name (e.g. Lab Gear, Guest Devices)...")
+        self.new_cat_color_btn = QPushButton(self._new_cat_color.upper())
+        self.new_cat_color_btn.setFixedWidth(100)
+        self.new_cat_color_btn.clicked.connect(self._pick_new_custom_color)
+        self._style_new_cat_btn()
+
+        add_btn = QPushButton("+ Add Category")
+        add_btn.clicked.connect(self._add_custom_category)
+        self.new_cat_name.returnPressed.connect(self._add_custom_category)
+
+        add_row.addWidget(self.new_cat_name, 1)
+        add_row.addWidget(self.new_cat_color_btn)
+        add_row.addWidget(add_btn)
+        lay.addLayout(add_row)
+
+        self.custom_scroll = QScrollArea()
+        self.custom_scroll.setWidgetResizable(True)
+        self.custom_scroll.setFrameShape(QFrame.Shape.StyledPanel)
+        self.custom_list_container = QWidget()
+        self.custom_list_lay = QVBoxLayout(self.custom_list_container)
+        self.custom_list_lay.setSpacing(6)
+        self.custom_scroll.setWidget(self.custom_list_container)
+        lay.addWidget(self.custom_scroll, 1)
+
+        self._rebuild_custom_list()
+        return w
+
+    def _style_new_cat_btn(self) -> None:
+        self.new_cat_color_btn.setText(self._new_cat_color.upper())
+        self.new_cat_color_btn.setStyleSheet(
+            f"QPushButton {{ border-left: 14px solid {self._new_cat_color}; text-align: left; padding: 4px 8px; }}"
+        )
+
+    def _pick_new_custom_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._new_cat_color), self, "Pick Custom Category Color")
+        if chosen.isValid():
+            self._new_cat_color = chosen.name()
+            self._style_new_cat_btn()
+
+    def _add_custom_category(self) -> None:
+        name = self.new_cat_name.text().strip()
+        if not name:
+            return
+        slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "group"
+        existing = {c["id"] for c in self.custom_categories}
+        cid = f"custom_{slug}"
+        n = 2
+        while cid in existing:
+            cid = f"custom_{slug}_{n}"
+            n += 1
+        entry = {"id": cid, "label": name, "short": name[:14], "color": self._new_cat_color}
+        self.custom_categories.append(entry)
+        self.colors["categories"][cid] = self._new_cat_color
+        self.new_cat_name.clear()
+        self._rebuild_custom_list()
+
+    def _pick_existing_custom_color(self, cid: str) -> None:
+        for cc in self.custom_categories:
+            if cc["id"] == cid:
+                chosen = QColorDialog.getColor(QColor(cc.get("color", "#6366f1")), self, f"Color for {cc['label']}")
+                if chosen.isValid():
+                    cc["color"] = chosen.name()
+                    self.colors["categories"][cid] = chosen.name()
+                    self._rebuild_custom_list()
+                break
+
+    def _delete_custom_category(self, cid: str) -> None:
+        self.custom_categories = [c for c in self.custom_categories if c["id"] != cid]
+        self.colors["categories"].pop(cid, None)
+        if cid not in self.deleted_custom_ids:
+            self.deleted_custom_ids.append(cid)
+        self._rebuild_custom_list()
+
+    def _rebuild_custom_list(self) -> None:
+        while self.custom_list_lay.count():
+            item = self.custom_list_lay.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+
+        if not self.custom_categories:
+            empty = QLabel("<span style='opacity:0.65'>No custom categories yet. Add one above!</span>")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.custom_list_lay.addWidget(empty)
+        else:
+            for cc in self.custom_categories:
+                cid = cc["id"]
+                col = cc.get("color", "#6366f1")
+                row_w = QWidget()
+                rl = QHBoxLayout(row_w)
+                rl.setContentsMargins(4, 2, 4, 2)
+
+                pill = QLabel(cc["label"])
+                pill.setMinimumWidth(180)
+                pill.setFixedHeight(28)
+                pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                pill.setStyleSheet(
+                    f"background-color: {col}; color: {contrast_text(col)}; border-radius: 6px; padding: 2px 10px; font-weight: 600;"
+                )
+
+                c_btn = QPushButton(col.upper())
+                c_btn.setFixedWidth(96)
+                c_btn.setStyleSheet(f"QPushButton {{ border-left: 14px solid {col}; text-align: left; padding: 4px 8px; }}")
+                c_btn.clicked.connect(lambda _=False, k=cid: self._pick_existing_custom_color(k))
+
+                del_btn = QPushButton("Delete")
+                del_btn.clicked.connect(lambda _=False, k=cid: self._delete_custom_category(k))
+
+                rl.addWidget(pill, 1)
+                rl.addWidget(c_btn)
+                rl.addWidget(del_btn)
+                self.custom_list_lay.addWidget(row_w)
+
+        self.custom_list_lay.addStretch()
+
     def _on_preset_changed(self, name: str) -> None:
         if name not in COLOR_PRESETS:
             return
+        custom_cols = {c["id"]: c.get("color", "#6366f1") for c in self.custom_categories}
         self.colors = copy.deepcopy(COLOR_PRESETS[name])
+        self.colors["categories"].update(custom_cols)
         for (section, key) in self._widgets:
             self._apply_swatch(section, key, self.colors[section][key])
 
     def _on_reset(self) -> None:
+        custom_cols = {c["id"]: c.get("color", "#6366f1") for c in self.custom_categories}
         self.colors = copy.deepcopy(DEFAULT_COLORS)
+        self.colors["categories"].update(custom_cols)
         for (section, key) in self._widgets:
             self._apply_swatch(section, key, self.colors[section][key])
         self.tint_mode_combo.setCurrentIndex(0)
@@ -328,3 +497,6 @@ class ColorsDialog(QDialog):
 
     def result_values(self) -> tuple[dict[str, dict[str, str]], str, int]:
         return self.colors, self.tint_mode_combo.currentData(), self.alpha_slider.value()
+
+    def result_custom_categories(self) -> tuple[list[dict[str, str]], list[str]]:
+        return self.custom_categories, self.deleted_custom_ids

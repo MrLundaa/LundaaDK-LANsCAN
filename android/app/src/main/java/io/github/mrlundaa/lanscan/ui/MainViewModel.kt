@@ -7,11 +7,15 @@ import io.github.mrlundaa.lanscan.data.AppPreferences
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
+import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
+import io.github.mrlundaa.lanscan.model.CustomCategory
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.NetworkEnvInfo
+import io.github.mrlundaa.lanscan.model.PingResult
+import io.github.mrlundaa.lanscan.model.RememberedNetwork
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.ThemeMode
@@ -29,38 +33,74 @@ data class MainUiState(
     val scanMode: ScanMode = ScanMode.FULL,
     val scanning: Boolean = false,
     val deepScanningIp: String? = null,
+    val pingingIp: String? = null,
+    val pingResults: Map<String, PingResult> = emptyMap(),
     val progressPct: Int = 0,
     val progressMessage: String = "Ready to scan your LAN.",
     val hosts: List<HostRecord> = emptyList(),
     val selectedIp: String? = null,
-    val categoryFilter: DeviceCategory? = null, // null = All
+    val categoryFilterKey: String? = null, // null = All, built-in key, or custom_<slug>
+    val customCategories: List<CustomCategory> = emptyList(),
+    val activeNetworkBaseline: RememberedNetwork? = null,
+    val rememberedNetworks: List<RememberedNetwork> = emptyList(),
     val searchQuery: String = "",
     val onlyWeb: Boolean = false,
     val onlySsh: Boolean = false,
     val onlyRisks: Boolean = false,
     val onlyDnsMismatch: Boolean = false,
+    val onlyChanges: Boolean = false,
+    val showOffline: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val palettePreset: ColorPalettePreset = ColorPalettePreset.VIBRANT,
     val subtleRowTint: Boolean = true,
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
-    fun filteredHosts(): List<HostRecord> = hosts.filter { h ->
-        if (categoryFilter != null && h.category != categoryFilter) return@filter false
-        if (onlyWeb && h.webUrls().isEmpty()) return@filter false
-        if (onlySsh && !h.hasSsh()) return@filter false
-        if (onlyRisks && h.riskLevel == RiskLevel.CLEAN) return@filter false
-        if (onlyDnsMismatch && !h.dnsMismatch) return@filter false
-        if (searchQuery.isNotBlank()) {
-            val q = searchQuery.lowercase()
-            val blob = listOf(
-                h.ip, h.displayName(), h.bestName, h.customLabel, h.mac, h.vendor,
-                h.osGuess, h.summary, h.notes, h.openPorts().joinToString(" "),
-                h.ptr.values.flatten().joinToString(" "), h.riskLevel.label
-            ).joinToString(" ").lowercase()
-            if (q !in blob) return@filter false
+    fun validCustomIds(): Set<String> = customCategories.map { it.id }.toSet()
+
+    fun categoryLabel(key: String): String {
+        if (key.startsWith("custom_")) {
+            customCategories.firstOrNull { it.id == key }?.let { return it.label }
         }
-        true
+        return DeviceCategory.fromKey(key).label
+    }
+
+    fun categoryShortLabel(key: String): String {
+        if (key.startsWith("custom_")) {
+            customCategories.firstOrNull { it.id == key }?.let { return it.shortLabel }
+        }
+        return DeviceCategory.fromKey(key).shortLabel
+    }
+
+    fun allCategoryKeys(): List<Pair<String, String>> {
+        val builtIn = DeviceCategory.entries.filter { it != DeviceCategory.UNKNOWN }.map { it.key to it.label }
+        val custom = customCategories.map { it.id to it.label }
+        return builtIn + custom + (DeviceCategory.UNKNOWN.key to DeviceCategory.UNKNOWN.label)
+    }
+
+    fun filteredHosts(): List<HostRecord> {
+        val customIds = validCustomIds()
+        return hosts.filter { h ->
+            if (!showOffline && h.diffStatus == DiffStatus.OFFLINE) return@filter false
+            val effKey = h.effectiveCategoryKey(customIds)
+            if (categoryFilterKey != null && effKey != categoryFilterKey) return@filter false
+            if (onlyWeb && h.webUrls().isEmpty()) return@filter false
+            if (onlySsh && !h.hasSsh()) return@filter false
+            if (onlyRisks && h.riskLevel == RiskLevel.CLEAN) return@filter false
+            if (onlyDnsMismatch && !h.dnsMismatch) return@filter false
+            if (onlyChanges && h.diffStatus == DiffStatus.ONLINE) return@filter false
+            if (searchQuery.isNotBlank()) {
+                val q = searchQuery.lowercase()
+                val blob = listOf(
+                    h.ip, h.displayName(), h.bestName, h.customLabel, h.mac, h.vendor,
+                    h.osGuess, h.summary, h.notes, h.openPorts().joinToString(" "),
+                    h.ptr.values.flatten().joinToString(" "), h.riskLevel.label,
+                    categoryLabel(effKey), effKey
+                ).joinToString(" ").lowercase()
+                if (q !in blob) return@filter false
+            }
+            true
+        }
     }
 
     fun selectedHost(): HostRecord? = hosts.firstOrNull { it.ip == selectedIp }
@@ -70,13 +110,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AppPreferences(application)
     private val scanner = LanScanner(application)
     private var scanJob: Job? = null
-    private var previousIps: Set<String> = emptySet()
 
     private val _state = MutableStateFlow(
         MainUiState(
             themeMode = prefs.themeMode,
             palettePreset = prefs.palettePreset,
-            subtleRowTint = prefs.subtleRowTint
+            subtleRowTint = prefs.subtleRowTint,
+            customCategories = prefs.getCustomCategories(),
+            rememberedNetworks = prefs.getRememberedNetworks()
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -87,25 +128,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshNetworkEnv() {
         val env = NetworkEnv.detectActiveNetwork(getApplication())
+        val target = env?.rangeStr ?: _state.value.targetRange
+        val matched = prefs.findRememberedNetwork(target, env?.gatewayIp.orEmpty())
         _state.update {
             it.copy(
                 env = env,
-                targetRange = env?.rangeStr ?: it.targetRange,
-                progressMessage = if (env != null) "Connected: ${env.interfaceName} (${env.localIp}/${env.prefixLen})" else "No active Wi-Fi/LAN detected — enter range manually."
+                targetRange = target,
+                activeNetworkBaseline = matched,
+                rememberedNetworks = prefs.getRememberedNetworks(),
+                progressMessage = if (env != null) {
+                    val wifiPart = env.wifiLinkSpeedMbps?.let { spd -> " · ${spd} Mbps" }.orEmpty()
+                    val memPart = if (matched != null) " · Remembered (${matched.hosts.size} known)" else ""
+                    "Connected: ${env.interfaceName} (${env.localIp}/${env.prefixLen}$wifiPart)$memPart"
+                } else {
+                    "No active Wi-Fi/LAN detected — enter range manually."
+                }
             )
         }
     }
 
-    fun setTargetRange(v: String) = _state.update { it.copy(targetRange = v) }
+    fun setTargetRange(v: String) = _state.update {
+        val matched = prefs.findRememberedNetwork(v, it.env?.gatewayIp.orEmpty())
+        it.copy(targetRange = v, activeNetworkBaseline = matched)
+    }
     fun setScanMode(m: ScanMode) = _state.update { it.copy(scanMode = m) }
-    fun setCategoryFilter(c: DeviceCategory?) = _state.update { it.copy(categoryFilter = c) }
+    fun setCategoryFilter(key: String?) = _state.update { it.copy(categoryFilterKey = key) }
     fun setSearchQuery(q: String) = _state.update { it.copy(searchQuery = q) }
     fun toggleWeb() = _state.update { it.copy(onlyWeb = !it.onlyWeb) }
     fun toggleSsh() = _state.update { it.copy(onlySsh = !it.onlySsh) }
     fun toggleRisks() = _state.update { it.copy(onlyRisks = !it.onlyRisks) }
     fun toggleDnsMismatch() = _state.update { it.copy(onlyDnsMismatch = !it.onlyDnsMismatch) }
+    fun toggleChanges() = _state.update { it.copy(onlyChanges = !it.onlyChanges) }
+    fun toggleShowOffline() = _state.update { it.copy(showOffline = !it.showOffline) }
     fun selectHost(ip: String?) = _state.update { it.copy(selectedIp = ip) }
     fun clearMessages() = _state.update { it.copy(errorMessage = null, toastMessage = null) }
+
+    fun acceptCurrentAsBaseline() {
+        val st = _state.value
+        val active = st.hosts.filter { it.diffStatus != DiffStatus.OFFLINE }
+            .map { it.copy(diffStatus = DiffStatus.ONLINE, diffDetails = "") }
+        if (active.isEmpty()) return
+        val saved = prefs.saveNetworkBaseline(
+            targetRange = st.targetRange,
+            gatewayIp = st.env?.gatewayIp.orEmpty(),
+            hosts = active,
+            customIds = st.validCustomIds()
+        )
+        _state.update {
+            it.copy(
+                hosts = active,
+                activeNetworkBaseline = saved,
+                rememberedNetworks = prefs.getRememberedNetworks(),
+                onlyChanges = false,
+                toastMessage = "Saved trusted baseline (${active.size} hosts) for ${saved.name}"
+            )
+        }
+    }
+
+    fun forgetRememberedNetwork(id: String) {
+        prefs.deleteRememberedNetwork(id)
+        _state.update { st ->
+            st.copy(
+                rememberedNetworks = prefs.getRememberedNetworks(),
+                activeNetworkBaseline = if (st.activeNetworkBaseline?.id == id) null else st.activeNetworkBaseline,
+                toastMessage = "Forgot remembered network"
+            )
+        }
+    }
 
     fun setThemeMode(m: ThemeMode) {
         prefs.themeMode = m
@@ -122,40 +211,118 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(subtleRowTint = enabled) }
     }
 
+    fun addCustomCategory(label: String, colorHex: String): CustomCategory? {
+        if (label.isBlank()) return null
+        val created = prefs.addCustomCategory(label, colorHex)
+        val updated = prefs.getCustomCategories()
+        _state.update {
+            it.copy(
+                customCategories = updated,
+                toastMessage = "Created category '${created.label}'"
+            )
+        }
+        return created
+    }
+
+    fun deleteCustomCategory(id: String) {
+        prefs.deleteCustomCategory(id)
+        val updated = prefs.getCustomCategories()
+        _state.update { st ->
+            st.copy(
+                customCategories = updated,
+                categoryFilterKey = if (st.categoryFilterKey == id) null else st.categoryFilterKey,
+                hosts = st.hosts.map { if (it.categoryOverride == id) it.copy(categoryOverride = "") else it },
+                toastMessage = "Deleted custom category"
+            )
+        }
+    }
+
+    fun setHostCategory(host: HostRecord, categoryOverride: String) {
+        val key = if (host.mac.isNotBlank()) "mac:${host.mac.lowercase()}" else "ip:${host.ip}"
+        prefs.saveAnnotation(key, host.customLabel, host.notes, categoryOverride)
+        _state.update { st ->
+            val lbl = if (categoryOverride.isBlank()) {
+                "Auto-detect (${host.category.label})"
+            } else {
+                st.categoryLabel(categoryOverride)
+            }
+            st.copy(
+                hosts = st.hosts.map { if (it.ip == host.ip) it.copy(categoryOverride = categoryOverride) else it },
+                toastMessage = "Category for ${host.ip} set to $lbl"
+            )
+        }
+    }
+
     fun startOrStopScan() {
         if (_state.value.scanning) {
             scanJob?.cancel()
             _state.update { it.copy(scanning = false, progressMessage = "Scan stopped.") }
             return
         }
+        val envNow = NetworkEnv.detectActiveNetwork(getApplication())
         val cur = _state.value
-        if (cur.hosts.isNotEmpty() && previousIps.isEmpty()) {
-            previousIps = cur.hosts.map { it.ip }.toSet()
+        val gw = envNow?.gatewayIp.orEmpty()
+        val remembered = prefs.findRememberedNetwork(cur.targetRange, gw)
+        _state.update {
+            it.copy(
+                env = envNow ?: it.env,
+                activeNetworkBaseline = remembered,
+                scanning = true,
+                progressPct = 2,
+                progressMessage = if (remembered != null) "Scanning remembered network (${remembered.hosts.size} known hosts)..." else "Starting scan...",
+                errorMessage = null
+            )
         }
-        _state.update { it.copy(scanning = true, progressPct = 2, progressMessage = "Starting scan...", errorMessage = null) }
 
         scanJob = viewModelScope.launch {
             try {
                 val results = scanner.runScan(
                     targetRange = cur.targetRange,
-                    env = cur.env,
+                    env = envNow ?: cur.env,
                     mode = cur.scanMode,
                     onProgress = { pct, msg ->
                         _state.update { it.copy(progressPct = pct, progressMessage = msg) }
                     },
                     onHostsUpdate = { partial ->
-                        val annotated = applyAnnotationsAndDiff(partial)
-                        _state.update { it.copy(hosts = annotated) }
+                        val annotated = partial.map { applySingleAnnotation(it) }
+                        val diffed = if (remembered != null) computeDiff(annotated, remembered.hosts, includeOffline = false) else annotated
+                        _state.update { it.copy(hosts = diffed) }
                     }
                 )
-                val annotated = applyAnnotationsAndDiff(results)
-                if (previousIps.isEmpty()) previousIps = annotated.map { it.ip }.toSet()
+                val annotated = results.map { applySingleAnnotation(it) }
+                val finalHosts: List<HostRecord>
+                val activeBaseline: RememberedNetwork?
+                val statusMsg: String
+
+                if (remembered != null) {
+                    finalHosts = computeDiff(annotated, remembered.hosts, includeOffline = true)
+                    val newCnt = finalHosts.count { it.diffStatus == DiffStatus.NEW }
+                    val chgCnt = finalHosts.count { it.diffStatus == DiffStatus.CHANGED }
+                    val offCnt = finalHosts.count { it.diffStatus == DiffStatus.OFFLINE }
+                    if (newCnt == 0 && chgCnt == 0 && offCnt == 0) {
+                        prefs.touchNetworkScan(cur.targetRange, gw)
+                        activeBaseline = prefs.findRememberedNetwork(cur.targetRange, gw) ?: remembered
+                        statusMsg = "Found ${annotated.size} active hosts — no changes since baseline."
+                    } else {
+                        activeBaseline = remembered
+                        statusMsg = "Found ${annotated.size} hosts · $newCnt NEW, $chgCnt CHANGED, $offCnt OFFLINE."
+                    }
+                } else {
+                    finalHosts = annotated
+                    activeBaseline = if (annotated.isNotEmpty()) {
+                        prefs.saveNetworkBaseline(cur.targetRange, gw, annotated, _state.value.validCustomIds())
+                    } else null
+                    statusMsg = "Found ${annotated.size} active hosts — network remembered for future change monitoring."
+                }
+
                 _state.update {
                     it.copy(
                         scanning = false,
                         progressPct = 100,
-                        hosts = annotated,
-                        progressMessage = "Found ${annotated.size} active hosts."
+                        hosts = finalHosts,
+                        activeNetworkBaseline = activeBaseline,
+                        rememberedNetworks = prefs.getRememberedNetworks(),
+                        progressMessage = statusMsg
                     )
                 }
             } catch (e: Exception) {
@@ -187,13 +354,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveHostNotes(host: HostRecord, label: String, notes: String) {
+    fun runPingDiagnostics(host: HostRecord) {
+        if (_state.value.pingingIp != null) return
+        _state.update { it.copy(pingingIp = host.ip) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = ProtocolProbes.runPingTest(host.ip, count = 5)
+            _state.update { st ->
+                st.copy(
+                    pingingIp = null,
+                    pingResults = st.pingResults + (host.ip to res)
+                )
+            }
+        }
+    }
+
+    fun saveHostNotes(host: HostRecord, label: String, notes: String, categoryOverride: String = host.categoryOverride) {
         val key = if (host.mac.isNotBlank()) "mac:${host.mac.lowercase()}" else "ip:${host.ip}"
-        prefs.saveAnnotation(key, label, notes)
+        prefs.saveAnnotation(key, label, notes, categoryOverride)
         _state.update { st ->
             st.copy(
-                hosts = st.hosts.map { if (it.ip == host.ip) it.copy(customLabel = label.trim(), notes = notes.trim()) else it },
-                toastMessage = "Saved label & notes for ${host.ip}"
+                hosts = st.hosts.map {
+                    if (it.ip == host.ip) {
+                        it.copy(customLabel = label.trim(), notes = notes.trim(), categoryOverride = categoryOverride)
+                    } else it
+                },
+                toastMessage = "Saved label, notes & category for ${host.ip}"
             )
         }
     }
@@ -209,22 +394,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportMarkdown(): String {
         val st = _state.value
+        val customIds = st.validCustomIds()
         val sb = StringBuilder()
         sb.appendLine("# LANsCAN Report")
         sb.appendLine()
         sb.appendLine("- **Target:** `${st.targetRange}`")
         sb.appendLine("- **Active Hosts:** ${st.hosts.size}")
         sb.appendLine()
-        for (cat in DeviceCategory.entries) {
-            val items = st.hosts.filter { it.category == cat }
+        for ((catKey, catLabel) in st.allCategoryKeys()) {
+            val items = st.hosts.filter { it.effectiveCategoryKey(customIds) == catKey }
             if (items.isEmpty()) continue
-            sb.appendLine("## ${cat.label} (${items.size})")
-            sb.appendLine("| IP | Name | RTT | Open Ports | Risk | Summary |")
-            sb.appendLine("|---|---|---|---|---|---|")
+            sb.appendLine("## $catLabel (${items.size})")
+            sb.appendLine("| IP | Name | Vendor | RTT | Open Ports | Risk | Summary |")
+            sb.appendLine("|---|---|---|---|---|---|---|")
             for (h in items) {
                 val rtt = h.rttMs?.let { "%.1fms".format(it) } ?: "—"
                 val ports = h.openPorts().joinToString(", ").ifBlank { "—" }
-                sb.appendLine("| `${h.ip}` | ${h.displayName()} | $rtt | $ports | ${h.riskLevel.label} | ${h.summary.ifBlank { "—" }} |")
+                sb.appendLine("| `${h.ip}` | ${h.displayName()} | ${h.vendor.ifBlank { "—" }} | $rtt | $ports | ${h.riskLevel.label} | ${h.summary.ifBlank { "—" }} |")
             }
             sb.appendLine()
         }
@@ -266,16 +452,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return if (format == "adguard") "rewrites:\n" + lines.joinToString("\n") else lines.joinToString("\n")
     }
 
+    private fun computeDiff(
+        current: List<HostRecord>,
+        baseline: List<BaselineHost>,
+        includeOffline: Boolean
+    ): List<HostRecord> {
+        if (baseline.isEmpty()) return current
+        val baseByMac = baseline.filter { it.mac.isNotBlank() }.associateBy { it.mac.lowercase() }
+        val baseByIp = baseline.associateBy { it.ip }
+        val matchedBaseIps = mutableSetOf<String>()
+        val result = mutableListOf<HostRecord>()
+
+        for (h in current) {
+            val prev = if (h.mac.isNotBlank()) {
+                baseByMac[h.mac.lowercase()] ?: baseByIp[h.ip]
+            } else {
+                baseByIp[h.ip]
+            }
+            if (prev == null) {
+                result.add(
+                    h.copy(
+                        diffStatus = DiffStatus.NEW,
+                        diffDetails = "Newly joined this network since baseline"
+                    )
+                )
+            } else {
+                matchedBaseIps.add(prev.ip)
+                val changes = mutableListOf<String>()
+                if (prev.ip != h.ip) changes.add("IP changed (${prev.ip} → ${h.ip})")
+                if (prev.mac.isNotBlank() && h.mac.isNotBlank() && !prev.mac.equals(h.mac, ignoreCase = true)) {
+                    changes.add("MAC changed (${prev.mac} → ${h.mac})")
+                }
+                if (prev.bestName.isNotBlank() && h.bestName.isNotBlank() && !prev.bestName.equals(h.bestName, ignoreCase = true)) {
+                    changes.add("Name changed (${prev.bestName} → ${h.bestName})")
+                }
+                val prevPorts = prev.openPorts.toSet()
+                val currPorts = h.openPorts().toSet()
+                if ((prevPorts.isNotEmpty() || currPorts.isNotEmpty()) && prevPorts != currPorts) {
+                    val added = (currPorts - prevPorts).sorted()
+                    val removed = (prevPorts - currPorts).sorted()
+                    if (added.isNotEmpty()) changes.add("+ports ${added.take(6).joinToString(",")}")
+                    if (removed.isNotEmpty()) changes.add("-ports ${removed.take(6).joinToString(",")}")
+                }
+                val prevRiskOrder = RiskLevel.entries.firstOrNull { it.key == prev.riskLevelKey }?.order ?: 0
+                if (h.riskLevel.order > prevRiskOrder) {
+                    changes.add("Risk escalated (${prev.riskLevelKey.uppercase()} → ${h.riskLevel.label.uppercase()})")
+                }
+                if (changes.isNotEmpty()) {
+                    result.add(h.copy(diffStatus = DiffStatus.CHANGED, diffDetails = changes.joinToString("; ")))
+                } else {
+                    result.add(h.copy(diffStatus = DiffStatus.ONLINE, diffDetails = ""))
+                }
+            }
+        }
+
+        if (includeOffline) {
+            val currIps = current.map { it.ip }.toSet()
+            for (bh in baseline) {
+                if (bh.ip !in matchedBaseIps && bh.ip !in currIps) {
+                    val ghost = applySingleAnnotation(
+                        HostRecord(
+                            ip = bh.ip,
+                            aliveProbe = false,
+                            mac = bh.mac,
+                            vendor = bh.vendor,
+                            bestName = bh.bestName,
+                            category = DeviceCategory.fromKey(bh.categoryKey),
+                            categoryOverride = if (bh.categoryKey.startsWith("custom_")) bh.categoryKey else "",
+                            diffStatus = DiffStatus.OFFLINE,
+                            diffDetails = "Known host on this network did not respond"
+                        )
+                    )
+                    result.add(ghost.copy(diffStatus = DiffStatus.OFFLINE, diffDetails = "Known host on this network did not respond"))
+                }
+            }
+        }
+        return result.sortedBy { it.ipNumeric() }
+    }
+
     private fun applySingleAnnotation(h: HostRecord): HostRecord {
-        val (lbl, notes) = if (h.mac.isNotBlank()) {
-            prefs.getAnnotation("mac:${h.mac.lowercase()}").takeIf { it.first.isNotBlank() || it.second.isNotBlank() }
-                ?: prefs.getAnnotation("ip:${h.ip}")
+        val ann = if (h.mac.isNotBlank()) {
+            val byMac = prefs.getAnnotation("mac:${h.mac.lowercase()}")
+            if (byMac.label.isNotBlank() || byMac.notes.isNotBlank() || byMac.categoryOverride.isNotBlank()) byMac
+            else prefs.getAnnotation("ip:${h.ip}")
         } else {
             prefs.getAnnotation("ip:${h.ip}")
         }
-        val diff = if (previousIps.isNotEmpty() && h.ip !in previousIps) DiffStatus.NEW else DiffStatus.ONLINE
-        return h.copy(customLabel = lbl, notes = notes, diffStatus = diff)
+        return h.copy(
+            customLabel = ann.label,
+            notes = ann.notes,
+            categoryOverride = ann.categoryOverride
+        )
     }
-
-    private fun applyAnnotationsAndDiff(list: List<HostRecord>): List<HostRecord> = list.map { applySingleAnnotation(it) }
 }

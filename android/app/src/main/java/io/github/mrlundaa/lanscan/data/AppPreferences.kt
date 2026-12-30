@@ -1,9 +1,24 @@
 package io.github.mrlundaa.lanscan.data
 
 import android.content.Context
+import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
+import io.github.mrlundaa.lanscan.model.CustomCategory
+import io.github.mrlundaa.lanscan.model.DiffStatus
+import io.github.mrlundaa.lanscan.model.HostRecord
+import io.github.mrlundaa.lanscan.model.RememberedNetwork
 import io.github.mrlundaa.lanscan.model.ThemeMode
+import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class HostAnnotation(
+    val label: String = "",
+    val notes: String = "",
+    val categoryOverride: String = ""
+)
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("lanscan_prefs", Context.MODE_PRIVATE)
@@ -20,24 +35,261 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("subtle_row_tint", true)
         set(value) = prefs.edit().putBoolean("subtle_row_tint", value).apply()
 
-    fun getAnnotation(key: String): Pair<String, String> {
+    fun getAnnotation(key: String): HostAnnotation {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
         return try {
-            val obj = JSONObject(raw).optJSONObject(key) ?: return "" to ""
-            obj.optString("label", "") to obj.optString("notes", "")
+            val obj = JSONObject(raw).optJSONObject(key) ?: return HostAnnotation()
+            HostAnnotation(
+                label = obj.optString("label", ""),
+                notes = obj.optString("notes", ""),
+                categoryOverride = obj.optString("category_override", "")
+            )
         } catch (_: Exception) {
-            "" to ""
+            HostAnnotation()
         }
     }
 
-    fun saveAnnotation(key: String, label: String, notes: String) {
+    fun saveAnnotation(key: String, label: String, notes: String, categoryOverride: String = "") {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
-        if (label.isBlank() && notes.isBlank()) {
+        val lbl = label.trim()
+        val nts = notes.trim()
+        val ov = categoryOverride.trim()
+        if (lbl.isBlank() && nts.isBlank() && ov.isBlank()) {
             root.remove(key)
         } else {
-            root.put(key, JSONObject().put("label", label.trim()).put("notes", notes.trim()))
+            val entry = JSONObject()
+                .put("label", lbl)
+                .put("notes", nts)
+            if (ov.isNotBlank()) entry.put("category_override", ov)
+            root.put(key, entry)
         }
         prefs.edit().putString("annotations_json", root.toString()).apply()
+    }
+
+    fun getCustomCategories(): List<CustomCategory> {
+        val raw = prefs.getString("custom_categories_json", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    val label = o.optString("label", "").trim()
+                    if (id.isNotBlank() && label.isNotBlank()) {
+                        add(
+                            CustomCategory(
+                                id = id,
+                                label = label,
+                                shortLabel = o.optString("short", "").ifBlank { label.take(14) },
+                                colorHex = o.optString("color", "#6366F1").ifBlank { "#6366F1" }
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCustomCategories(list: List<CustomCategory>) {
+        val arr = JSONArray()
+        for (c in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", c.id)
+                    .put("label", c.label)
+                    .put("short", c.shortLabel)
+                    .put("color", c.colorHex)
+            )
+        }
+        prefs.edit().putString("custom_categories_json", arr.toString()).apply()
+    }
+
+    fun addCustomCategory(label: String, colorHex: String): CustomCategory {
+        val clean = label.trim()
+        val slug = clean.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "group" }
+        val current = getCustomCategories().toMutableList()
+        val existing = current.map { it.id }.toSet()
+        var cid = "custom_$slug"
+        var n = 2
+        while (cid in existing) {
+            cid = "custom_${slug}_$n"
+            n++
+        }
+        val created = CustomCategory(
+            id = cid,
+            label = clean,
+            shortLabel = clean.take(14),
+            colorHex = if (colorHex.startsWith("#")) colorHex else "#6366F1"
+        )
+        current.add(created)
+        saveCustomCategories(current)
+        return created
+    }
+
+    fun deleteCustomCategory(id: String) {
+        val remaining = getCustomCategories().filterNot { it.id == id }
+        saveCustomCategories(remaining)
+        // Clear any host overrides referencing this deleted custom category
+        val raw = prefs.getString("annotations_json", "{}") ?: "{}"
+        try {
+            val root = JSONObject(raw)
+            var changed = false
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val entry = root.optJSONObject(k) ?: continue
+                if (entry.optString("category_override", "") == id) {
+                    entry.remove("category_override")
+                    changed = true
+                }
+            }
+            if (changed) prefs.edit().putString("annotations_json", root.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    // ------------------------------------------------------------------
+    // Per-Network Memory & Change Monitoring Baselines
+    // ------------------------------------------------------------------
+    companion object {
+        fun makeNetworkId(targetRange: String, gatewayIp: String = ""): String {
+            val rng = targetRange.trim().replace(Regex("\\s+"), "").lowercase()
+            val gw = gatewayIp.trim().lowercase()
+            return if (gw.isNotBlank()) "$rng@$gw" else rng
+        }
+
+        private fun nowIso(): String =
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+    }
+
+    fun getRememberedNetworks(): List<RememberedNetwork> {
+        val raw = prefs.getString("remembered_networks_json", "{}") ?: "{}"
+        return try {
+            val root = JSONObject(raw)
+            val list = mutableListOf<RememberedNetwork>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val obj = root.optJSONObject(id) ?: continue
+                val hostsArr = obj.optJSONArray("hosts") ?: JSONArray()
+                val bHosts = buildList {
+                    for (i in 0 until hostsArr.length()) {
+                        val ho = hostsArr.optJSONObject(i) ?: continue
+                        val portsArr = ho.optJSONArray("ports") ?: JSONArray()
+                        val ports = buildList {
+                            for (p in 0 until portsArr.length()) add(portsArr.optInt(p))
+                        }
+                        add(
+                            BaselineHost(
+                                ip = ho.optString("ip", ""),
+                                mac = ho.optString("mac", ""),
+                                bestName = ho.optString("name", ""),
+                                vendor = ho.optString("vendor", ""),
+                                categoryKey = ho.optString("cat", "unknown"),
+                                openPorts = ports,
+                                riskLevelKey = ho.optString("risk", "clean")
+                            )
+                        )
+                    }
+                }
+                list.add(
+                    RememberedNetwork(
+                        id = id,
+                        name = obj.optString("name", id),
+                        targetRange = obj.optString("range", ""),
+                        gatewayIp = obj.optString("gw", ""),
+                        lastUpdated = obj.optString("updated", ""),
+                        scanCount = obj.optInt("scans", 1),
+                        hosts = bHosts
+                    )
+                )
+            }
+            list.sortedByDescending { it.lastUpdated }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun findRememberedNetwork(targetRange: String, gatewayIp: String = ""): RememberedNetwork? {
+        val all = getRememberedNetworks()
+        val exactId = makeNetworkId(targetRange, gatewayIp)
+        all.firstOrNull { it.id == exactId }?.let { return it }
+        val cleanRange = targetRange.trim().replace(Regex("\\s+"), "").lowercase()
+        return all.firstOrNull { it.targetRange.trim().replace(Regex("\\s+"), "").lowercase() == cleanRange }
+    }
+
+    fun saveNetworkBaseline(
+        targetRange: String,
+        gatewayIp: String,
+        hosts: List<HostRecord>,
+        customIds: Set<String> = emptySet(),
+        name: String = ""
+    ): RememberedNetwork {
+        val raw = prefs.getString("remembered_networks_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        val id = makeNetworkId(targetRange, gatewayIp)
+        val prev = root.optJSONObject(id)
+        val prevScans = prev?.optInt("scans", 0) ?: 0
+        val label = name.trim().ifBlank { prev?.optString("name", "").orEmpty().ifBlank { targetRange.trim() } }
+        val updated = nowIso()
+
+        val active = hosts.filter { it.diffStatus != DiffStatus.OFFLINE }
+        val hostsArr = JSONArray()
+        val baselineHosts = mutableListOf<BaselineHost>()
+        for (h in active) {
+            val ports = h.openPorts()
+            val pArr = JSONArray()
+            ports.forEach { pArr.put(it) }
+            val effCat = h.effectiveCategoryKey(customIds)
+            hostsArr.put(
+                JSONObject()
+                    .put("ip", h.ip)
+                    .put("mac", h.mac)
+                    .put("name", h.bestName)
+                    .put("vendor", h.vendor)
+                    .put("cat", effCat)
+                    .put("ports", pArr)
+                    .put("risk", h.riskLevel.key)
+            )
+            baselineHosts.add(BaselineHost(h.ip, h.mac, h.bestName, h.vendor, effCat, ports, h.riskLevel.key))
+        }
+
+        val entry = JSONObject()
+            .put("name", label)
+            .put("range", targetRange.trim())
+            .put("gw", gatewayIp.trim())
+            .put("updated", updated)
+            .put("scans", prevScans + 1)
+            .put("hosts", hostsArr)
+        root.put(id, entry)
+        prefs.edit().putString("remembered_networks_json", root.toString()).apply()
+
+        return RememberedNetwork(
+            id = id,
+            name = label,
+            targetRange = targetRange.trim(),
+            gatewayIp = gatewayIp.trim(),
+            lastUpdated = updated,
+            scanCount = prevScans + 1,
+            hosts = baselineHosts
+        )
+    }
+
+    fun touchNetworkScan(targetRange: String, gatewayIp: String) {
+        val raw = prefs.getString("remembered_networks_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { return }
+        val id = makeNetworkId(targetRange, gatewayIp)
+        val entry = root.optJSONObject(id) ?: return
+        entry.put("scans", entry.optInt("scans", 1) + 1)
+        prefs.edit().putString("remembered_networks_json", root.toString()).apply()
+    }
+
+    fun deleteRememberedNetwork(id: String) {
+        val raw = prefs.getString("remembered_networks_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { return }
+        root.remove(id)
+        prefs.edit().putString("remembered_networks_json", root.toString()).apply()
     }
 }

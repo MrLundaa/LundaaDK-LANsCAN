@@ -109,7 +109,18 @@ def _detect_device_context(host: HostRecord) -> dict[str, Any]:
     elif is_avr:
         avr_brand = "AV Receiver"
 
-    is_consumer_iot = is_avr or host.category in ("smarthome", "iot_printer")
+    is_consumer_iot = is_avr or host.category in (
+        "audio_av",
+        "tv_streaming",
+        "gaming",
+        "smarthome",
+        "printer",
+        "printer_3d",
+        "camera_sec",
+        "power_iot",
+        "voip_comm",
+        "iot_printer",
+    )
     return {
         "is_avr": is_avr,
         "avr_brand": avr_brand,

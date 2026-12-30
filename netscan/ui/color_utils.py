@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, QRect, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtCore import QModelIndex, QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem, QStyledItemDelegate
 
-from ..models import CATEGORY_LABELS, DISCOVERY_LABELS
+from ..models import CATEGORY_LABELS, CATEGORY_SHORT_LABELS, DISCOVERY_LABELS
 
 
 def contrast_text(hex_color: str) -> str:
@@ -101,16 +101,47 @@ class AccentIPDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
 
         # Left accent bar
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if tint_mode != "badges_only":
             bar_rect = QRect(option.rect.left() + 1, option.rect.top() + 3, 4, option.rect.height() - 6)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setBrush(QBrush(QColor(bar_hex)))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(bar_rect, 2, 2)
 
+        # Professional corner-patch triangle + halo dot for NEW / CHANGED / OFFLINE hosts
+        ip_left_pad = 11
+        if diff_status in ("new", "changed", "offline"):
+            sc = QColor(bar_hex)
+            # Subtle top-left corner patch triangle
+            tri = QPolygon([
+                QPoint(option.rect.left(), option.rect.top()),
+                QPoint(option.rect.left() + 11, option.rect.top()),
+                QPoint(option.rect.left(), option.rect.top() + 11),
+            ])
+            painter.setBrush(QBrush(sc))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPolygon(tri)
+
+            # Subtle top & bottom highlight frame stroke
+            frame_c = QColor(sc.red(), sc.green(), sc.blue(), 135)
+            painter.setPen(QPen(frame_c, 1))
+            painter.drawLine(option.rect.left(), option.rect.top(), option.rect.right(), option.rect.top())
+            painter.drawLine(option.rect.left(), option.rect.bottom(), option.rect.right(), option.rect.bottom())
+
+            # Glowing status dot beside IP
+            cy = option.rect.center().y()
+            dx = option.rect.left() + 13
+            halo = QColor(sc.red(), sc.green(), sc.blue(), 65)
+            painter.setBrush(QBrush(halo))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPoint(dx, cy), 5, 5)
+            painter.setBrush(QBrush(sc))
+            painter.drawEllipse(QPoint(dx, cy), 3, 3)
+            ip_left_pad = 22
+
         # Monospace IP text
         ip_text = index.data(Qt.ItemDataRole.DisplayRole) or ""
-        text_rect = option.rect.adjusted(11, 0, -4, 0)
+        text_rect = option.rect.adjusted(ip_left_pad, 0, -4, 0)
         font = QFont("Monospace", option.font.pointSize())
         font.setStyleHint(QFont.StyleHint.TypeWriter)
         font.setBold(True)
@@ -128,11 +159,17 @@ class AccentIPDelegate(QStyledItemDelegate):
 
 
 class CategoryPillDelegate(QStyledItemDelegate):
-    """Draws a color-coded category pill badge."""
+    """Draws a color-coded category pill badge (supports all built-in & custom categories)."""
 
-    def __init__(self, get_colors_fn, parent=None) -> None:
+    def __init__(self, get_colors_fn, parent=None, get_short_label_fn=None) -> None:
         super().__init__(parent)
         self._get_colors = get_colors_fn
+        self._get_short_label = get_short_label_fn
+
+    def _label_for(self, cat: str) -> str:
+        if self._get_short_label is not None:
+            return self._get_short_label(cat)
+        return CATEGORY_SHORT_LABELS.get(cat, CATEGORY_LABELS.get(cat, cat))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         painter.save()
@@ -144,16 +181,7 @@ class CategoryPillDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
 
         cat = index.data(Qt.ItemDataRole.UserRole + 1) or "unknown"
-        short_cat = {
-            "network": "Network",
-            "server": "Servers & VMs",
-            "storage": "Storage & NAS",
-            "smarthome": "Smart Home",
-            "iot_printer": "IoT & Printers",
-            "workstation": "Workstations",
-            "unknown": "Unknown",
-        }
-        label = short_cat.get(cat, CATEGORY_LABELS.get(cat, cat))
+        label = self._label_for(cat)
         bg_hex = self._get_colors()["categories"].get(cat, "#6b7280")
         bg = QColor(bg_hex)
 
@@ -194,16 +222,7 @@ class CategoryPillDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         cat = index.data(Qt.ItemDataRole.UserRole + 1) or "unknown"
-        short_cat = {
-            "network": "Network",
-            "server": "Servers & VMs",
-            "storage": "Storage & NAS",
-            "smarthome": "Smart Home",
-            "iot_printer": "IoT & Printers",
-            "workstation": "Workstations",
-            "unknown": "Unknown",
-        }
-        label = short_cat.get(cat, CATEGORY_LABELS.get(cat, cat))
+        label = self._label_for(cat)
         font = QFont(option.font)
         font.setPointSize(max(8, option.font.pointSize() - 1))
         font.setBold(True)

@@ -7,10 +7,18 @@ import datetime
 import ipaddress
 import json
 import os
+import re
 import sys
 from typing import Any
 
-from .models import DEFAULT_COLORS, HostRecord
+from .models import (
+    CATEGORIES,
+    CATEGORY_LABELS,
+    CATEGORY_SHORT_LABELS,
+    DEFAULT_COLORS,
+    HostRecord,
+    normalize_category_key,
+)
 
 if sys.platform == "win32":
     CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "LANsCAN")
@@ -18,6 +26,7 @@ else:
     CONFIG_DIR = os.path.expanduser("~/.config/netscan")
 SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
 ANNOTATIONS_PATH = os.path.join(CONFIG_DIR, "annotations.json")
+NETWORKS_PATH = os.path.join(CONFIG_DIR, "networks.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
 
 
@@ -26,16 +35,25 @@ def _ensure_dirs() -> None:
     os.makedirs(HISTORY_DIR, exist_ok=True)
 
 
-def _merge_colors(saved: dict[str, Any] | None) -> dict[str, dict[str, str]]:
+def _merge_colors(saved: dict[str, Any] | None, custom_categories: list[dict[str, str]] | None = None) -> dict[str, dict[str, str]]:
     merged = copy.deepcopy(DEFAULT_COLORS)
-    if not isinstance(saved, dict):
-        return merged
-    for section, defaults in merged.items():
-        if isinstance(saved.get(section), dict):
-            for k in defaults:
-                val = saved[section].get(k)
-                if isinstance(val, str) and val.startswith("#") and len(val) in (4, 7, 9):
-                    defaults[k] = val
+    if isinstance(saved, dict):
+        for section, defaults in merged.items():
+            if isinstance(saved.get(section), dict):
+                for k in defaults:
+                    val = saved[section].get(k)
+                    if isinstance(val, str) and val.startswith("#") and len(val) in (4, 7, 9):
+                        defaults[k] = val
+                # Preserve custom category colors saved under categories
+                if section == "categories":
+                    for k, val in saved[section].items():
+                        if k.startswith("custom_") and isinstance(val, str) and val.startswith("#") and len(val) in (4, 7, 9):
+                            defaults[k] = val
+    for cc in (custom_categories or []):
+        cid = cc.get("id", "")
+        col = cc.get("color", "#64748b")
+        if cid and isinstance(col, str) and col.startswith("#"):
+            merged["categories"][cid] = col
     return merged
 
 
@@ -44,6 +62,7 @@ class StorageManager:
         _ensure_dirs()
         self.settings: dict[str, Any] = self._load_settings()
         self.annotations: dict[str, dict[str, str]] = self._load_annotations()
+        self.networks: dict[str, dict[str, Any]] = self._load_networks()
 
     # ------------------------------------------------------------------
     # Settings & Customizable Colors
@@ -51,6 +70,7 @@ class StorageManager:
     def _load_settings(self) -> dict[str, Any]:
         defaults: dict[str, Any] = {
             "colors": copy.deepcopy(DEFAULT_COLORS),
+            "custom_categories": [],       # list of {"id": "custom_...", "label": "...", "short": "...", "color": "#..."}
             "row_tint_mode": "subtle",     # "subtle" | "accent_only" | "off"
             "row_tint_alpha": 32,          # 0..90
             "show_offline_hosts": True,
@@ -64,7 +84,14 @@ class StorageManager:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     defaults.update(loaded)
-                    defaults["colors"] = _merge_colors(loaded.get("colors"))
+                    custom_cats = loaded.get("custom_categories", [])
+                    if not isinstance(custom_cats, list):
+                        custom_cats = []
+                    defaults["custom_categories"] = [
+                        c for c in custom_cats
+                        if isinstance(c, dict) and c.get("id") and c.get("label")
+                    ]
+                    defaults["colors"] = _merge_colors(loaded.get("colors"), defaults["custom_categories"])
             except Exception:
                 pass
         return defaults
@@ -78,17 +105,188 @@ class StorageManager:
         return self.settings["colors"]
 
     def set_colors(self, colors: dict[str, dict[str, str]], row_tint_mode: str, row_tint_alpha: int) -> None:
-        self.settings["colors"] = _merge_colors(colors)
+        self.settings["colors"] = _merge_colors(colors, self.get_custom_categories())
         self.settings["row_tint_mode"] = row_tint_mode
         self.settings["row_tint_alpha"] = max(0, min(90, int(row_tint_alpha)))
         self.save_settings()
 
     def reset_colors(self) -> dict[str, dict[str, str]]:
-        self.settings["colors"] = copy.deepcopy(DEFAULT_COLORS)
+        self.settings["colors"] = _merge_colors(DEFAULT_COLORS, self.get_custom_categories())
         self.settings["row_tint_mode"] = "subtle"
         self.settings["row_tint_alpha"] = 32
         self.save_settings()
         return self.settings["colors"]
+
+    # ------------------------------------------------------------------
+    # Custom User Categories (CRUD + Combined Lookups)
+    # ------------------------------------------------------------------
+    def get_custom_categories(self) -> list[dict[str, str]]:
+        return list(self.settings.get("custom_categories", []))
+
+    def set_custom_categories(self, custom_cats: list[dict[str, str]]) -> None:
+        cleaned: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for cc in custom_cats:
+            cid = str(cc.get("id", "")).strip()
+            lbl = str(cc.get("label", "")).strip()
+            col = str(cc.get("color", "#64748b")).strip()
+            if not cid or not lbl or cid in seen:
+                continue
+            seen.add(cid)
+            short = str(cc.get("short", "")).strip() or lbl[:14]
+            if not (col.startswith("#") and len(col) in (4, 7, 9)):
+                col = "#64748b"
+            cleaned.append({"id": cid, "label": lbl, "short": short, "color": col})
+        self.settings["custom_categories"] = cleaned
+        self.settings["colors"] = _merge_colors(self.settings.get("colors"), cleaned)
+        self.save_settings()
+
+    def add_custom_category(self, label: str, color: str = "#6366f1", short: str = "") -> dict[str, str]:
+        lbl = label.strip()
+        slug = re.sub(r"[^a-z0-9]+", "_", lbl.lower()).strip("_") or "group"
+        existing = {c["id"] for c in self.get_custom_categories()}
+        cid = f"custom_{slug}"
+        n = 2
+        while cid in existing:
+            cid = f"custom_{slug}_{n}"
+            n += 1
+        entry = {
+            "id": cid,
+            "label": lbl,
+            "short": (short.strip() or lbl[:14]),
+            "color": color if (color.startswith("#") and len(color) in (4, 7, 9)) else "#6366f1",
+        }
+        cats = self.get_custom_categories()
+        cats.append(entry)
+        self.set_custom_categories(cats)
+        return entry
+
+    def delete_custom_category(self, cid: str) -> None:
+        cats = [c for c in self.get_custom_categories() if c["id"] != cid]
+        self.set_custom_categories(cats)
+        # Clear any annotations pointing to this deleted custom category
+        changed = False
+        for entry in self.annotations.values():
+            if entry.get("category_override") == cid:
+                entry.pop("category_override", None)
+                changed = True
+        if changed:
+            self.save_annotations()
+
+    # ------------------------------------------------------------------
+    # Per-Network Memory & Change Monitoring Baselines
+    # ------------------------------------------------------------------
+    @staticmethod
+    def make_network_id(target_range: str, gateway_ip: str = "") -> str:
+        rng = re.sub(r"\s+", "", (target_range or "").strip().lower())
+        gw = (gateway_ip or "").strip().lower()
+        return f"{rng}@{gw}" if gw else rng
+
+    def _load_networks(self) -> dict[str, dict[str, Any]]:
+        if os.path.exists(NETWORKS_PATH):
+            try:
+                with open(NETWORKS_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {}
+
+    def save_networks(self) -> None:
+        _ensure_dirs()
+        with open(NETWORKS_PATH, "w", encoding="utf-8") as f:
+            json.dump(self.networks, f, indent=2, ensure_ascii=False)
+
+    def get_network_baseline(self, target_range: str, gateway_ip: str = "") -> tuple[dict[str, Any], list[HostRecord]] | None:
+        """Find a remembered network baseline matching target_range (+ gateway if present)."""
+        nid = self.make_network_id(target_range, gateway_ip)
+        entry = self.networks.get(nid)
+        if entry is None:
+            # Fallback: match by target_range alone if gateway was empty/changed
+            rng = re.sub(r"\s+", "", (target_range or "").strip().lower())
+            for candidate in self.networks.values():
+                if re.sub(r"\s+", "", str(candidate.get("target_range", "")).strip().lower()) == rng:
+                    entry = candidate
+                    break
+        if not isinstance(entry, dict):
+            return None
+        hosts = [HostRecord.from_dict(d) for d in entry.get("hosts", []) if isinstance(d, dict)]
+        self.apply_annotations(hosts)
+        return entry, hosts
+
+    def save_network_baseline(
+        self,
+        target_range: str,
+        gateway_ip: str,
+        hosts: list[HostRecord],
+        name: str = "",
+    ) -> dict[str, Any]:
+        nid = self.make_network_id(target_range, gateway_ip)
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        existing = self.networks.get(nid, {})
+        active = [h.to_dict() for h in hosts if h.diff_status != "offline"]
+        entry = {
+            "id": nid,
+            "name": name.strip() or existing.get("name") or target_range.strip(),
+            "target_range": target_range.strip(),
+            "gateway_ip": gateway_ip.strip(),
+            "first_seen": existing.get("first_seen") or now,
+            "last_updated": now,
+            "scan_count": int(existing.get("scan_count", 0)) + 1,
+            "host_count": len(active),
+            "hosts": active,
+        }
+        self.networks[nid] = entry
+        self.save_networks()
+        return entry
+
+    def touch_network_scan_time(self, target_range: str, gateway_ip: str) -> None:
+        nid = self.make_network_id(target_range, gateway_ip)
+        entry = self.networks.get(nid)
+        if entry:
+            entry["last_checked"] = datetime.datetime.now().isoformat(timespec="seconds")
+            entry["scan_count"] = int(entry.get("scan_count", 0)) + 1
+            self.save_networks()
+
+    def list_remembered_networks(self) -> list[dict[str, Any]]:
+        return sorted(
+            self.networks.values(),
+            key=lambda e: e.get("last_updated", ""),
+            reverse=True,
+        )
+
+    def delete_remembered_network(self, nid: str) -> None:
+        if nid in self.networks:
+            self.networks.pop(nid, None)
+            self.save_networks()
+
+    def get_all_categories(self) -> list[tuple[str, str]]:
+        """Built-in categories (with Unknown last) + user custom categories."""
+        base = [(k, lbl) for k, lbl in CATEGORIES if k != "unknown"]
+        custom = [(c["id"], c["label"]) for c in self.get_custom_categories()]
+        return base + custom + [("unknown", CATEGORY_LABELS["unknown"])]
+
+    def get_category_label(self, key: str) -> str:
+        nk = normalize_category_key(key)
+        if nk in CATEGORY_LABELS:
+            return CATEGORY_LABELS[nk]
+        for c in self.get_custom_categories():
+            if c["id"] == nk:
+                return c["label"]
+        return nk
+
+    def get_category_short_label(self, key: str) -> str:
+        nk = normalize_category_key(key)
+        if nk in CATEGORY_SHORT_LABELS:
+            return CATEGORY_SHORT_LABELS[nk]
+        for c in self.get_custom_categories():
+            if c["id"] == nk:
+                return c.get("short") or c["label"]
+        return nk
+
+    def valid_category_keys(self) -> set[str]:
+        return set(CATEGORY_LABELS.keys()) | {c["id"] for c in self.get_custom_categories()}
 
     # ------------------------------------------------------------------
     # Custom Host Labels & Notes (keyed by MAC first, IP fallback)
@@ -119,7 +317,11 @@ class StorageManager:
         return keys
 
     def apply_annotations(self, hosts: list[HostRecord]) -> None:
+        valid_keys = self.valid_category_keys()
         for h in hosts:
+            h.category = normalize_category_key(h.category)
+            if not h.auto_category:
+                h.auto_category = h.category
             ann = None
             for k in self._host_keys(h):
                 if k in self.annotations:
@@ -128,17 +330,31 @@ class StorageManager:
             if ann:
                 h.custom_label = ann.get("label", "")
                 h.notes = ann.get("notes", "")
-                if ann.get("category_override"):
-                    h.category = ann["category_override"]
+                ov = normalize_category_key(ann.get("category_override", "")) if ann.get("category_override") else ""
+                if ov and ov in valid_keys:
+                    h.category_override = ov
+                    h.category = ov
+                else:
+                    h.category_override = ""
+            else:
+                h.category_override = ""
 
     def set_host_annotation(self, host: HostRecord, label: str, notes: str, category_override: str = "") -> None:
         primary_key = f"mac:{host.mac.lower()}" if host.mac else f"ip:{host.ip}"
         host.custom_label = label.strip()
         host.notes = notes.strip()
-        if category_override:
-            host.category = category_override
+        ov = normalize_category_key(category_override) if category_override else ""
+        if ov:
+            if not host.auto_category:
+                host.auto_category = host.category
+            host.category_override = ov
+            host.category = ov
+        else:
+            host.category_override = ""
+            if host.auto_category:
+                host.category = host.auto_category
 
-        if not host.custom_label and not host.notes and not category_override:
+        if not host.custom_label and not host.notes and not ov:
             self.annotations.pop(primary_key, None)
             self.annotations.pop(f"ip:{host.ip}", None)
         else:
@@ -148,10 +364,98 @@ class StorageManager:
                 "last_ip": host.ip,
                 "last_mac": host.mac,
             }
-            if category_override:
-                entry["category_override"] = category_override
+            if ov:
+                entry["category_override"] = ov
             self.annotations[primary_key] = entry
         self.save_annotations()
+
+    # ------------------------------------------------------------------
+    # Per-Network Memory & Change Monitoring Baselines
+    # ------------------------------------------------------------------
+    @staticmethod
+    def make_network_id(target_range: str, gateway_ip: str = "") -> str:
+        rng = re.sub(r"\s+", "", (target_range or "").strip().lower())
+        gw = (gateway_ip or "").strip().lower()
+        return f"{rng}@{gw}" if gw else rng
+
+    def _load_networks(self) -> dict[str, dict[str, Any]]:
+        if os.path.exists(NETWORKS_PATH):
+            try:
+                with open(NETWORKS_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {}
+
+    def save_networks(self) -> None:
+        _ensure_dirs()
+        with open(NETWORKS_PATH, "w", encoding="utf-8") as f:
+            json.dump(self.networks, f, indent=2, ensure_ascii=False)
+
+    def get_network_baseline(self, target_range: str, gateway_ip: str = "") -> tuple[dict[str, Any], list[HostRecord]] | None:
+        """Find a remembered network baseline matching target_range (+ gateway if present)."""
+        nid = self.make_network_id(target_range, gateway_ip)
+        entry = self.networks.get(nid)
+        if entry is None:
+            # Fallback: match by target_range alone if gateway was empty/changed
+            rng = re.sub(r"\s+", "", (target_range or "").strip().lower())
+            for candidate in self.networks.values():
+                if re.sub(r"\s+", "", str(candidate.get("target_range", "")).strip().lower()) == rng:
+                    entry = candidate
+                    break
+        if not isinstance(entry, dict):
+            return None
+        hosts = [HostRecord.from_dict(d) for d in entry.get("hosts", []) if isinstance(d, dict)]
+        self.apply_annotations(hosts)
+        return entry, hosts
+
+    def save_network_baseline(
+        self,
+        target_range: str,
+        gateway_ip: str,
+        hosts: list[HostRecord],
+        name: str = "",
+    ) -> dict[str, Any]:
+        nid = self.make_network_id(target_range, gateway_ip)
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        existing = self.networks.get(nid, {})
+        active = [h.to_dict() for h in hosts if h.diff_status != "offline"]
+        entry = {
+            "id": nid,
+            "name": name.strip() or existing.get("name") or target_range.strip(),
+            "target_range": target_range.strip(),
+            "gateway_ip": gateway_ip.strip(),
+            "first_seen": existing.get("first_seen") or now,
+            "last_updated": now,
+            "scan_count": int(existing.get("scan_count", 0)) + 1,
+            "host_count": len(active),
+            "hosts": active,
+        }
+        self.networks[nid] = entry
+        self.save_networks()
+        return entry
+
+    def touch_network_scan_time(self, target_range: str, gateway_ip: str) -> None:
+        nid = self.make_network_id(target_range, gateway_ip)
+        entry = self.networks.get(nid)
+        if entry:
+            entry["last_checked"] = datetime.datetime.now().isoformat(timespec="seconds")
+            entry["scan_count"] = int(entry.get("scan_count", 0)) + 1
+            self.save_networks()
+
+    def list_remembered_networks(self) -> list[dict[str, Any]]:
+        return sorted(
+            self.networks.values(),
+            key=lambda e: e.get("last_updated", ""),
+            reverse=True,
+        )
+
+    def delete_remembered_network(self, nid: str) -> None:
+        if nid in self.networks:
+            self.networks.pop(nid, None)
+            self.save_networks()
 
     # ------------------------------------------------------------------
     # Scan History & Diff Engine
@@ -287,15 +591,22 @@ class StorageManager:
                     changes.append(f"IP changed ({prev.ip} → {h.ip})")
                 if prev.mac and h.mac and prev.mac.lower() != h.mac.lower():
                     changes.append(f"MAC changed ({prev.mac} → {h.mac})")
+                prev_name = (prev.best_name or "").strip()
+                curr_name = (h.best_name or "").strip()
+                if prev_name and curr_name and prev_name.lower() != curr_name.lower():
+                    changes.append(f"Name changed ({prev_name} → {curr_name})")
                 prev_ports = set(prev.open_ports_list())
                 curr_ports = set(h.open_ports_list())
-                if prev_ports and curr_ports and prev_ports != curr_ports:
+                if (prev_ports or curr_ports) and prev_ports != curr_ports:
                     added = sorted(curr_ports - prev_ports)
                     removed = sorted(prev_ports - curr_ports)
                     if added:
                         changes.append(f"+ports {','.join(map(str, added[:6]))}")
                     if removed:
                         changes.append(f"-ports {','.join(map(str, removed[:6]))}")
+                from .models import RISK_ORDER
+                if RISK_ORDER.get(h.risk_level, 0) > RISK_ORDER.get(prev.risk_level, 0):
+                    changes.append(f"Risk escalated ({prev.risk_level.upper()} → {h.risk_level.upper()})")
                 if changes:
                     h.diff_status = "changed"
                     h.diff_details = "; ".join(changes)

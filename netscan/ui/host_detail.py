@@ -116,10 +116,14 @@ class HostDetailPanel(QWidget):
     security_audit_requested = Signal(object)
     copy_text_requested = Signal(str, str)
     annotation_saved = Signal(object, str, str, str)
+    category_quick_changed = Signal(object, str)
+    manage_categories_requested = Signal()
 
-    def __init__(self, get_colors_fn, parent=None) -> None:
+    def __init__(self, get_colors_fn, parent=None, get_all_categories_fn=None, get_category_label_fn=None) -> None:
         super().__init__(parent)
         self._get_colors = get_colors_fn
+        self._get_all_categories = get_all_categories_fn or (lambda: list(CATEGORIES))
+        self._get_category_label = get_category_label_fn or (lambda k: CATEGORY_LABELS.get(k, k))
         self._host: HostRecord | None = None
         self._build_ui()
         self.clear()
@@ -194,8 +198,12 @@ class HostDetailPanel(QWidget):
         self.os_val.setWordWrap(True)
         self.fw_val = QLabel()
         self.fw_val.setWordWrap(True)
-        self.cat_pill = QLabel()
+        self.cat_pill = QPushButton()
+        self.cat_pill.setFlat(True)
+        self.cat_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cat_pill.setToolTip("Click to change this device's category or create a custom category")
         self.cat_pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.cat_pill.clicked.connect(self._on_cat_pill_clicked)
 
         meta_grid.addWidget(QLabel("<b>IP / RTT:</b>"), 0, 0)
         meta_grid.addWidget(self.ip_val, 0, 1)
@@ -352,11 +360,15 @@ class HostDetailPanel(QWidget):
         nt_lay.addWidget(self.label_edit)
 
         nt_lay.addWidget(QLabel("Category Override:"))
+        cat_ov_row = QHBoxLayout()
         self.cat_combo = QComboBox()
-        self.cat_combo.addItem("Auto-detect", "")
-        for key, lbl in CATEGORIES:
-            self.cat_combo.addItem(lbl, key)
-        nt_lay.addWidget(self.cat_combo)
+        self._refresh_category_combo()
+        cat_ov_row.addWidget(self.cat_combo, 1)
+        self.manage_cats_btn = QPushButton("+ Custom...")
+        self.manage_cats_btn.setToolTip("Create or manage custom categories")
+        self.manage_cats_btn.clicked.connect(self.manage_categories_requested.emit)
+        cat_ov_row.addWidget(self.manage_cats_btn)
+        nt_lay.addLayout(cat_ov_row)
 
         nt_lay.addWidget(QLabel("Notes:"))
         self.notes_edit = QPlainTextEdit()
@@ -434,9 +446,12 @@ class HostDetailPanel(QWidget):
         self.os_val.setText(os_txt)
         self.fw_val.setText(host.firewall_status or "—")
 
-        cat_lbl = CATEGORY_LABELS.get(host.category, host.category)
-        self.cat_pill.setText(cat_lbl)
-        self.cat_pill.setStyleSheet(pill_stylesheet(cat_hex, subtle=False))
+        cat_lbl = self._get_category_label(host.category)
+        is_manual = bool(host.category_override)
+        self.cat_pill.setText(f"{cat_lbl} ▾" if not is_manual else f"{cat_lbl} (Manual) ▾")
+        self.cat_pill.setStyleSheet(
+            pill_stylesheet(cat_hex, subtle=False).replace("QLabel", "QPushButton")
+        )
 
         if host.diff_status in ("new", "changed", "offline"):
             st_hex = colors["status"].get(host.diff_status, "#6b7280")
@@ -597,7 +612,36 @@ class HostDetailPanel(QWidget):
         # Annotations
         self.label_edit.setText(host.custom_label)
         self.notes_edit.setPlainText(host.notes)
-        self.cat_combo.setCurrentIndex(0)
+        self._refresh_category_combo(selected_key=host.category_override)
+
+    def _refresh_category_combo(self, selected_key: str = "") -> None:
+        self.cat_combo.blockSignals(True)
+        self.cat_combo.clear()
+        self.cat_combo.addItem("Auto-detect", "")
+        for key, lbl in self._get_all_categories():
+            self.cat_combo.addItem(lbl, key)
+        idx = self.cat_combo.findData(selected_key or "")
+        self.cat_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cat_combo.blockSignals(False)
+
+    def _on_cat_pill_clicked(self) -> None:
+        if not self._host:
+            return
+        menu = QMenu(self.cat_pill)
+        auto_lbl = self._get_category_label(self._host.auto_category) if self._host.auto_category else "Auto"
+        auto_act = menu.addAction(f"Auto-detect ({auto_lbl})")
+        auto_act.setCheckable(True)
+        auto_act.setChecked(not bool(self._host.category_override))
+        auto_act.triggered.connect(lambda: self._host and self.category_quick_changed.emit(self._host, ""))
+        menu.addSeparator()
+        for key, lbl in self._get_all_categories():
+            act = menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._host.category_override == key)
+            act.triggered.connect(lambda _=False, k=key: self._host and self.category_quick_changed.emit(self._host, k))
+        menu.addSeparator()
+        menu.addAction("+ Manage Custom Categories...", self.manage_categories_requested.emit)
+        menu.exec(self.cat_pill.mapToGlobal(self.cat_pill.rect().bottomLeft()))
 
     def _on_security_finding_selected(self) -> None:
         findings = getattr(self, "_current_findings", [])

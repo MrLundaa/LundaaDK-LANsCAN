@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,14 +35,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Radar
@@ -53,6 +59,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +91,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -97,6 +106,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -106,15 +116,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
+import io.github.mrlundaa.lanscan.model.CustomCategory
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
+import io.github.mrlundaa.lanscan.model.PingResult
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.ThemeMode
+import io.github.mrlundaa.lanscan.ui.theme.CUSTOM_CATEGORY_SWATCHES
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
 import io.github.mrlundaa.lanscan.ui.theme.contrastOn
+import io.github.mrlundaa.lanscan.ui.theme.parseHexColor
 
 private const val REPO_URL = "https://github.com/MrLundaa/LundaaDK-LANsCAN"
 private const val SPONSOR_URL = "https://github.com/sponsors/MrLundaa"
@@ -156,15 +170,22 @@ fun LanScanApp(vm: MainViewModel) {
             }
         ) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
+                val sel = state.selectedHost()!!
                 HostDetailInspector(
-                    host = state.selectedHost()!!,
+                    host = sel,
+                    state = state,
                     initialDetailTab = preferredDetailTab,
-                    deepScanning = state.deepScanningIp == state.selectedHost()!!.ip,
+                    deepScanning = state.deepScanningIp == sel.ip,
+                    pinging = state.pingingIp == sel.ip,
+                    pingResult = state.pingResults[sel.ip],
                     onOpenUrl = { openUrl(context, it) },
                     onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) },
                     onDeepScan = { vm.deepScanHost(it) },
+                    onPing = { vm.runPingDiagnostics(it) },
                     onWol = { vm.sendWakeOnLan(it) },
-                    onSaveNotes = { h, l, n -> vm.saveHostNotes(h, l, n) }
+                    onSaveNotes = { h, l, n, ov -> vm.saveHostNotes(h, l, n, ov) },
+                    onSetCategory = { h, ov -> vm.setHostCategory(h, ov) },
+                    onCreateCustomCategory = { name, col -> vm.addCustomCategory(name, col) }
                 )
             }
         }
@@ -367,26 +388,38 @@ private fun HostsWorkspace(
             }
         }
 
-        // ---- Color-Coded Category Filter Chips (desktop signature look) ----
+        // ---- Color-Coded Granular Category Filter Chips (16 built-in + custom) ----
         val palette = LocalLanScanPalette.current
+        val customIds = state.validCustomIds()
+        var showAllCategories by remember { mutableStateOf(false) }
+        var showNewCatDialog by remember { mutableStateOf(false) }
+        val allKeys = state.allCategoryKeys()
+        val countsByKey = remember(state.hosts, state.customCategories) {
+            state.hosts.groupingBy { it.effectiveCategoryKey(customIds) }.eachCount()
+        }
+        val visibleCats = allKeys.filter { (k, _) ->
+            showAllCategories || (countsByKey[k] ?: 0) > 0 || k in customIds || state.categoryFilterKey == k
+        }
+        val hiddenCount = allKeys.size - visibleCats.size
+
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             item {
                 FilterChip(
-                    selected = state.categoryFilter == null,
+                    selected = state.categoryFilterKey == null,
                     onClick = { vm.setCategoryFilter(null) },
                     label = { Text("All (${state.hosts.size})", fontWeight = FontWeight.SemiBold) }
                 )
             }
-            items(DeviceCategory.entries) { cat ->
-                val count = state.hosts.count { it.category == cat }
-                val c = palette.categoryColor(cat)
-                val selected = state.categoryFilter == cat
+            items(visibleCats, key = { it.first }) { (key, _) ->
+                val count = countsByKey[key] ?: 0
+                val c = palette.categoryColorForKey(key, state.customCategories)
+                val selected = state.categoryFilterKey == key
                 FilterChip(
                     selected = selected,
-                    onClick = { vm.setCategoryFilter(if (selected) null else cat) },
+                    onClick = { vm.setCategoryFilter(if (selected) null else key) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = c,
                         selectedLabelColor = contrastOn(c),
@@ -397,9 +430,34 @@ private fun HostsWorkspace(
                         selected = selected,
                         borderColor = c.copy(alpha = 0.65f)
                     ),
-                    label = { Text("${cat.shortLabel} ($count)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    label = { Text("${state.categoryShortLabel(key)} ($count)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 )
             }
+            if (hiddenCount > 0 || showAllCategories) {
+                item {
+                    AssistChip(
+                        onClick = { showAllCategories = !showAllCategories },
+                        label = { Text(if (showAllCategories) "Hide Empty" else "+$hiddenCount More", fontSize = 11.5.sp) }
+                    )
+                }
+            }
+            item {
+                AssistChip(
+                    onClick = { showNewCatDialog = true },
+                    leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("Category", fontSize = 11.5.sp) }
+                )
+            }
+        }
+
+        if (showNewCatDialog) {
+            CreateCustomCategoryDialog(
+                onDismiss = { showNewCatDialog = false },
+                onCreate = { name, hex ->
+                    vm.addCustomCategory(name, hex)
+                    showNewCatDialog = false
+                }
+            )
         }
 
         // ---- Search & Quick Filters ----
@@ -417,14 +475,94 @@ private fun HostsWorkspace(
                 modifier = Modifier.weight(1f)
             )
         }
+        val changeCount = state.hosts.count { it.diffStatus != DiffStatus.ONLINE }
+        val newCount = state.hosts.count { it.diffStatus == DiffStatus.NEW }
+        val changedCount = state.hosts.count { it.diffStatus == DiffStatus.CHANGED }
+        val offlineCount = state.hosts.count { it.diffStatus == DiffStatus.OFFLINE }
+
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (changeCount > 0) {
+                FilterChip(
+                    selected = state.onlyChanges,
+                    onClick = { vm.toggleChanges() },
+                    label = { Text("Changes ($changeCount)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                )
+            }
             FilterChip(selected = state.onlyWeb, onClick = { vm.toggleWeb() }, label = { Text("Web UI", fontSize = 12.sp) })
             FilterChip(selected = state.onlySsh, onClick = { vm.toggleSsh() }, label = { Text("SSH", fontSize = 12.sp) })
             FilterChip(selected = state.onlyRisks, onClick = { vm.toggleRisks() }, label = { Text("Security Risks", fontSize = 12.sp) })
             FilterChip(selected = state.onlyDnsMismatch, onClick = { vm.toggleDnsMismatch() }, label = { Text("DNS Mismatch", fontSize = 12.sp) })
+            if (offlineCount > 0) {
+                FilterChip(selected = state.showOffline, onClick = { vm.toggleShowOffline() }, label = { Text("Offline ($offlineCount)", fontSize = 12.sp) })
+            }
+        }
+
+        // ---- Network Memory & Intruder/Change Monitor Banner ----
+        if (changeCount > 0) {
+            val bannerAccent = if (changedCount > 0 || offlineCount > 0) Color(0xFFF59E0B) else Color(0xFF22C55E)
+            val summaryParts = buildList {
+                if (newCount > 0) add("$newCount NEW")
+                if (changedCount > 0) add("$changedCount CHANGED")
+                if (offlineCount > 0) add("$offlineCount OFFLINE")
+            }.joinToString(" · ")
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                color = bannerAccent.copy(alpha = 0.13f),
+                border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(bannerAccent))
+                        Text(
+                            "Network Changes: $summaryParts",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.toggleChanges() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(if (state.onlyChanges) "Show All" else "Changes Only", fontSize = 11.5.sp)
+                        }
+                        Button(
+                            onClick = { vm.acceptCurrentAsBaseline() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("Accept Baseline", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
+        } else if (state.activeNetworkBaseline != null && state.hosts.isNotEmpty() && !state.scanning) {
+            val base = state.activeNetworkBaseline
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+                color = Color(0xFF22C55E).copy(alpha = 0.11f),
+                border = BorderStroke(0.8.dp, Color(0xFF22C55E).copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF22C55E)))
+                    Text(
+                        "Remembered Network · No changes detected (baseline ${base.lastUpdated})",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         HorizontalDivider(Modifier.padding(top = 4.dp))
@@ -450,6 +588,7 @@ private fun HostsWorkspace(
                     items(filtered, key = { it.ip }) { host ->
                         HostRowCard(
                             host = host,
+                            state = state,
                             selected = host.ip == state.selectedIp,
                             subtleTint = state.subtleRowTint,
                             onClick = { onSelectHostFromList(host.ip) }
@@ -478,13 +617,19 @@ private fun HostsWorkspace(
                     } else {
                         HostDetailInspector(
                             host = sel,
+                            state = state,
                             initialDetailTab = preferredDetailTab,
                             deepScanning = state.deepScanningIp == sel.ip,
+                            pinging = state.pingingIp == sel.ip,
+                            pingResult = state.pingResults[sel.ip],
                             onOpenUrl = { openUrl(context, it) },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) },
                             onDeepScan = { vm.deepScanHost(it) },
+                            onPing = { vm.runPingDiagnostics(it) },
                             onWol = { vm.sendWakeOnLan(it) },
-                            onSaveNotes = { h, l, n -> vm.saveHostNotes(h, l, n) }
+                            onSaveNotes = { h, l, n, ov -> vm.saveHostNotes(h, l, n, ov) },
+                            onSetCategory = { h, ov -> vm.setHostCategory(h, ov) },
+                            onCreateCustomCategory = { name, col -> vm.addCustomCategory(name, col) }
                         )
                     }
                 }
@@ -496,76 +641,130 @@ private fun HostsWorkspace(
 @Composable
 private fun HostRowCard(
     host: HostRecord,
+    state: MainUiState,
     selected: Boolean,
     subtleTint: Boolean,
     onClick: () -> Unit
 ) {
     val palette = LocalLanScanPalette.current
-    val accent = if (host.diffStatus != DiffStatus.ONLINE) palette.statusColor(host.diffStatus) else palette.categoryColor(host.category)
+    val effCatKey = host.effectiveCategoryKey(state.validCustomIds())
+    val hasDiff = host.diffStatus != DiffStatus.ONLINE
+    val diffColor = palette.statusColor(host.diffStatus)
+    val accent = if (hasDiff) diffColor else palette.categoryColorForKey(effCatKey, state.customCategories)
     val bgColor = when {
         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        hasDiff -> diffColor.copy(alpha = if (host.diffStatus == DiffStatus.OFFLINE) 0.08f else 0.14f)
         subtleTint -> accent.copy(alpha = 0.11f)
         else -> MaterialTheme.colorScheme.surface
+    }
+    val borderStroke = when {
+        selected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary)
+        hasDiff -> BorderStroke(1.4.dp, diffColor.copy(alpha = 0.85f))
+        else -> BorderStroke(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
     }
 
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = bgColor),
-        border = BorderStroke(if (selected) 1.5.dp else 0.7.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        border = borderStroke,
         shape = RoundedCornerShape(10.dp)
     ) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            // Signature Desktop Left Color Accent Bar
-            Box(Modifier.width(5.dp).fillMaxHeight().background(accent))
-
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        host.ip,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        host.displayName(),
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    host.rttMs?.let {
-                        Text(
-                            "%.1fms".format(it),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FontFamily.Monospace
-                        )
+        Box(Modifier.fillMaxWidth()) {
+            // Sleek corner-patch triangle for NEW / CHANGED / OFFLINE hosts
+            if (hasDiff) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(18.dp)
+                ) {
+                    val path = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(size.width, size.height)
+                        close()
                     }
+                    drawPath(path, color = diffColor)
                 }
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CategoryPill(host.category)
-                    val ports = host.openPorts()
-                    val portSummary = buildString {
-                        if (ports.isNotEmpty()) {
-                            append("[${ports.take(4).joinToString(",")}${if (ports.size > 4) " +${ports.size - 4}" else ""}] ")
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                // Signature Desktop Left Color Accent Bar
+                Box(Modifier.width(5.dp).fillMaxHeight().background(accent))
+
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasDiff) {
+                            // Subtle halo status dot beside IP
+                            Box(
+                                modifier = Modifier.size(11.dp).clip(CircleShape).background(diffColor.copy(alpha = 0.28f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(diffColor))
+                            }
                         }
-                        append(host.summary)
-                    }.trim().ifBlank { "—" }
-                    Text(
-                        portSummary,
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (host.riskLevel != RiskLevel.CLEAN) {
-                        RiskPill(host.riskLevel)
+                        Text(
+                            host.ip,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = if (host.diffStatus == DiffStatus.OFFLINE) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            host.displayName(),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (host.diffStatus == DiffStatus.OFFLINE) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        host.rttMs?.let {
+                            Text(
+                                "%.1fms".format(it),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
-                    if (host.diffStatus == DiffStatus.NEW) {
-                        BadgePill("NEW", palette.statusColor(DiffStatus.NEW))
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CategoryPill(
+                            label = state.categoryShortLabel(effCatKey),
+                            color = palette.categoryColorForKey(effCatKey, state.customCategories)
+                        )
+                        val ports = host.openPorts()
+                        val portSummary = buildString {
+                            if (ports.isNotEmpty()) {
+                                append("[${ports.take(4).joinToString(",")}${if (ports.size > 4) " +${ports.size - 4}" else ""}] ")
+                            }
+                            append(host.summary.ifBlank { host.vendor })
+                        }.trim().ifBlank { "—" }
+                        Text(
+                            portSummary,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (host.riskLevel != RiskLevel.CLEAN) {
+                            RiskPill(host.riskLevel)
+                        }
+                        if (hasDiff) {
+                            BadgePill(host.diffStatus.label, diffColor)
+                        }
+                    }
+
+                    if (hasDiff && host.diffDetails.isNotBlank()) {
+                        Text(
+                            host.diffDetails,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = diffColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -574,20 +773,20 @@ private fun HostRowCard(
 }
 
 @Composable
-private fun CategoryPill(cat: DeviceCategory) {
-    val c = LocalLanScanPalette.current.categoryColor(cat)
+private fun CategoryPill(label: String, color: Color, onClick: (() -> Unit)? = null) {
     Surface(
-        color = c.copy(alpha = 0.20f),
-        border = BorderStroke(1.dp, c.copy(alpha = 0.75f)),
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+        color = color.copy(alpha = 0.20f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.75f)),
         shape = RoundedCornerShape(50)
     ) {
         Row(
-            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(c))
-            Text(cat.shortLabel, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+            Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -615,19 +814,44 @@ private fun BadgePill(text: String, bg: Color) {
 @Composable
 private fun HostDetailInspector(
     host: HostRecord,
+    state: MainUiState,
     initialDetailTab: Int = 0,
     deepScanning: Boolean,
+    pinging: Boolean,
+    pingResult: PingResult?,
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
     onDeepScan: (HostRecord) -> Unit,
+    onPing: (HostRecord) -> Unit,
     onWol: (HostRecord) -> Unit,
-    onSaveNotes: (HostRecord, String, String) -> Unit
+    onSaveNotes: (HostRecord, String, String, String) -> Unit,
+    onSetCategory: (HostRecord, String) -> Unit,
+    onCreateCustomCategory: (String, String) -> CustomCategory?
 ) {
     val palette = LocalLanScanPalette.current
-    val accent = palette.categoryColor(host.category)
+    val effCatKey = host.effectiveCategoryKey(state.validCustomIds())
+    val accent = palette.categoryColorForKey(effCatKey, state.customCategories)
     var detailTab by remember(host.ip, initialDetailTab) { mutableIntStateOf(initialDetailTab) }
     var labelEdit by remember(host.ip) { mutableStateOf(host.customLabel) }
     var notesEdit by remember(host.ip) { mutableStateOf(host.notes) }
+    var showCategoryDialog by remember(host.ip) { mutableStateOf(false) }
+
+    if (showCategoryDialog) {
+        CategoryPickerDialog(
+            host = host,
+            state = state,
+            onDismiss = { showCategoryDialog = false },
+            onSelect = { ov ->
+                onSetCategory(host, ov)
+                showCategoryDialog = false
+            },
+            onCreateCustomAndAssign = { name, hex ->
+                val created = onCreateCustomCategory(name, hex)
+                if (created != null) onSetCategory(host, created.id)
+                showCategoryDialog = false
+            }
+        )
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Header Card
@@ -646,9 +870,43 @@ private fun HostDetailInspector(
                     }
                     Text("IP: ${host.ip}${host.rttMs?.let { "  (%.2f ms)".format(it) }.orEmpty()}", fontFamily = FontFamily.Monospace, fontSize = 12.5.sp)
                     if (host.mac.isNotBlank()) Text("MAC: ${host.mac}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    if (host.vendor.isNotBlank()) Text("Vendor: ${host.vendor}", fontSize = 12.sp)
                     if (host.osGuess.isNotBlank()) Text("OS: ${host.osGuess}", fontSize = 12.sp)
                     if (host.firewallStatus.isNotBlank()) Text("Firewall: ${host.firewallStatus}", fontSize = 12.sp)
-                    CategoryPill(host.category)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val catLbl = state.categoryLabel(effCatKey) + if (host.categoryOverride.isNotBlank()) " (Manual) ▾" else " ▾"
+                        CategoryPill(
+                            label = catLbl,
+                            color = accent,
+                            onClick = { showCategoryDialog = true }
+                        )
+                        Text("Tap to change", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        // Change Monitor Callout Card in Host Detail (for NEW / CHANGED / OFFLINE hosts)
+        if (host.diffStatus != DiffStatus.ONLINE) {
+            val dc = palette.statusColor(host.diffStatus)
+            Surface(
+                color = dc.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, dc.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BadgePill(host.diffStatus.label, dc)
+                    Text(
+                        host.diffDetails.ifBlank { "Detected change since network baseline" },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -713,11 +971,43 @@ private fun HostDetailInspector(
                 )
             }
             AssistChip(
+                enabled = !pinging,
+                onClick = { onPing(host) },
+                leadingIcon = { Icon(Icons.Default.NetworkPing, null, modifier = Modifier.size(16.dp)) },
+                label = { Text(if (pinging) "Pinging..." else "Ping (5x)", fontSize = 12.sp) }
+            )
+            AssistChip(
+                onClick = { showCategoryDialog = true },
+                leadingIcon = { Icon(Icons.Default.Category, null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Category", fontSize = 12.sp) }
+            )
+            AssistChip(
                 enabled = !deepScanning,
                 onClick = { onDeepScan(host) },
                 leadingIcon = { Icon(Icons.Default.Radar, null, modifier = Modifier.size(16.dp)) },
                 label = { Text(if (deepScanning) "Scanning 1–65535..." else "Deep Scan (1–65535)", fontSize = 12.sp) }
             )
+        }
+
+        // Live Ping Diagnostics Result Card
+        if (pingResult != null) {
+            Surface(
+                tonalElevation = 2.dp,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.NetworkPing, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Column {
+                        Text("Live Ping Diagnostics", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text(pingResult.summary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
 
         // Discovery Sources FlowRow
@@ -816,6 +1106,11 @@ private fun HostDetailInspector(
                         appendLine("\n[Reverse DNS / PTR]")
                         host.ptr.forEach { (k, v) -> appendLine("  $k: ${v.joinToString(", ")}") }
                     }
+                    if (host.mdnsHosts.isNotEmpty() || host.mdnsServices.isNotEmpty()) {
+                        appendLine("\n[mDNS / Bonjour]")
+                        if (host.mdnsHosts.isNotEmpty()) appendLine("  hosts: ${host.mdnsHosts.joinToString(", ")}")
+                        host.mdnsServices.take(10).forEach { appendLine("  • $it") }
+                    }
                     if (host.netbiosNames.isNotEmpty()) appendLine("\n[NetBIOS]\n  ${host.netbiosNames.joinToString(", ")}")
                     if (host.ubntHostname.isNotBlank() || host.ubntModel.isNotBlank()) {
                         appendLine("\n[Ubiquiti Discovery]\n  ${host.ubntHostname} / ${host.ubntModel} (${host.ubntFirmware})")
@@ -833,6 +1128,24 @@ private fun HostDetailInspector(
                 }
             }
             3 -> {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Device Category", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (host.categoryOverride.isBlank()) "Auto-detected: ${host.category.label}"
+                            else "Manual: ${state.categoryLabel(effCatKey)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = { showCategoryDialog = true }) {
+                        Text("Change")
+                    }
+                }
                 OutlinedTextField(
                     value = labelEdit,
                     onValueChange = { labelEdit = it },
@@ -847,7 +1160,7 @@ private fun HostDetailInspector(
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Button(onClick = { onSaveNotes(host, labelEdit, notesEdit) }) {
+                Button(onClick = { onSaveNotes(host, labelEdit, notesEdit, host.categoryOverride) }) {
                     Text("Save Label & Notes")
                 }
             }
@@ -972,6 +1285,58 @@ private fun HealthDashboardScreen(
     val ptrPct = if (state.hosts.isNotEmpty()) (ptrHave * 100 / state.hosts.size) else 0
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Live Wi-Fi & Network Link Card (WiFiman-style local diagnostics, zero location permission needed!)
+        state.env?.let { env ->
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Wifi, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            "${env.transportType} Link · ${env.localIp}/${env.prefixLen}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (env.wifiStandard.isNotBlank()) {
+                            BadgePill(env.wifiStandard.substringBefore(" ("), MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    val metrics = buildList {
+                        env.wifiRssiDbm?.let { rssi ->
+                            val qual = when {
+                                rssi >= -55 -> "Excellent"
+                                rssi >= -67 -> "Good"
+                                rssi >= -75 -> "Fair"
+                                else -> "Weak"
+                            }
+                            add("Signal: $rssi dBm ($qual)")
+                        }
+                        env.wifiLinkSpeedMbps?.let { add("${it} Mbps") }
+                        env.wifiFrequencyMhz?.let { f ->
+                            val band = when {
+                                f >= 5925 -> "6 GHz"
+                                f >= 4900 -> "5 GHz"
+                                else -> "2.4 GHz"
+                            }
+                            val ch = env.wifiChannel?.let { " Ch $it" }.orEmpty()
+                            add("$band$ch")
+                        }
+                    }
+                    if (metrics.isNotEmpty()) {
+                        Text(metrics.joinToString("  ·  "), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    val netLine = buildList {
+                        if (env.gatewayIp.isNotBlank()) add("GW: ${env.gatewayIp}")
+                        if (env.dnsServers.isNotEmpty()) add("DNS: ${env.dnsServers.take(2).joinToString(", ")}")
+                        if (env.dnsDomain.isNotBlank()) add("Domain: ${env.dnsDomain}")
+                    }.joinToString("  ·  ")
+                    if (netLine.isNotBlank()) {
+                        Text(netLine, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+
         // KPI Summary Row
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KpiCard("Hosts", "${state.hosts.size}", Color(0xFF3B82F6), Modifier.weight(1f))
@@ -1155,6 +1520,100 @@ private fun SettingsAndSupportScreen(
             }
         }
 
+        // Custom Device Categories Manager
+        var showCreateCat by remember { mutableStateOf(false) }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Custom Device Categories", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Create your own categories in addition to the 16 built-in types.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = { showCreateCat = true }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                }
+                if (state.customCategories.isEmpty()) {
+                    Text(
+                        "No custom categories yet. Tap Add to create one (e.g. Lab Gear, Studio Audio, Kids' Devices).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.customCategories.forEach { cc ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            CategoryPill(label = cc.label, color = parseHexColor(cc.colorHex))
+                            IconButton(onClick = { vm.deleteCustomCategory(cc.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete ${cc.label}", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showCreateCat) {
+            CreateCustomCategoryDialog(
+                onDismiss = { showCreateCat = false },
+                onCreate = { name, hex ->
+                    vm.addCustomCategory(name, hex)
+                    showCreateCat = false
+                }
+            )
+        }
+
+        // Remembered Networks Manager
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Remembered Networks (${state.rememberedNetworks.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "LANsCAN automatically remembers each subnet you scan and highlights new, changed, or missing devices on future scans.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (state.rememberedNetworks.isEmpty()) {
+                    Text(
+                        "No remembered networks yet. Run a scan to save your first baseline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.rememberedNetworks.forEach { net ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(net.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    "${net.hosts.size} hosts · ${net.scanCount} scan(s) · baseline ${net.lastUpdated}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { vm.forgetRememberedNetwork(net.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Forget ${net.name}", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Export
         if (state.hosts.isNotEmpty()) {
             Card(Modifier.fillMaxWidth()) {
@@ -1233,6 +1692,141 @@ private fun SettingsAndSupportScreen(
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CreateCustomCategoryDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var selectedHex by remember { mutableStateOf(CUSTOM_CATEGORY_SWATCHES.first()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Custom Category", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Category Name") },
+                    placeholder = { Text("e.g. Lab Gear, Studio Audio...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Color", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CUSTOM_CATEGORY_SWATCHES.forEach { hex ->
+                        val col = parseHexColor(hex)
+                        val isSel = hex == selectedHex
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(col)
+                                .clickable { selectedHex = hex },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSel) {
+                                Icon(Icons.Default.Check, null, tint = contrastOn(col), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                if (name.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Preview:", style = MaterialTheme.typography.labelSmall)
+                        CategoryPill(label = name.trim(), color = parseHexColor(selectedHex))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank(),
+                onClick = { onCreate(name.trim(), selectedHex) }
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun CategoryPickerDialog(
+    host: HostRecord,
+    state: MainUiState,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+    onCreateCustomAndAssign: (String, String) -> Unit
+) {
+    val palette = LocalLanScanPalette.current
+    var showCreate by remember { mutableStateOf(false) }
+
+    if (showCreate) {
+        CreateCustomCategoryDialog(
+            onDismiss = { showCreate = false },
+            onCreate = onCreateCustomAndAssign
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Set Category — ${host.displayName()}", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().height(360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clickable { onSelect("") },
+                    color = if (host.categoryOverride.isBlank()) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Auto-detect (${host.category.label})", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        if (host.categoryOverride.isBlank()) Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 2.dp))
+                state.allCategoryKeys().forEach { (key, label) ->
+                    val col = palette.categoryColorForKey(key, state.customCategories)
+                    val isSelected = host.categoryOverride == key
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(key) },
+                        color = if (isSelected) col.copy(alpha = 0.22f) else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(col))
+                            Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f), fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal)
+                            if (isSelected) Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp), tint = col)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            OutlinedButton(onClick = { showCreate = true }) {
+                Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("New Custom")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 private fun openUrl(context: Context, url: String) {

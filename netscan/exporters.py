@@ -21,7 +21,8 @@ def export_json(hosts: list[HostRecord], path: str, meta: dict[str, Any] | None 
         json.dump(payload, f, indent=2, ensure_ascii=False)
 
 
-def export_csv(hosts: list[HostRecord], path: str) -> None:
+def export_csv(hosts: list[HostRecord], path: str, category_labels: dict[str, str] | None = None) -> None:
+    labels_map = {**CATEGORY_LABELS, **(category_labels or {})}
     fieldnames = [
         "ip", "status", "risk_level", "risk_score", "display_name", "custom_label", "best_name", "category",
         "mac", "vendor", "rtt_ms", "os_guess", "firewall_status", "ipv6",
@@ -41,7 +42,7 @@ def export_csv(hosts: list[HostRecord], path: str) -> None:
                 "display_name": h.display_name(),
                 "custom_label": h.custom_label,
                 "best_name": h.best_name,
-                "category": CATEGORY_LABELS.get(h.category, h.category),
+                "category": labels_map.get(h.category, h.category),
                 "mac": h.mac,
                 "vendor": h.vendor,
                 "rtt_ms": "" if h.rtt_ms is None else f"{h.rtt_ms:.1f}",
@@ -59,7 +60,13 @@ def export_csv(hosts: list[HostRecord], path: str) -> None:
             })
 
 
-def export_markdown(hosts: list[HostRecord], path: str, target_range: str = "", dns_servers: list[str] | None = None) -> None:
+def export_markdown(
+    hosts: list[HostRecord],
+    path: str,
+    target_range: str = "",
+    dns_servers: list[str] | None = None,
+    categories: list[tuple[str, str]] | None = None,
+) -> None:
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     online = [h for h in hosts if h.diff_status != "offline"]
     offline = [h for h in hosts if h.diff_status == "offline"]
@@ -76,13 +83,19 @@ def export_markdown(hosts: list[HostRecord], path: str, target_range: str = "", 
         lines.append(f"- **DNS Resolvers Checked:** {', '.join(f'`{s}`' for s in dns_servers)}")
     lines.append("")
 
-    # Group by category
+    # Group by category (including any user custom categories)
     grouped: dict[str, list[HostRecord]] = {}
     for h in online:
         grouped.setdefault(h.category, []).append(h)
 
+    ordered_cats = list(categories or CATEGORIES)
+    known_keys = {k for k, _ in ordered_cats}
+    for extra_k in sorted(grouped.keys()):
+        if extra_k not in known_keys:
+            ordered_cats.append((extra_k, extra_k.replace("custom_", "").replace("_", " ").title()))
+
     section_num = 1
-    for cat_key, cat_title in CATEGORIES:
+    for cat_key, cat_title in ordered_cats:
         items = grouped.get(cat_key, [])
         if not items:
             continue

@@ -54,7 +54,7 @@ from .color_utils import (
 from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
-from .host_detail import HostDetailPanel
+from .host_detail import FlowLayout, HostDetailPanel
 from .workers import DeepScanWorker, FullScanWorker, SecurityAuditWorker
 
 
@@ -70,11 +70,12 @@ COLUMNS = [
 
 
 class HostTableModel(QAbstractTableModel):
-    def __init__(self, get_colors_fn, get_tint_fn, parent=None) -> None:
+    def __init__(self, get_colors_fn, get_tint_fn, parent=None, get_category_label_fn=None) -> None:
         super().__init__(parent)
         self._hosts: list[HostRecord] = []
         self._get_colors = get_colors_fn
         self._get_tint = get_tint_fn
+        self._get_category_label = get_category_label_fn or (lambda k: CATEGORY_LABELS.get(k, k))
 
     def set_hosts(self, hosts: list[HostRecord]) -> None:
         self.beginResetModel()
@@ -198,7 +199,7 @@ class HostTableModel(QAbstractTableModel):
                 name = h.display_name()
                 return f"{name}  📝" if h.notes else name
             if col == 2:
-                return CATEGORY_LABELS.get(h.category, h.category)
+                return self._get_category_label(h.category)
             if col == 3:
                 return f"{h.rtt_ms:.2f}ms" if h.rtt_ms is not None else "—"
             if col == 4:
@@ -221,8 +222,9 @@ class HostTableModel(QAbstractTableModel):
 
 
 class HostFilterProxy(QSortFilterProxyModel):
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, get_category_label_fn=None) -> None:
         super().__init__(parent)
+        self._get_category_label = get_category_label_fn or (lambda k: CATEGORY_LABELS.get(k, k))
         self.search_text = ""
         self.category_filter = "all"
         self.only_web = False
@@ -270,7 +272,7 @@ class HostFilterProxy(QSortFilterProxyModel):
                 h.ip, h.display_name(), h.best_name, h.custom_label,
                 h.vendor, h.mac, h.os_guess, h.firewall_status, h.summary, h.notes, h.avahi,
                 " ".join(h.netbios), ptrs_s, ports_s, sec_s, h.risk_level,
-                " ".join(h.discovery_tags), CATEGORY_LABELS.get(h.category, ""),
+                " ".join(h.discovery_tags), self._get_category_label(h.category), h.category,
             ]).lower()
             if q not in blob:
                 return False
@@ -296,6 +298,8 @@ class MainWindow(QMainWindow):
         self._deep_worker: DeepScanWorker | None = None
         self._audit_worker: SecurityAuditWorker | None = None
         self._cat_buttons: dict[str, QPushButton] = {}
+        self._show_all_categories = False
+        self._active_network_meta: dict | None = None
 
         self._build_ui()
         self._populate_interfaces()
@@ -421,24 +425,11 @@ class MainWindow(QMainWindow):
         ht_lay.setContentsMargins(4, 6, 4, 4)
         ht_lay.setSpacing(7)
 
-        # Category Filter Chips
-        chips_row = QHBoxLayout()
-        chips_row.setSpacing(6)
-        all_btn = QPushButton("All (0)")
-        all_btn.setCheckable(True)
-        all_btn.setChecked(True)
-        all_btn.clicked.connect(lambda: self._select_category("all"))
-        self._cat_buttons["all"] = all_btn
-        chips_row.addWidget(all_btn)
-
-        for key, label in CATEGORIES:
-            btn = QPushButton(f"{label} (0)")
-            btn.setCheckable(True)
-            btn.clicked.connect(lambda _=False, k=key: self._select_category(k))
-            self._cat_buttons[key] = btn
-            chips_row.addWidget(btn)
-        chips_row.addStretch()
-        ht_lay.addLayout(chips_row)
+        # Category Filter Chips (smart wrapping flow layout for 16 built-in + custom categories)
+        self.chips_container = QWidget()
+        self.chips_flow = FlowLayout(self.chips_container, margin=0, spacing=5)
+        ht_lay.addWidget(self.chips_container)
+        self._rebuild_category_chips()
 
         # Search + Smart Quick Toggles
         filter_row = QHBoxLayout()
@@ -467,6 +458,26 @@ class MainWindow(QMainWindow):
             filter_row.addWidget(chk)
         ht_lay.addLayout(filter_row)
 
+        # Network Memory & Change Monitor Banner
+        self.change_banner = QFrame()
+        self.change_banner.setFrameShape(QFrame.Shape.StyledPanel)
+        self.change_banner.setVisible(False)
+        cb_lay = QHBoxLayout(self.change_banner)
+        cb_lay.setContentsMargins(10, 5, 10, 5)
+        cb_lay.setSpacing(8)
+        self.change_banner_label = QLabel("")
+        self.change_banner_label.setWordWrap(True)
+        cb_lay.addWidget(self.change_banner_label, 1)
+        self.btn_filter_changes = QPushButton("Show Changes Only")
+        self.btn_filter_changes.setCheckable(True)
+        self.btn_filter_changes.clicked.connect(self._on_banner_filter_changes)
+        self.btn_accept_baseline = QPushButton("Accept as New Baseline")
+        self.btn_accept_baseline.setToolTip("Mark all current devices and port states as the trusted baseline for this network")
+        self.btn_accept_baseline.clicked.connect(self._on_accept_network_baseline)
+        cb_lay.addWidget(self.btn_filter_changes)
+        cb_lay.addWidget(self.btn_accept_baseline)
+        ht_lay.addWidget(self.change_banner)
+
         # Main Splitter
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
@@ -477,8 +488,9 @@ class MainWindow(QMainWindow):
                 int(self.storage.settings.get("row_tint_alpha", 32)),
             ),
             parent=self,
+            get_category_label_fn=self.storage.get_category_label,
         )
-        self.proxy_model = HostFilterProxy(self)
+        self.proxy_model = HostFilterProxy(self, get_category_label_fn=self.storage.get_category_label)
         self.proxy_model.setSourceModel(self.table_model)
 
         self.table = QTableView()
@@ -512,7 +524,14 @@ class MainWindow(QMainWindow):
                 self.table,
             ),
         )
-        self.table.setItemDelegateForColumn(2, CategoryPillDelegate(self.storage.get_colors, self.table))
+        self.table.setItemDelegateForColumn(
+            2,
+            CategoryPillDelegate(
+                self.storage.get_colors,
+                self.table,
+                get_short_label_fn=self.storage.get_category_short_label,
+            ),
+        )
         self.table.setItemDelegateForColumn(5, RiskBadgeDelegate(self.storage.get_colors, self.table))
         self.table.setItemDelegateForColumn(6, StatusBadgeDelegate(self.storage.get_colors, self.table))
 
@@ -561,7 +580,12 @@ class MainWindow(QMainWindow):
 
         splitter.addWidget(self.table)
 
-        self.detail_panel = HostDetailPanel(self.storage.get_colors, self)
+        self.detail_panel = HostDetailPanel(
+            self.storage.get_colors,
+            self,
+            get_all_categories_fn=self.storage.get_all_categories,
+            get_category_label_fn=self.storage.get_category_label,
+        )
         self.detail_panel.setMinimumWidth(340)
         self.detail_panel.open_url_requested.connect(self._open_url)
         self.detail_panel.ssh_requested.connect(self._launch_ssh)
@@ -570,6 +594,8 @@ class MainWindow(QMainWindow):
         self.detail_panel.security_audit_requested.connect(self._start_security_audit)
         self.detail_panel.copy_text_requested.connect(self._copy_to_clipboard)
         self.detail_panel.annotation_saved.connect(self._on_annotation_saved)
+        self.detail_panel.category_quick_changed.connect(self._on_quick_category_change)
+        self.detail_panel.manage_categories_requested.connect(lambda: self._on_open_colors(start_tab=1))
         splitter.addWidget(self.detail_panel)
 
         splitter.setSizes([1080, 380])
@@ -623,6 +649,21 @@ class MainWindow(QMainWindow):
             self.priv_chk.setChecked(True)
 
     def _load_initial_snapshot(self) -> None:
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        target = self.target_edit.text().strip()
+        gw = info.gateway if info else ""
+        remembered = self.storage.get_network_baseline(target, gw) if target else None
+        if remembered:
+            meta, hosts = remembered
+            self._active_network_meta = meta
+            self.hosts = hosts
+            self.baseline_hosts = list(hosts)
+            self.baseline_id = meta.get("id")
+            self.table_model.set_hosts(self.hosts)
+            ts = str(meta.get("last_updated", "")).replace("T", " ")
+            self.last_scan_info = f"Remembered network ({ts}, {len(hosts)} hosts)"
+            self._update_change_banner()
+            return
         loaded = self.storage.load_latest_snapshot()
         if not loaded:
             self.status_left.setText("Click 'Scan Network' to discover devices on your LAN.")
@@ -647,6 +688,7 @@ class MainWindow(QMainWindow):
         risk_cnt = sum(1 for h in self.hosts if h.diff_status != "offline" and h.risk_level in ("medium", "high", "critical"))
         self.main_tabs.setTabText(0, f"Hosts ({online_cnt})")
         self.main_tabs.setTabText(1, f"Health && Security ({risk_cnt} alerts)" if risk_cnt else "Health && Security")
+        self._update_change_banner()
 
     def _fit_ports_column(self) -> None:
         """Fit Name/Label to its content while guaranteeing zero horizontal overflow."""
@@ -683,8 +725,16 @@ class MainWindow(QMainWindow):
         self.storage.settings["last_scan_mode"] = mode
         self.storage.save_settings()
 
-        if self.hosts and not self.baseline_hosts:
-            self.baseline_hosts = [h for h in self.hosts if h.diff_status != "offline"]
+        # Load per-network remembered baseline automatically for this target subnet + gateway
+        gw = info.gateway if info else ""
+        remembered = self.storage.get_network_baseline(target, gw)
+        if remembered:
+            self._active_network_meta, self.baseline_hosts = remembered
+            self.baseline_id = self._active_network_meta.get("id")
+        else:
+            self._active_network_meta = None
+            self.baseline_hosts = []
+            self.baseline_id = None
 
         cfg = ScanConfig(
             target_range=target,
@@ -748,10 +798,12 @@ class MainWindow(QMainWindow):
         self.storage.apply_annotations(hosts)
         info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
         dns_srvs = info.dns_servers if info else []
+        target = self.target_edit.text().strip()
+        gw = info.gateway if info else ""
 
         prev_baseline = self.baseline_hosts
         snap_id = self.storage.save_scan_snapshot(
-            target_range=self.target_edit.text().strip(),
+            target_range=target,
             mode=self.mode_combo.currentData(),
             duration_sec=duration,
             hosts=hosts,
@@ -760,9 +812,14 @@ class MainWindow(QMainWindow):
 
         if prev_baseline:
             hosts = self.storage.compute_diff(hosts, prev_baseline)
+            has_changes = any(h.diff_status in ("new", "changed", "offline") for h in hosts)
+            if not has_changes:
+                self.storage.touch_network_scan_time(target, gw)
         else:
+            # First time scanning this network -> remember it as the baseline automatically!
+            self._active_network_meta = self.storage.save_network_baseline(target, gw, hosts)
             self.baseline_hosts = list(hosts)
-            self.baseline_id = snap_id
+            self.baseline_id = self._active_network_meta.get("id") or snap_id
 
         selected_ip = self._selected_host_ip()
         self.hosts = hosts
@@ -843,45 +900,95 @@ class MainWindow(QMainWindow):
         self.proxy_model.invalidateFilter()
         self._update_status_summary()
 
-    def _refresh_category_chips(self) -> None:
+    def _toggle_show_all_categories(self) -> None:
+        self._show_all_categories = not self._show_all_categories
+        self._refresh_category_chips()
+
+    def _rebuild_category_chips(self) -> None:
+        while self.chips_flow.count():
+            item = self.chips_flow.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        self._cat_buttons.clear()
+
         online = [h for h in self.hosts if h.diff_status != "offline"]
-        counts: dict[str, int] = {k: 0 for k, _ in CATEGORIES}
+        all_cats = self.storage.get_all_categories()
+        custom_ids = {c["id"] for c in self.storage.get_custom_categories()}
+        counts: dict[str, int] = {}
         for h in online:
             counts[h.category] = counts.get(h.category, 0) + 1
 
-        self._cat_buttons["all"].setText(f"All ({len(online)})")
-        chip_names = {
-            "network": "Network",
-            "server": "Servers && VMs",
-            "storage": "Storage && NAS",
-            "smarthome": "Smart Home",
-            "iot_printer": "IoT && Printers",
-            "workstation": "Workstations",
-            "unknown": "Unknown",
-        }
-        for key, label in CATEGORIES:
-            short = chip_names.get(key, label.replace("&", "&&"))
-            self._cat_buttons[key].setText(f"{short} ({counts.get(key, 0)})")
+        active = self.proxy_model.category_filter if hasattr(self, "proxy_model") else "all"
+        if active != "all" and active not in {k for k, _ in all_cats}:
+            active = "all"
+            if hasattr(self, "proxy_model"):
+                self.proxy_model.category_filter = "all"
+
+        all_btn = QPushButton(f"All ({len(online)})")
+        all_btn.setCheckable(True)
+        all_btn.setChecked(active == "all")
+        all_btn.clicked.connect(lambda: self._select_category("all"))
+        self._cat_buttons["all"] = all_btn
+        self.chips_flow.addWidget(all_btn)
+
+        hidden_empty = 0
+        for key, label in all_cats:
+            cnt = counts.get(key, 0)
+            show = self._show_all_categories or cnt > 0 or key in custom_ids or active == key
+            if not show:
+                hidden_empty += 1
+                continue
+            short = self.storage.get_category_short_label(key).replace("&", "&&")
+            btn = QPushButton(f"{short} ({cnt})")
+            btn.setCheckable(True)
+            btn.setChecked(active == key)
+            btn.setToolTip(label)
+            btn.clicked.connect(lambda _=False, k=key: self._select_category(k))
+            self._cat_buttons[key] = btn
+            self.chips_flow.addWidget(btn)
+
+        if hidden_empty > 0 or self._show_all_categories:
+            more_btn = QPushButton("Hide Empty" if self._show_all_categories else f"+{hidden_empty} More")
+            more_btn.setStyleSheet(
+                "QPushButton { border-radius: 12px; padding: 3px 9px; border: 1px dashed rgba(130,130,130,140); opacity: 0.85; }"
+            )
+            more_btn.clicked.connect(self._toggle_show_all_categories)
+            self.chips_flow.addWidget(more_btn)
+
+        manage_btn = QPushButton("+ Categories")
+        manage_btn.setToolTip("Create or customize device categories and colors")
+        manage_btn.setStyleSheet(
+            "QPushButton { border-radius: 12px; padding: 3px 9px; border: 1px solid rgba(99,102,241,170); font-weight: 600; }"
+        )
+        manage_btn.clicked.connect(lambda: self._on_open_colors(start_tab=1))
+        self.chips_flow.addWidget(manage_btn)
+
         self._style_category_chips()
+
+    def _refresh_category_chips(self) -> None:
+        self._rebuild_category_chips()
         self._update_status_summary()
 
     def _style_category_chips(self) -> None:
         colors = self.storage.get_colors()["categories"]
-        active = self.proxy_model.category_filter
+        active = self.proxy_model.category_filter if hasattr(self, "proxy_model") else "all"
 
-        all_btn = self._cat_buttons["all"]
-        if active == "all":
-            all_btn.setStyleSheet(
-                "QPushButton { background-color: #3b82f6; color: #ffffff; font-weight: 700; "
-                "border-radius: 12px; padding: 3px 11px; border: 1px solid #3b82f6; }"
-            )
-        else:
-            all_btn.setStyleSheet(
-                "QPushButton { border-radius: 12px; padding: 3px 11px; border: 1px solid rgba(130,130,130,120); }"
-            )
+        all_btn = self._cat_buttons.get("all")
+        if all_btn:
+            if active == "all":
+                all_btn.setStyleSheet(
+                    "QPushButton { background-color: #3b82f6; color: #ffffff; font-weight: 700; "
+                    "border-radius: 12px; padding: 3px 11px; border: 1px solid #3b82f6; }"
+                )
+            else:
+                all_btn.setStyleSheet(
+                    "QPushButton { border-radius: 12px; padding: 3px 11px; border: 1px solid rgba(130,130,130,120); }"
+                )
 
-        for key, _ in CATEGORIES:
-            btn = self._cat_buttons[key]
+        for key, btn in self._cat_buttons.items():
+            if key == "all":
+                continue
             hex_c = colors.get(key, "#6b7280")
             c = QColor(hex_c)
             if active == key:
@@ -898,6 +1005,78 @@ class MainWindow(QMainWindow):
                     f"QPushButton:hover {{ background-color: rgba({c.red()},{c.green()},{c.blue()},78); }}"
                 )
 
+    def _on_banner_filter_changes(self, checked: bool) -> None:
+        self.chk_changes.setChecked(checked)
+
+    def _on_accept_network_baseline(self) -> None:
+        target = self.target_edit.text().strip()
+        if not target or not self.hosts:
+            return
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
+        active_hosts = [h for h in self.hosts if h.diff_status != "offline"]
+        for h in active_hosts:
+            h.diff_status = "online"
+            h.diff_details = ""
+        self._active_network_meta = self.storage.save_network_baseline(target, gw, active_hosts)
+        self.baseline_hosts = list(active_hosts)
+        self.baseline_id = self._active_network_meta.get("id")
+        self.hosts = active_hosts
+        self.chk_changes.setChecked(False)
+        self.table_model.set_hosts(self.hosts)
+        self._refresh_all_views()
+        self.status_bar.showMessage(f"Updated trusted baseline for {target} ({len(active_hosts)} hosts).", 4000)
+
+    def _update_change_banner(self) -> None:
+        if not hasattr(self, "change_banner"):
+            return
+        new_c = sum(1 for h in self.hosts if h.diff_status == "new")
+        chg_c = sum(1 for h in self.hosts if h.diff_status == "changed")
+        off_c = sum(1 for h in self.hosts if h.diff_status == "offline")
+        total_changes = new_c + chg_c + off_c
+        meta = self._active_network_meta
+        remembered_cnt = len(self.storage.list_remembered_networks())
+
+        if total_changes > 0:
+            parts = []
+            if new_c:
+                parts.append(f"<b>{new_c} NEW</b>")
+            if chg_c:
+                parts.append(f"<b>{chg_c} CHANGED</b>")
+            if off_c:
+                parts.append(f"<b>{off_c} OFFLINE</b>")
+            net_lbl = meta.get("name") if meta else self.target_edit.text().strip()
+            since = str(meta.get("last_updated", "")).replace("T", " ") if meta else "baseline"
+            accent = "#f59e0b" if (chg_c or off_c) else "#22c55e"
+            self.change_banner.setStyleSheet(
+                f"QFrame {{ border-left: 5px solid {accent}; background-color: rgba(245, 158, 11, 26); border-radius: 6px; }}"
+            )
+            self.change_banner_label.setText(
+                f"<b>Network Changes Detected ({net_lbl}):</b>  {' · '.join(parts)}  "
+                f"<span style='opacity:0.75'>(compared to {since})</span>"
+            )
+            self.btn_filter_changes.setVisible(True)
+            self.btn_filter_changes.blockSignals(True)
+            self.btn_filter_changes.setChecked(self.chk_changes.isChecked())
+            self.btn_filter_changes.blockSignals(False)
+            self.btn_accept_baseline.setVisible(True)
+            self.change_banner.setVisible(True)
+        elif meta and self.hosts:
+            net_lbl = meta.get("name") or meta.get("target_range", "")
+            since = str(meta.get("last_updated", "")).replace("T", " ")
+            self.change_banner.setStyleSheet(
+                "QFrame { border-left: 5px solid #22c55e; background-color: rgba(34, 197, 94, 20); border-radius: 6px; }"
+            )
+            self.change_banner_label.setText(
+                f"<b>Remembered Network ({net_lbl}):</b> No sudden changes detected · "
+                f"<span style='opacity:0.75'>baseline saved {since} ({remembered_cnt} network(s) remembered)</span>"
+            )
+            self.btn_filter_changes.setVisible(False)
+            self.btn_accept_baseline.setVisible(False)
+            self.change_banner.setVisible(True)
+        else:
+            self.change_banner.setVisible(False)
+
     def _on_filter_changed(self) -> None:
         self.proxy_model.search_text = self.search_edit.text().strip()
         self.proxy_model.only_web = self.chk_web.isChecked()
@@ -905,6 +1084,10 @@ class MainWindow(QMainWindow):
         self.proxy_model.only_risks = self.chk_risks.isChecked()
         self.proxy_model.only_dns_mismatch = self.chk_dns_warn.isChecked()
         self.proxy_model.only_changes = self.chk_changes.isChecked()
+        if hasattr(self, "btn_filter_changes"):
+            self.btn_filter_changes.blockSignals(True)
+            self.btn_filter_changes.setChecked(self.chk_changes.isChecked())
+            self.btn_filter_changes.blockSignals(False)
         self.proxy_model.invalidateFilter()
         self._update_status_summary()
 
@@ -957,17 +1140,24 @@ class MainWindow(QMainWindow):
             f"<b>Support Development:</b> <a href='{__sponsor_url__}'>{__sponsor_url__}</a></p>",
         )
 
-    def _on_open_colors(self) -> None:
+    def _on_open_colors(self, start_tab: int = 0) -> None:
         dlg = ColorsDialog(
             self.storage.get_colors(),
             self.storage.settings.get("row_tint_mode", "subtle"),
             int(self.storage.settings.get("row_tint_alpha", 32)),
             self,
+            custom_categories=self.storage.get_custom_categories(),
+            start_tab=start_tab,
         )
         if dlg.exec():
             colors, mode, alpha = dlg.result_values()
+            custom_cats, deleted_ids = dlg.result_custom_categories()
+            for did in deleted_ids:
+                self.storage.delete_custom_category(did)
+            self.storage.set_custom_categories(custom_cats)
             self.storage.set_colors(colors, mode, alpha)
-            self._style_category_chips()
+            self.storage.apply_annotations(self.hosts)
+            self._refresh_category_chips()
             self.table_model.refresh_visuals()
             self.table.viewport().update()
             self._refresh_selected_detail()
@@ -1105,6 +1295,21 @@ class MainWindow(QMainWindow):
         audit_act.setEnabled(h.diff_status != "offline")
         audit_act.triggered.connect(lambda: self._start_security_audit(h))
 
+        cat_menu = menu.addMenu("Set Category")
+        auto_lbl = self.storage.get_category_label(h.auto_category) if h.auto_category else "Auto"
+        auto_act = cat_menu.addAction(f"Auto-detect ({auto_lbl})")
+        auto_act.setCheckable(True)
+        auto_act.setChecked(not bool(h.category_override))
+        auto_act.triggered.connect(lambda: self._on_quick_category_change(h, ""))
+        cat_menu.addSeparator()
+        for ckey, clbl in self.storage.get_all_categories():
+            cact = cat_menu.addAction(clbl)
+            cact.setCheckable(True)
+            cact.setChecked(h.category_override == ckey)
+            cact.triggered.connect(lambda _=False, k=ckey: self._on_quick_category_change(h, k))
+        cat_menu.addSeparator()
+        cat_menu.addAction("+ Manage Custom Categories...", lambda: self._on_open_colors(start_tab=1))
+
         menu.addAction("Edit Custom Label / Notes", self.detail_panel.focus_notes_tab)
         menu.addSeparator()
 
@@ -1169,6 +1374,15 @@ class MainWindow(QMainWindow):
         self.detail_panel.set_host(host)
         self.status_bar.showMessage(f"Saved label/notes for {host.ip}", 3000)
 
+    def _on_quick_category_change(self, host: HostRecord, cat_override: str) -> None:
+        self.storage.set_host_annotation(host, host.custom_label, host.notes, cat_override)
+        self.table_model.update_host(host)
+        self._refresh_all_views()
+        self.detail_panel.set_host(host)
+        lbl = self.storage.get_category_label(host.category)
+        mode_s = "Auto-detect" if not cat_override else "Custom override"
+        self.status_bar.showMessage(f"Set {host.ip} category to {lbl} ({mode_s})", 3000)
+
     # ------------------------------------------------------------------
     # Export
     # ------------------------------------------------------------------
@@ -1199,10 +1413,11 @@ class MainWindow(QMainWindow):
         info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
         dns_srvs = info.dns_servers if info else []
         try:
+            all_cats = self.storage.get_all_categories()
             if fmt == "md":
-                export_markdown(visible_hosts, path, target_range=self.target_edit.text().strip(), dns_servers=dns_srvs)
+                export_markdown(visible_hosts, path, target_range=self.target_edit.text().strip(), dns_servers=dns_srvs, categories=all_cats)
             elif fmt == "csv":
-                export_csv(visible_hosts, path)
+                export_csv(visible_hosts, path, category_labels=dict(all_cats))
             elif fmt == "json":
                 export_json(visible_hosts, path, meta={"target_range": self.target_edit.text().strip(), "dns_servers": dns_srvs})
             self.status_bar.showMessage(f"Exported {len(visible_hosts)} hosts to {path}", 5000)

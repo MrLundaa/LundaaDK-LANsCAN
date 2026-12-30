@@ -204,6 +204,53 @@ def probe_hue_bridge(ip: str) -> dict[str, Any] | None:
     return None
 
 
+def probe_denon_avr(ip: str, ports: tuple[int, ...] = (80, 8080)) -> dict[str, Any] | None:
+    """Query Denon / Marantz AVR Deviceinfo.xml for exact model & friendly zone name."""
+    for port in ports:
+        try:
+            url = f"http://{ip}:{port}/goform/Deviceinfo.xml" if port != 80 else f"http://{ip}/goform/Deviceinfo.xml"
+            with urllib.request.urlopen(url, timeout=1.3) as r:
+                raw = r.read(16384)
+            root = ET.fromstring(raw)
+            brand = model = friendly = ""
+            for elem in root.iter():
+                tag = elem.tag.split("}")[-1].lower()
+                txt = (elem.text or "").strip()
+                if not txt:
+                    continue
+                if tag == "brandcode" and not brand:
+                    brand = "Denon" if txt == "0" else ("Marantz" if txt == "1" else "Denon/Marantz")
+                elif tag == "modelname" and not model:
+                    model = txt
+                elif tag in ("friendlyname", "devicename") and not friendly:
+                    friendly = txt
+            if model or friendly or brand:
+                return {
+                    "type": f"{brand or 'Denon/Marantz'} AVR",
+                    "name": friendly or model,
+                    "model": model,
+                }
+        except Exception:
+            continue
+    return None
+
+
+def probe_airplay(ip: str, port: int = 7000) -> dict[str, Any] | None:
+    """Lightweight AirPlay / Apple TV / HomePod server header probe on TCP 7000."""
+    try:
+        with socket.create_connection((ip, port), timeout=1.2) as s:
+            s.settimeout(1.2)
+            s.sendall(f"GET /info HTTP/1.1\r\nHost: {ip}:{port}\r\nUser-Agent: LANsCAN\r\n\r\n".encode())
+            data = s.recv(2048).decode("utf-8", errors="ignore")
+            if "AirTunes" in data or "AirPlay" in data:
+                m_srv = re.search(r"^Server:\s*(.+)$", data, re.I | re.M)
+                srv = m_srv.group(1).strip()[:60] if m_srv else "AirPlay"
+                return {"type": "AirPlay", "name": "", "model": srv}
+    except Exception:
+        pass
+    return None
+
+
 def probe_nut_ups(ip: str, port: int = 3493) -> dict[str, Any] | None:
     """Query Network UPS Tools (NUT) daemon on TCP 3493."""
     try:

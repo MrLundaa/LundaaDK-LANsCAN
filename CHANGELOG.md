@@ -7,6 +7,15 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- **16 Granular Built-in Device Categories (Android & Desktop):** Replaced the 7 broad categories with 16 specialized types — *Routers & Gateways*, *Switches & Wi-Fi APs*, *Servers, VMs & Containers*, *NAS & Storage*, *PCs & Laptops*, *Phones & Tablets*, *TVs & Streaming*, *Audio & AV Receivers*, *Gaming Consoles*, *Cameras & Security*, *Smart Home & Hubs*, *Printers & Scanners*, *3D Printers & CNC*, *VoIP & Intercoms*, *UPS, Solar & Sensors*, and *Uncategorized* — with automatic migration of older snapshots and all 4 color palettes updated.
+- **User Custom Categories & 1-Tap Category Overrides (Android & Desktop):** Create unlimited custom device categories with custom colors, override any device's category directly from its Category pill, right-click menu (Desktop), or Notes tab (persisted by MAC/IP across scans), and filter via a smart compact category chip bar with `+N More / Hide Empty`.
+- **Per-Network Memory & Intruder / Change Monitoring (Android & Desktop):** LANsCAN now independently remembers each scanned subnet (`range + gateway`) and automatically highlights **`NEW`** (potential intruder), **`CHANGED`** (MAC swap, IP change, hostname change, `+ports`/`-ports`, or risk escalation), and **`OFFLINE`** hosts using crisp corner-patch triangles, colored frames, glowing status dots, and a live **Network Changes Banner** with one-click *Changes Only* filtering and *Accept Baseline*.
+- **Pure-Kotlin mDNS/Bonjour Discovery & Offline OUI Vendor Database on Android:** Android now actively discovers 19 mDNS service types (`224.0.0.251:5353`) for Apple, Smart Home, Audio, TV, Printer, and Server gear, resolves MAC vendors offline via a built-in OUI database (plus Randomized/Private MAC detection), and probes Denon/Marantz AVR (`/goform/Deviceinfo.xml`), AirPlay (`:7000`), Roku (`:8060`), and NUT UPS (`:3493`) directly on both platforms.
+- **Live Wi-Fi Link Inspector & Built-in Ping Diagnostics on Android:** Added a WiFiman-style Wi-Fi link card (Wi-Fi 4/5/6/6E/7 generation, RSSI dBm + signal rating, link speed Mbps, 2.4/5/6 GHz band & channel, gateway, DNS — with zero location permissions) and per-host 5-packet live Ping diagnostics (`min/avg/max RTT` & packet loss).
+
 ## [0.3.2] - 2026-12-29
 
 ### Improved

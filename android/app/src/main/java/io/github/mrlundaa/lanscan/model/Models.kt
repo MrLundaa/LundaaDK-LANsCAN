@@ -3,18 +3,68 @@ package io.github.mrlundaa.lanscan.model
 import java.net.InetAddress
 
 enum class DeviceCategory(val key: String, val label: String, val shortLabel: String) {
-    NETWORK("network", "Network Infrastructure", "Network"),
-    SERVER("server", "Servers & VMs", "Servers & VMs"),
-    STORAGE("storage", "Storage & NAS", "Storage & NAS"),
-    SMARTHOME("smarthome", "Smart Home & Media", "Smart Home"),
-    IOT_PRINTER("iot_printer", "IoT & Printers", "IoT & Printers"),
-    WORKSTATION("workstation", "Workstations & Clients", "Workstations"),
-    UNKNOWN("unknown", "Unknown", "Unknown");
+    ROUTER_GW("router_gw", "Routers & Gateways", "Routers"),
+    SWITCH_AP("switch_ap", "Switches & Wi-Fi APs", "Switches/APs"),
+    SERVER("server", "Servers, VMs & Containers", "Servers/VMs"),
+    STORAGE("storage", "NAS & Storage", "NAS/Storage"),
+    WORKSTATION("workstation", "PCs & Laptops", "PCs/Laptops"),
+    MOBILE("mobile", "Phones & Tablets", "Phones/Tablets"),
+    TV_STREAMING("tv_streaming", "TVs & Streaming", "TV & Stream"),
+    AUDIO_AV("audio_av", "Audio & AV Receivers", "Audio & AV"),
+    GAMING("gaming", "Gaming Consoles", "Gaming"),
+    CAMERA_SEC("camera_sec", "Cameras & Security", "Cameras/NVR"),
+    SMARTHOME("smarthome", "Smart Home & Hubs", "Smart Home"),
+    PRINTER("printer", "Printers & Scanners", "Printers"),
+    PRINTER_3D("printer_3d", "3D Printers & CNC", "3D Printers"),
+    VOIP_COMM("voip_comm", "VoIP & Intercoms", "VoIP/Phones"),
+    POWER_IOT("power_iot", "UPS, Solar & Sensors", "Power/IoT"),
+    UNKNOWN("unknown", "Uncategorized", "Unknown");
 
     companion object {
-        fun fromKey(k: String?): DeviceCategory = entries.firstOrNull { it.key == k } ?: UNKNOWN
+        fun fromKey(k: String?): DeviceCategory = when (k) {
+            "network" -> ROUTER_GW
+            "iot_printer" -> PRINTER
+            else -> entries.firstOrNull { it.key == k } ?: UNKNOWN
+        }
     }
 }
+
+data class CustomCategory(
+    val id: String,
+    val label: String,
+    val shortLabel: String = label.take(14),
+    val colorHex: String = "#6366F1"
+)
+
+data class PingResult(
+    val ip: String,
+    val sent: Int,
+    val received: Int,
+    val minMs: Double? = null,
+    val avgMs: Double? = null,
+    val maxMs: Double? = null,
+    val summary: String = ""
+)
+
+data class BaselineHost(
+    val ip: String,
+    val mac: String = "",
+    val bestName: String = "",
+    val vendor: String = "",
+    val categoryKey: String = "unknown",
+    val openPorts: List<Int> = emptyList(),
+    val riskLevelKey: String = "clean"
+)
+
+data class RememberedNetwork(
+    val id: String,
+    val name: String,
+    val targetRange: String,
+    val gatewayIp: String = "",
+    val lastUpdated: String = "",
+    val scanCount: Int = 1,
+    val hosts: List<BaselineHost> = emptyList()
+)
 
 enum class DiscoveryTag(val key: String, val shortLabel: String, val fullLabel: String) {
     DNS("dns", "DNS", "DNS / PTR"),
@@ -110,7 +160,13 @@ data class NetworkEnvInfo(
     val rangeStr: String,
     val gatewayIp: String,
     val dnsServers: List<String>,
-    val dnsDomain: String = "lan"
+    val dnsDomain: String = "lan",
+    val transportType: String = "LAN",
+    val wifiRssiDbm: Int? = null,
+    val wifiLinkSpeedMbps: Int? = null,
+    val wifiFrequencyMhz: Int? = null,
+    val wifiChannel: Int? = null,
+    val wifiStandard: String = ""
 )
 
 data class TlsCertInfo(
@@ -196,6 +252,7 @@ data class HostRecord(
     val bestName: String = "",
     val summary: String = "",
     val category: DeviceCategory = DeviceCategory.UNKNOWN,
+    val categoryOverride: String = "", // "" = Auto-detect, built-in key, or custom_<slug>
     val discoveryTags: List<DiscoveryTag> = emptyList(),
     val dnsMismatch: Boolean = false,
     val securityFindings: List<SecurityFinding> = emptyList(),
@@ -208,6 +265,14 @@ data class HostRecord(
     val diffDetails: String = ""
 ) {
     fun displayName(): String = customLabel.ifBlank { bestName.ifBlank { "(Unnamed)" } }
+
+    fun effectiveCategoryKey(validCustomIds: Set<String> = emptySet()): String {
+        if (categoryOverride.isBlank()) return category.key
+        if (categoryOverride.startsWith("custom_")) {
+            return if (categoryOverride in validCustomIds) categoryOverride else category.key
+        }
+        return DeviceCategory.fromKey(categoryOverride).key
+    }
 
     fun openPorts(): List<Int> = services.map { it.port }.distinct().sorted()
 
