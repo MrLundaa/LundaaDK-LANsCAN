@@ -276,6 +276,158 @@ def discover_miio(target_set: set[str], timeout: float = 1.2, subnet_broadcast: 
     return results
 
 
+def parse_xbox_smartglass_response(data: bytes) -> dict[str, str] | None:
+    """Parse Xbox SmartGlass UDP 5050 Discovery Response (type 0xDD01)."""
+    if len(data) < 16:
+        return None
+    try:
+        mtype, _plen, _ver = struct.unpack(">HHH", data[:6])
+        if mtype != 0xDD01:
+            return None
+        flags, ctype = struct.unpack(">IH", data[6:12])
+        pos = 12
+        nlen = struct.unpack(">H", data[pos:pos + 2])[0]
+        pos += 2
+        if pos + nlen > len(data):
+            return None
+        name = data[pos:pos + nlen].decode("utf-8", errors="ignore").strip("\x00").strip()
+        pos += nlen + 1
+        uuid_s = ""
+        if pos + 2 <= len(data):
+            ulen = struct.unpack(">H", data[pos:pos + 2])[0]
+            pos += 2
+            if pos + ulen <= len(data):
+                uuid_s = data[pos:pos + ulen].decode("utf-8", errors="ignore").strip("\x00").strip()
+        ctype_label = {
+            1: "Xbox One / Series S|X",
+            2: "Xbox 360",
+            3: "Xbox DevKit",
+        }.get(ctype, "Xbox Console")
+        return {
+            "type": "Xbox Console",
+            "name": name,
+            "model": ctype_label,
+            "vendor": "Microsoft Corporation",
+            "uuid": uuid_s,
+            "flags": f"0x{flags:08x}",
+        }
+    except Exception:
+        return None
+
+
+def parse_playstation_ddp_response(data: bytes, default_model: str = "PlayStation") -> dict[str, str] | None:
+    """Parse Sony PlayStation DDP (UDP 987 PS4 / UDP 9302 PS5) HTTP-style response."""
+    try:
+        txt = data.decode("utf-8", errors="ignore")
+        if "HTTP/1.1" not in txt or ("host-type" not in txt.lower() and "host-name" not in txt.lower()):
+            return None
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        status_line = lines[0] if lines else ""
+        kv: dict[str, str] = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                kv[k.strip().lower()] = v.strip()
+        host_name = kv.get("host-name", "")
+        host_type = kv.get("host-type", "") or default_model
+        sys_ver = kv.get("system-version", "")
+        app_name = kv.get("running-app-name", "")
+        fw_fmt = ""
+        if len(sys_ver) >= 4 and sys_ver[:4].isdigit():
+            major = int(sys_ver[:2])
+            minor = sys_ver[2:4]
+            fw_fmt = f"fw {major}.{minor}"
+        standby = "620" in status_line or "standby" in status_line.lower()
+        extras = [x for x in [fw_fmt, "Rest Mode" if standby else "", f"Playing: {app_name}" if app_name else ""] if x]
+        model = f"Sony {host_type} ({' · '.join(extras)})" if extras else f"Sony {host_type}"
+        return {
+            "type": "PlayStation Console",
+            "name": host_name or f"Sony {host_type}",
+            "model": model,
+            "vendor": "Sony Interactive Entertainment",
+        }
+    except Exception:
+        return None
+
+
+def discover_gaming_consoles(
+    target_set: set[str],
+    timeout: float = 1.4,
+    subnet_broadcast: str = "",
+    host_ips: list[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Universal read-only LAN discovery for gaming consoles (Xbox SmartGlass UDP 5050, PlayStation DDP UDP 987/9302, Steam Remote Play UDP 27036)."""
+    results: dict[str, dict[str, Any]] = {}
+    dests = ["255.255.255.255"]
+    if subnet_broadcast and subnet_broadcast not in dests:
+        dests.append(subnet_broadcast)
+    unicast_ips = [ip for ip in (host_ips or [])[:256] if ip not in dests]
+
+    # 1) Microsoft Xbox SmartGlass Discovery (UDP 5050)
+    xbox_req = struct.pack(">HHHIHHH", 0xDD00, 10, 0, 0, 3, 0, 2)
+    # 2) Sony PlayStation DDP (UDP 987 = PS4, UDP 9302 = PS5)
+    ps4_req = b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00020020\n"
+    ps5_req = b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n"
+    # 3) Valve Steam Remote Play / Steam Deck Discovery (UDP 27036)
+    # Magic 0xFFFFFFFF + 0x214C5FA0 + header len(4) + header(msg_type=1) + body len(2) + discovery(seq=1)
+    steam_hdr = b"\x08\x01\x10\x01"
+    steam_body = b"\x08\x01"
+    steam_req = b"\xff\xff\xff\xff\x21\x4c\x5f\xa0" + struct.pack("<I", len(steam_hdr)) + steam_hdr + struct.pack("<I", len(steam_body)) + steam_body
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.25)
+    try:
+        for dst in dests:
+            for port, payload in ((5050, xbox_req), (987, ps4_req), (9302, ps5_req), (27036, steam_req)):
+                try:
+                    sock.sendto(payload, (dst, port))
+                except Exception:
+                    pass
+        for uip in unicast_ips:
+            for port, payload in ((5050, xbox_req), (987, ps4_req), (9302, ps5_req)):
+                try:
+                    sock.sendto(payload, (uip, port))
+                except Exception:
+                    pass
+
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(4096)
+                ip, sport = addr[0], addr[1]
+                if target_set and ip not in target_set:
+                    continue
+                if sport == 5050 or (len(data) >= 6 and data[:2] == b"\xdd\x01"):
+                    parsed = parse_xbox_smartglass_response(data)
+                    if parsed:
+                        results[ip] = parsed
+                elif sport in (987, 9302) or data.startswith(b"HTTP/1.1"):
+                    parsed = parse_playstation_ddp_response(data, default_model="PS5" if sport == 9302 else "PS4")
+                    if parsed:
+                        results[ip] = parsed
+                elif sport == 27036 and len(data) > 16 and data[:8] == b"\xff\xff\xff\xff\x21\x4c\x5f\xa0":
+                    # Extract printable ASCII hostname if present in Steam Remote Play status protobuf
+                    txt = data[12:].decode("utf-8", errors="ignore")
+                    m_deck = re.search(r"(steamdeck|steamos|steamlink|bazzite|chimeraos)[a-zA-Z0-9._-]*", txt, re.IGNORECASE)
+                    if m_deck and ip not in results:
+                        results[ip] = {
+                            "type": "Steam Gaming Device",
+                            "name": m_deck.group(0),
+                            "model": "Valve Steam Deck / SteamOS" if "deck" in m_deck.group(0).lower() or "steamos" in m_deck.group(0).lower() else "Steam Remote Play",
+                            "vendor": "Valve Corporation",
+                        }
+            except socket.timeout:
+                continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return results
+
+
 # ------------------------------------------------------------------
 # Smart Home / AV / IoT Direct APIs (Sonos, Samsung TV, Roku, Hue, NUT UPS)
 # ------------------------------------------------------------------

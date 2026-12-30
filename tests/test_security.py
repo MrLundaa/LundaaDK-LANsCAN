@@ -263,6 +263,50 @@ class TestSecurityEvaluation(unittest.TestCase):
         self.assertTrue(any("Stealth" in f["title"] for f in stealth.security_findings))
         self._assert_all_findings_explained(stealth)
 
+    def test_secondary_wan_router_and_stealth_drop_all_host(self) -> None:
+        # Secondary WAN-side router (e.g., EdgeRouter 6P on 10.10.0.9) -> router_gw + MEDIUM Shadow Network / NAT
+        er6 = HostRecord(
+            ip="10.10.0.9",
+            mac="74:ac:b9:ed:9d:e5",
+            vendor="Ubiquiti Networks Inc.",
+            alive_probe=False,
+            port_states={"open": 0, "closed": 0, "filtered": 197},
+        )
+        enrich_host_classification(er6, gateway_ip="10.10.0.1")
+        evaluate_host_security(er6, gateway_ip="10.10.0.1")
+        self.assertEqual(er6.category, "router_gw")
+        self.assertEqual(er6.best_name, "Ubiquiti Router / Firewall (WAN)")
+        self.assertIn("Downstream NAT Router", er6.summary)
+        self.assertEqual(er6.risk_level, "medium")
+        self.assertTrue(any("WAN-facing firewall" in f["title"] for f in er6.security_findings))
+        self._assert_all_findings_explained(er6)
+
+        # Primary gateway itself must NOT trigger secondary-router warning
+        primary_gw = HostRecord(
+            ip="10.10.0.1",
+            mac="aa:bb:cc:dd:ee:01",
+            vendor="Ubiquiti Networks Inc.",
+            alive_probe=True,
+        )
+        enrich_host_classification(primary_gw, gateway_ip="10.10.0.1")
+        evaluate_host_security(primary_gw, gateway_ip="10.10.0.1")
+        self.assertEqual(primary_gw.category, "router_gw")
+        self.assertFalse(any("Secondary" in f["title"] for f in primary_gw.security_findings))
+
+        # Generic non-router stealth drop-all host -> LOW Stealth / Filtered Host
+        stealth_box = HostRecord(
+            ip="10.10.0.88",
+            mac="00:11:22:33:44:55",
+            vendor="Unknown Corp",
+            alive_probe=False,
+            port_states={"open": 0, "closed": 0, "filtered": 190},
+        )
+        enrich_host_classification(stealth_box, gateway_ip="10.10.0.1")
+        evaluate_host_security(stealth_box, gateway_ip="10.10.0.1")
+        self.assertEqual(stealth_box.risk_level, "low")
+        self.assertTrue(any("Stealth drop-all" in f["title"] for f in stealth_box.security_findings))
+        self._assert_all_findings_explained(stealth_box)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -263,9 +263,39 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         candidates.append(http_titles[0])
     if http_hints and not is_multi_app_dashboard:
         candidates.append(http_hints[0])
+    ps_pre = host.port_states or {}
+    open_ports_pre = {s.port for s in host.services}
+    is_stealth_drop_all_pre = (
+        not host.alive_probe
+        and not open_ports_pre
+        and ps_pre.get("open", 0) == 0
+        and ps_pre.get("closed", 0) == 0
+        and ps_pre.get("filtered", 0) >= 20
+    )
+    router_vendors = (
+        "ubiquiti", "mikrotik", "fortinet", "palo alto", "sonicwall",
+        "watchguard", "sophos", "netgate", "draytek", "peplink",
+        "cradlepoint", "gl.inet", "check point", "barracuda", "juniper",
+        "cisco", "avm", "zyxel", "meraki", "aruba", "tp-link",
+        "netgear", "linksys", "d-link", "asus",
+    )
+    is_gateway_pre = bool(gateway_ip and host.ip == gateway_ip)
+    is_stealth_wan_router_pre = (
+        not is_gateway_pre
+        and is_stealth_drop_all_pre
+        and bool(host.vendor)
+        and any(k in host.vendor.lower() for k in router_vendors)
+        and not host.ubnt
+        and not host.mndp
+        and not host.lldp_info
+        and not host.snmp
+    )
     if host.vendor:
         vl = host.vendor.lower()
-        if "ubiquiti" in vl:
+        if is_stealth_wan_router_pre:
+            short_v = host.vendor.split(",")[0].replace("Networks", "").replace("Inc.", "").replace("Corp.", "").replace("Ltd.", "").strip()
+            candidates.append(f"{short_v} Router / Firewall (WAN)" if short_v else "Stealth Router / Firewall (WAN)")
+        elif "ubiquiti" in vl:
             candidates.append("UniFi Device")
         elif "proxmox" in vl:
             candidates.append("Proxmox VM / LXC")
@@ -526,6 +556,7 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         detected_cat = "mobile"
     elif (
         is_gateway
+        or is_stealth_wan_router_pre
         or host.dhcp_server_info is not None
         or host.mndp
         or any(k in name_l for k in ("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik"))
@@ -565,9 +596,17 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     ):
         detected_cat = "audio_av"
     elif (
-        any(k in vendor_l for k in ("nintendo", "sony interactive", "valve"))
-        or any(k in name_l for k in ("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest", "oculus"))
-        or has_word(name_l, "ps4", "ps5")
+        any(k in vendor_l for k in ("nintendo", "sony interactive", "valve", "oculus", "meta platforms technologies", "pico interactive", "analogue"))
+        or any(k in smart_type_l for k in ("xbox", "playstation", "steam gaming", "nintendo"))
+        or any(k in mdns_types_l for k in ("_steam-link", "_oculusal_sp"))
+        or any(k in name_l for k in (
+            "playstation", "ps portal", "ps-portal", "xbox", "nintendo", "nintendo switch", "wii u",
+            "steamdeck", "steam deck", "steam-deck", "steamos", "steamlink", "steam link", "steam-link",
+            "rog ally", "rog-ally", "legion go", "legion-go", "msi claw", "msi-claw", "bazzite", "chimeraos",
+            "ayaneo", "gpd win", "gpd-win", "retroid", "anbernic", "meta quest", "meta-quest", "oculus",
+            "pico 4", "pico-4", "pico vr", "retropie", "batocera", "recalbox", "lakka", "mister fpga", "analogue pocket"
+        ))
+        or has_word(name_l, "ps3", "ps4", "ps5", "wii", "3ds")
     ):
         detected_cat = "gaming"
     elif (
@@ -689,7 +728,9 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             parts.append(f"MikroTik {m_desc}")
     if host.smart_device:
         sd = host.smart_device
-        sd_txt = f"{sd.get('type', '')} {sd.get('model', '')}".strip()
+        sd_type = str(sd.get("type", "")).strip()
+        sd_model = str(sd.get("model", "")).strip()
+        sd_txt = sd_model if (sd_type and sd_model and sd_type.split()[0].lower() in sd_model.lower()) else f"{sd_type} {sd_model}".strip()
         if sd_txt:
             parts.append(sd_txt)
     if host.wsdd and host.wsdd.get("onvif"):
@@ -782,9 +823,15 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             break
     if ssdp_friendly and not parts:
         parts.append(ssdp_friendly[0][:50])
+    if is_stealth_wan_router_pre:
+        parts.append("Stealth WAN Firewall · Possible Downstream NAT Router")
+    elif "nintendo" in vendor_l and not open_ports and not parts:
+        parts.append("Nintendo Switch / Console (No inbound LAN ports)")
+    elif is_stealth_drop_all_pre and not parts and "nest labs" not in vendor_l:
+        parts.append("Stealth Firewall (ICMP & all ports dropped)")
     if "nest labs" in vendor_l and not open_ports and not parts:
         parts.append("Nest Labs (Cloud-only Camera / Protect / Thermostat)")
-    if not host.alive_probe and host.mac:
+    if not host.alive_probe and host.mac and not is_stealth_wan_router_pre and "nintendo" not in vendor_l:
         parts.append("ICMP blocked (ARP only)")
 
     dedup: list[str] = []

@@ -1,5 +1,5 @@
 Name:           lanscan
-Version:        0.9.0
+Version:        0.10.0
 Release:        1%{?dist}
 Summary:        Multi-layer local network scanner, service fingerprinter, and security auditor
 License:        GPL-3.0-or-later

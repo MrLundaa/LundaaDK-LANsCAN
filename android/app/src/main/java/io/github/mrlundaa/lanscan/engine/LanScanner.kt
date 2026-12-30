@@ -19,7 +19,9 @@ import kotlinx.coroutines.withContext
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -107,6 +109,7 @@ class LanScanner(private val context: Context) {
                 val fMndp = async { ProtocolProbes.discoverMndp(emptyTargetSetForLarge, subnetBcast) }
                 val fRoomba = async { ProtocolProbes.discoverRoomba(emptyTargetSetForLarge, subnetBcast) }
                 val fMiio = async { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) }
+                val fConsoles = async { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) }
                 PassiveDiscoveryBundle(
                     mdns = fMdns.await().filterKeys(targetFilter),
                     ssdp = fSsdp.await().filterKeys(targetFilter),
@@ -114,7 +117,8 @@ class LanScanner(private val context: Context) {
                     ubnt = fUbnt.await().filterKeys(targetFilter),
                     mndp = fMndp.await().filterKeys(targetFilter),
                     roomba = fRoomba.await().filterKeys(targetFilter),
-                    miio = fMiio.await().filterKeys(targetFilter)
+                    miio = fMiio.await().filterKeys(targetFilter),
+                    consoles = fConsoles.await().filterKeys(targetFilter)
                 )
             }
 
@@ -130,6 +134,7 @@ class LanScanner(private val context: Context) {
                 addAll(passiveResults.mndp.keys)
                 addAll(passiveResults.roomba.keys)
                 addAll(passiveResults.miio.keys)
+                addAll(passiveResults.consoles.keys)
                 addAll(arpMap.keys.filter(targetFilter))
             }
             for (pip in passiveIps) {
@@ -144,6 +149,7 @@ class LanScanner(private val context: Context) {
                         pip in passiveResults.mndp -> "mndp"
                         pip in passiveResults.roomba -> "roomba"
                         pip in passiveResults.miio -> "miio"
+                        pip in passiveResults.consoles -> "console"
                         else -> "arp"
                     }
                     hostMap[pip] = HostRecord(ip = pip, aliveProbe = true, probeMethod = src)
@@ -210,6 +216,70 @@ class LanScanner(private val context: Context) {
                 }
                 if (changed) {
                     onHostsUpdate(hostMap.values.sortedBy { it.ipNumeric() })
+                }
+            }
+
+            // ---- Stage 1b: Calibrated Zero-Root Stealth-Firewall Sweep (local /24-/23 subnets only) ----
+            // Detects 100% DROP-all hosts (e.g. WAN-side routers like EdgeRouter/pfSense, Nest cameras, strict firewalls)
+            // using standard POSIX/Java socket error differentiation: dead LAN IPs fail ARP at ~3.08s with
+            // NoRouteToHostException (EHOSTUNREACH), whereas live stealth-firewalled hosts resolve ARP and stay open
+            // until SocketTimeoutException (3.8s). Self-calibrated: only trusted when EHOSTUNREACH is observed!
+            val isDirectLocalSubnet = localIp.isNotBlank() && targetFilter(localIp) && !isLargeSubnet && totalTargetCount <= 512
+            if (isActive && isDirectLocalSubnet) {
+                val undetectedIps = chunks.flatten().filter { it !in hostMap }
+                if (undetectedIps.isNotEmpty()) {
+                    onProgress(39, "Phase 2/4: Calibrated stealth-firewall sweep (${undetectedIps.size} quiet IPs)...")
+                    val ehostUnreachCount = AtomicInteger(0)
+                    val stealthSem = Semaphore(96)
+                    val stealthResults = coroutineScope {
+                        undetectedIps.map { ip ->
+                            async {
+                                stealthSem.withPermit {
+                                    if (!isActive) return@withPermit null
+                                    val t0 = System.nanoTime()
+                                    try {
+                                        Socket().use { s ->
+                                            s.connect(InetSocketAddress(ip, 443), 3800)
+                                        }
+                                        val rtt = (System.nanoTime() - t0) / 1_000_000.0
+                                        Pair("tcp", HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp", rttMs = rtt))
+                                    } catch (_: ConnectException) {
+                                        val rtt = (System.nanoTime() - t0) / 1_000_000.0
+                                        Pair("tcp", HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp", rttMs = rtt))
+                                    } catch (_: NoRouteToHostException) {
+                                        ehostUnreachCount.incrementAndGet()
+                                        null
+                                    } catch (_: SocketTimeoutException) {
+                                        Pair("stealth", HostRecord(ip = ip, aliveProbe = false, probeMethod = "stealth_firewall"))
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                }
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
+                    val tcpLate = stealthResults.filter { it.first == "tcp" }.map { it.second }
+                    val stealthCandidates = stealthResults.filter { it.first == "stealth" }.map { it.second }
+                    var stealthChanged = false
+                    for (h in tcpLate) {
+                        if (h.ip !in hostMap) {
+                            hostMap[h.ip] = h
+                            stealthChanged = true
+                        }
+                    }
+                    // Self-calibration guard: only accept stealth timeouts when the kernel actually produced
+                    // EHOSTUNREACH for dead IPs on this interface AND candidate count is sane (<= 25)
+                    if (ehostUnreachCount.get() > 0 && stealthCandidates.size in 1..25) {
+                        for (h in stealthCandidates) {
+                            if (h.ip !in hostMap) {
+                                hostMap[h.ip] = h
+                                stealthChanged = true
+                            }
+                        }
+                    }
+                    if (stealthChanged) {
+                        onHostsUpdate(hostMap.values.sortedBy { it.ipNumeric() })
+                    }
                 }
             }
 
@@ -297,6 +367,7 @@ class LanScanner(private val context: Context) {
                 val ss = passiveResults.ssdp[r.ip]
                 val rm = passiveResults.roomba[r.ip]
                 val miioDesc = passiveResults.miio[r.ip].orEmpty()
+                val consoleRes = passiveResults.consoles[r.ip]
                 val mdHosts = buildList {
                     md?.hostnames?.forEach { if (it.isNotBlank()) add(it) }
                     if (r.mdnsPtr.isNotBlank() && r.mdnsPtr !in this) add(r.mdnsPtr)
@@ -325,6 +396,7 @@ class LanScanner(private val context: Context) {
                 }
                 val ptrBlobL = r.ptrs.values.flatten().joinToString(" ").lowercase()
                 val inferredVendor = when {
+                    consoleRes != null && consoleRes.vendor.isNotBlank() -> consoleRes.vendor
                     castModelRaw.startsWith("Google ", true) || castModelRaw.startsWith("Nest ", true) || "chromecast" in castModelRaw.lowercase() -> "Google, Inc."
                     rm != null || mdTxt["roomba_name"] != null -> "iRobot Corporation"
                     miioDesc.isNotBlank() -> "Xiaomi / Roborock"
@@ -343,9 +415,14 @@ class LanScanner(private val context: Context) {
                     val mdSku = ProtocolProbes.describeIrobotSku(mdTxt["roomba_sku"].orEmpty())
                     if (!rn.equals("irobot", true)) "$rn ($mdSku)" else mdSku
                 }.orEmpty()
-                val roombaSmart = rm?.let {
-                    if (it.name.isNotBlank() && it.name != it.model) "${it.name} (${it.model})" else it.model
-                }.orEmpty().ifBlank { mdnsRoombaSmart }.ifBlank { miioDesc }
+                val consoleSmart = consoleRes?.let {
+                    if (it.name.isNotBlank() && !it.name.equals(it.model, true)) "${it.name} (${it.model})" else it.model
+                }.orEmpty()
+                val roombaSmart = consoleSmart.ifBlank {
+                    rm?.let {
+                        if (it.name.isNotBlank() && it.name != it.model) "${it.name} (${it.model})" else it.model
+                    }.orEmpty().ifBlank { mdnsRoombaSmart }.ifBlank { miioDesc }
+                }
 
                 hostMap[r.ip] = enrich(
                     h.copy(
@@ -844,7 +921,8 @@ class LanScanner(private val context: Context) {
         val ubnt: Map<String, ProtocolProbes.UbntResult>,
         val mndp: Map<String, ProtocolProbes.MndpResult>,
         val roomba: Map<String, ProtocolProbes.RoombaResult>,
-        val miio: Map<String, String>
+        val miio: Map<String, String>,
+        val consoles: Map<String, ProtocolProbes.GamingConsoleResult>
     )
 
     private data class PerHostPhase2(

@@ -7,6 +7,20 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.10.0] - 2026-12-30
+
+### Added (Secondary / Shadow NAT Router Detection, Zero-Root Android Stealth Sweep & Universal Gaming Console Discovery)
+- **Secondary / Downstream WAN Router & Shadow-Network Detection (Desktop & Android Parity):**
+  - Automatically classifies non-gateway networking/router-vendor hosts (`Ubiquiti`, `MikroTik`, `Fortinet`, `Netgate`, `Cisco`, `GL.iNet`, `SonicWall`, `WatchGuard`, `Palo Alto`, `DrayTek`, `TP-Link`, `ASUS`, `Netgear`, etc.) running a 100% stealth drop-all WAN firewall (`0 open, 0 closed, filtered ≥ 20`, ICMP blocked, no switch/AP management) into **`Routers & Gateways` (`router_gw`)** as **`<Vendor> Router / Firewall (WAN)`** with summary **`Stealth WAN Firewall · Possible Downstream NAT Router`**.
+  - Raises a **`MEDIUM` (`Shadow Network / NAT`)** security advisory for any non-gateway router (explaining the potential hidden NAT subnet blind spot behind a single IP, while excluding the primary gateway) and a **`LOW` (`Stealth / Filtered Host`)** advisory for unidentified drop-all hosts.
+- **Zero-Root Calibrated Stealth-Firewall Host Discovery on Android (`LanScanner.kt`):**
+  - Discovers 100% stealth drop-all hosts on directly connected local subnets (`<= 512` hosts) — including WAN-facing downstream routers (e.g., EdgeRouter/pfSense), sleeping Nintendo Switch consoles, Nest cameras, and strict Windows firewalls — using standard POSIX/Java `Socket.connect()` kernel behavior (`NoRouteToHostException` / `EHOSTUNREACH` on dead ARP at ~3.08s vs `SocketTimeoutException` on live stealth hosts at 3.8s), protected by an automatic self-calibration guard (`ehostUnreachCount > 0` and sane hit cap). Zero root, zero SELinux bypasses, 100% Play-Store compliant.
+- **Universal Gaming Console, Handheld, VR & Retro Discovery Engine (Desktop & Android Parity):**
+  - **Microsoft Xbox SmartGlass (`UDP 5050`):** Broadcasts & unicasts `0xDD00` discovery requests and parses `0xDD01` binary responses for exact **Console Name**, **Console Family** (`Xbox One / Series S|X`, `Xbox 360`, `Xbox DevKit`), **UUID**, and **Microsoft Corporation** vendor.
+  - **Sony PlayStation DDP (`UDP 987` PS4 / `UDP 9302` PS5):** Parses `host-name`, `host-type`, formatted **firmware version** (`fw X.YY`), **Rest Mode (`620`)**, and currently running app/game (`running-app-name`).
+  - **Valve Steam Deck / SteamOS / Steam Link (`UDP 27036` + `_steam-link._tcp`)** and **Meta Quest (`_oculusal_sp._tcp`) / Pico VR / Handheld PCs** (`ROG Ally`, `Legion Go`, `MSI Claw`, `Ayaneo`, `GPD Win`, `Bazzite`, `ChimeraOS`, `Retroid`, `Anbernic`) and **Retro / FPGA Consoles** (`RetroPie`, `Batocera`, `Recalbox`, `Lakka`, `MiSTer FPGA`, `Analogue Pocket`).
+  - **Nintendo Switch / Console Polish:** Displays **`Nintendo Switch / Console (No inbound LAN ports)`** cleanly and excludes Nintendo consoles from generic stealth-firewall warnings.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added (Defensive Threat & Rogue-Device Engine + Universal Thread / Matter / Smart Hub Discovery)

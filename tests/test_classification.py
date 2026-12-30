@@ -426,6 +426,64 @@ class TestClassification(unittest.TestCase):
         self.assertIn("Thread 1.3.0 Border Router", generic_tbr.summary)
         self.assertIn("HomeKit: HM-G01E", generic_tbr.summary)
 
+    def test_gaming_consoles_xbox_ps_nintendo_handhelds_and_vr(self) -> None:
+        import struct
+        from netscan.probes_extra import parse_playstation_ddp_response, parse_xbox_smartglass_response
+        from netscan.security import evaluate_host_security
+
+        # 1) Xbox SmartGlass 0xDD01 binary parser
+        name_b = b"LUNDAADK-XBOX"
+        uuid_b = b"FA0308DF-19B0-ADE0-9EEF-1195A423C3C6"
+        xbox_pkt = (
+            struct.pack(">HHHIHH", 0xDD01, 40, 2, 0x00000002, 1, len(name_b))
+            + name_b + b"\x00"
+            + struct.pack(">H", len(uuid_b)) + uuid_b + b"\x00"
+        )
+        xb = parse_xbox_smartglass_response(xbox_pkt)
+        self.assertIsNotNone(xb)
+        self.assertEqual(xb["name"], "LUNDAADK-XBOX")
+        self.assertEqual(xb["model"], "Xbox One / Series S|X")
+        self.assertEqual(xb["vendor"], "Microsoft Corporation")
+
+        # 2) PlayStation 5 DDP parser (Rest Mode + firmware)
+        ps5_pkt = (
+            b"HTTP/1.1 620 Server Standby\r\n"
+            b"host-id:ABCDEF123456\r\n"
+            b"host-type:PS5\r\n"
+            b"host-name:PS5-LivingRoom\r\n"
+            b"system-version:09600001\r\n\r\n"
+        )
+        ps5 = parse_playstation_ddp_response(ps5_pkt, default_model="PS5")
+        self.assertIsNotNone(ps5)
+        self.assertEqual(ps5["name"], "PS5-LivingRoom")
+        self.assertIn("Sony PS5", ps5["model"])
+        self.assertIn("fw 9.60", ps5["model"])
+        self.assertIn("Rest Mode", ps5["model"])
+
+        # 3) Nintendo Switch (10.10.0.61 stealth drop-all) -> gaming, clean risk, friendly summary
+        switch = HostRecord(
+            ip="10.10.0.61",
+            mac="1c:45:86:15:5f:39",
+            vendor="Nintendo Co.,Ltd",
+            alive_probe=False,
+            port_states={"open": 0, "closed": 0, "filtered": 197},
+        )
+        enrich_host_classification(switch, gateway_ip="10.10.0.1")
+        evaluate_host_security(switch, gateway_ip="10.10.0.1")
+        self.assertEqual(switch.category, "gaming")
+        self.assertIn("Nintendo Switch", switch.summary)
+        self.assertEqual(switch.risk_level, "clean")
+
+        # 4) Handhelds / VR / Retro -> gaming, while SwitchBot stays smarthome
+        for h_name in ("rog-ally.lan", "Meta-Quest-3.lan", "batocera.lan"):
+            h = HostRecord(ip="10.10.0.65", ptr={"sys": [h_name]})
+            enrich_host_classification(h, gateway_ip="10.10.0.1")
+            self.assertEqual(h.category, "gaming", f"Expected gaming for {h_name}")
+
+        switchbot = HostRecord(ip="10.10.0.66", vendor="SwitchBot", ptr={"sys": ["switchbot-hub.lan"]})
+        enrich_host_classification(switchbot, gateway_ip="10.10.0.1")
+        self.assertEqual(switchbot.category, "smarthome")
+
 
 if __name__ == "__main__":
     unittest.main()

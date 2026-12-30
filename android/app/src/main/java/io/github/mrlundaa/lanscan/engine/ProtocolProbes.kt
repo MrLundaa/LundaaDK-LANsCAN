@@ -232,7 +232,9 @@ object ProtocolProbes {
             "_daikin._tcp.local",
             "_homeconnect._tcp.local",
             "_miio._udp.local",
-            "_tuya._udp.local"
+            "_tuya._udp.local",
+            "_steam-link._tcp.local",
+            "_oculusal_sp._tcp.local"
         )
         var sock: MulticastSocket? = null
         val group = InetAddress.getByName("224.0.0.251")
@@ -1000,6 +1002,150 @@ object ProtocolProbes {
                             ((buf[10].toLong() and 0xFF) shl 8) or
                             (buf[11].toLong() and 0xFF)
                         results[ip] = "Xiaomi / Roborock MiIO Device (id $devId)"
+                    }
+                } catch (_: Exception) {
+                    // timeout tick
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            sock?.close()
+        }
+        return results
+    }
+
+    data class GamingConsoleResult(
+        val type: String,
+        val name: String,
+        val model: String,
+        val vendor: String
+    )
+
+    /** Parse Microsoft Xbox SmartGlass UDP 5050 Discovery Response (0xDD01). */
+    fun parseXboxSmartGlass(data: ByteArray, len: Int): GamingConsoleResult? {
+        if (len < 16) return null
+        val mtype = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
+        if (mtype != 0xDD01) return null
+        val ctype = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
+        val nlen = ((data[12].toInt() and 0xFF) shl 8) or (data[13].toInt() and 0xFF)
+        if (14 + nlen > len) return null
+        val name = String(data, 14, nlen, Charsets.UTF_8).trim('\u0000', ' ')
+        val model = when (ctype) {
+            1 -> "Xbox One / Series S|X"
+            2 -> "Xbox 360"
+            3 -> "Xbox DevKit"
+            else -> "Xbox Console"
+        }
+        return GamingConsoleResult(
+            type = "Xbox",
+            name = name.ifBlank { model },
+            model = model,
+            vendor = "Microsoft Corporation"
+        )
+    }
+
+    /** Parse Sony PlayStation DDP (UDP 987 PS4 / UDP 9302 PS5) HTTP-style response. */
+    fun parsePlayStationDdp(data: ByteArray, len: Int, defaultModel: String = "PlayStation"): GamingConsoleResult? {
+        val txt = String(data, 0, len, Charsets.UTF_8)
+        if ("HTTP/1.1" !in txt || ("host-type" !in txt.lowercase() && "host-name" !in txt.lowercase())) return null
+        val lines = txt.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val statusLine = lines.firstOrNull().orEmpty()
+        val kv = mutableMapOf<String, String>()
+        for (ln in lines.drop(1)) {
+            val idx = ln.indexOf(':')
+            if (idx > 0) kv[ln.substring(0, idx).trim().lowercase()] = ln.substring(idx + 1).trim()
+        }
+        val hostName = kv["host-name"].orEmpty()
+        val hostType = kv["host-type"].orEmpty().ifBlank { defaultModel }
+        val sysVer = kv["system-version"].orEmpty()
+        val appName = kv["running-app-name"].orEmpty()
+        val fwFmt = if (sysVer.length >= 4 && sysVer.take(4).all { it.isDigit() }) {
+            "fw ${sysVer.take(2).toInt()}.${sysVer.substring(2, 4)}"
+        } else ""
+        val standby = "620" in statusLine || "standby" in statusLine.lowercase()
+        val extras = listOfNotNull(
+            fwFmt.takeIf { it.isNotBlank() },
+            if (standby) "Rest Mode" else null,
+            appName.takeIf { it.isNotBlank() }?.let { "Playing: $it" }
+        )
+        val model = if (extras.isNotEmpty()) "Sony $hostType (${extras.joinToString(" · ")})" else "Sony $hostType"
+        return GamingConsoleResult(
+            type = "PlayStation",
+            name = hostName.ifBlank { "Sony $hostType" },
+            model = model,
+            vendor = "Sony Interactive Entertainment"
+        )
+    }
+
+    /** Universal read-only UDP discovery for Xbox (5050), PlayStation (987/9302), and Steam Deck / Remote Play (27036). */
+    fun discoverGamingConsoles(
+        targetSet: Set<String>,
+        subnetBroadcast: String = "",
+        hostIps: List<String> = emptyList()
+    ): Map<String, GamingConsoleResult> {
+        val results = mutableMapOf<String, GamingConsoleResult>()
+        val xboxReq = byteArrayOf(
+            0xDD.toByte(), 0x00, 0x00, 0x0A, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02
+        )
+        val ps4Req = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00020020\n".toByteArray(Charsets.UTF_8)
+        val ps5Req = "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n".toByteArray(Charsets.UTF_8)
+        val steamReq = byteArrayOf(
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x21, 0x4C, 0x5F, 0xA0.toByte(),
+            0x04, 0x00, 0x00, 0x00, 0x08, 0x01, 0x10, 0x01,
+            0x02, 0x00, 0x00, 0x00, 0x08, 0x01
+        )
+        val dests = buildList {
+            add("255.255.255.255")
+            if (subnetBroadcast.isNotBlank() && subnetBroadcast !in this) add(subnetBroadcast)
+        }
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 250
+            }
+            for (dst in dests) {
+                val addr = try { InetAddress.getByName(dst) } catch (_: Exception) { continue }
+                for ((port, payload) in listOf(5050 to xboxReq, 987 to ps4Req, 9302 to ps5Req, 27036 to steamReq)) {
+                    try { sock.send(DatagramPacket(payload, payload.size, addr, port)) } catch (_: Exception) {}
+                }
+            }
+            for (uip in hostIps.take(256)) {
+                val addr = try { InetAddress.getByName(uip) } catch (_: Exception) { continue }
+                for ((port, payload) in listOf(5050 to xboxReq, 987 to ps4Req, 9302 to ps5Req)) {
+                    try { sock.send(DatagramPacket(payload, payload.size, addr, port)) } catch (_: Exception) {}
+                }
+            }
+            val end = System.currentTimeMillis() + 1400
+            val buf = ByteArray(4096)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val ip = pkt.address.hostAddress ?: continue
+                    if (targetSet.isNotEmpty() && ip !in targetSet) continue
+                    val sport = pkt.port
+                    when {
+                        sport == 5050 || (pkt.length >= 6 && buf[0] == 0xDD.toByte() && buf[1] == 0x01.toByte()) -> {
+                            parseXboxSmartGlass(buf, pkt.length)?.let { results[ip] = it }
+                        }
+                        sport == 987 || sport == 9302 || String(buf, 0, pkt.length.coerceAtMost(8), Charsets.US_ASCII).startsWith("HTTP/1.1") -> {
+                            parsePlayStationDdp(buf, pkt.length, if (sport == 9302) "PS5" else "PS4")?.let { results[ip] = it }
+                        }
+                        sport == 27036 && pkt.length > 16 && buf[0] == 0xFF.toByte() && buf[4] == 0x21.toByte() -> {
+                            val txt = String(buf, 12, pkt.length - 12, Charsets.UTF_8)
+                            val m = Regex("(steamdeck|steamos|steamlink|bazzite|chimeraos)[a-zA-Z0-9._-]*", RegexOption.IGNORE_CASE).find(txt)
+                            if (m != null && ip !in results) {
+                                val nm = m.value
+                                results[ip] = GamingConsoleResult(
+                                    type = "Steam Gaming Device",
+                                    name = nm,
+                                    model = if ("deck" in nm.lowercase() || "steamos" in nm.lowercase()) "Valve Steam Deck / SteamOS" else "Steam Remote Play",
+                                    vendor = "Valve Corporation"
+                                )
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                     // timeout tick

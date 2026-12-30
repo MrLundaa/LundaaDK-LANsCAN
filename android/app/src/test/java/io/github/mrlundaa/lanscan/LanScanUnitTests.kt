@@ -540,4 +540,102 @@ class LanScanUnitTests {
         assertTrue(genericTbr.summary.contains("Thread 1.3.0 Border Router"))
         assertTrue(genericTbr.summary.contains("HomeKit: HM-G01E"))
     }
+
+    @Test
+    fun hostClassifier_detectsSecondaryWanRouterAndStealthDropAllHosts() {
+        // 1) Secondary WAN-side EdgeRouter (Ubiquiti MAC + stealth drop-all) -> ROUTER_GW + MEDIUM Shadow Network / NAT
+        val er6 = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.9",
+                mac = "74:ac:b9:ed:9d:e5",
+                vendor = "Ubiquiti Networks Inc.",
+                aliveProbe = false,
+                probeMethod = "stealth_firewall",
+                filteredCount = 197
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.ROUTER_GW, er6.category)
+        assertEquals("Ubiquiti Router / Firewall (WAN)", er6.bestName)
+        assertTrue(er6.summary.contains("Downstream NAT Router"))
+        assertEquals(RiskLevel.MEDIUM, er6.riskLevel)
+        assertTrue(er6.securityFindings.any { "WAN-facing firewall" in it.title })
+
+        // 2) Android 11+ stealth_firewall host with NO MAC/vendor -> Stealth-Firewalled Host + LOW advisory
+        val stealthNoMac = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.9",
+                aliveProbe = false,
+                probeMethod = "stealth_firewall",
+                filteredCount = 197
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals("Stealth-Firewalled Host", stealthNoMac.bestName)
+        assertEquals(RiskLevel.LOW, stealthNoMac.riskLevel)
+        assertTrue(stealthNoMac.securityFindings.any { "Stealth drop-all" in it.title })
+
+        // 3) Primary gateway itself must NOT trigger secondary-router warning
+        val primaryGw = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.1", vendor = "Ubiquiti Networks Inc.", aliveProbe = true),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.ROUTER_GW, primaryGw.category)
+        assertFalse(primaryGw.securityFindings.any { "Secondary" in it.title })
+    }
+
+    @Test
+    fun gamingConsoles_parsesXboxSmartGlassPlayStationDdpAndNintendoSwitch() {
+        // 1) Xbox SmartGlass 0xDD01 binary parser
+        val nameBytes = "LUNDAADK-XBOX".toByteArray(Charsets.UTF_8)
+        val xboxPkt = byteArrayOf(
+            0xDD.toByte(), 0x01, 0x00, 0x20, 0x00, 0x02,
+            0x00, 0x00, 0x00, 0x02, 0x00, 0x01,
+            0x00, nameBytes.size.toByte()
+        ) + nameBytes + byteArrayOf(0x00)
+        val xb = ProtocolProbes.parseXboxSmartGlass(xboxPkt, xboxPkt.size)
+        assertTrue(xb != null)
+        assertEquals("LUNDAADK-XBOX", xb?.name)
+        assertEquals("Xbox One / Series S|X", xb?.model)
+        assertEquals("Microsoft Corporation", xb?.vendor)
+
+        // 2) PlayStation 5 DDP parser
+        val ps5Pkt = (
+            "HTTP/1.1 620 Server Standby\r\n" +
+                "host-type:PS5\r\n" +
+                "host-name:PS5-LivingRoom\r\n" +
+                "system-version:09600001\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val ps5 = ProtocolProbes.parsePlayStationDdp(ps5Pkt, ps5Pkt.size, "PS5")
+        assertTrue(ps5 != null)
+        assertEquals("PS5-LivingRoom", ps5?.name)
+        assertTrue(ps5?.model.orEmpty().contains("Sony PS5"))
+        assertTrue(ps5?.model.orEmpty().contains("fw 9.60"))
+        assertTrue(ps5?.model.orEmpty().contains("Rest Mode"))
+
+        // 3) Nintendo Switch stealth drop-all -> GAMING, clean risk, friendly summary
+        val nintendo = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.61",
+                mac = "1c:45:86:15:5f:39",
+                vendor = "Nintendo Co.,Ltd",
+                aliveProbe = false,
+                probeMethod = "stealth_firewall",
+                filteredCount = 197
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.GAMING, nintendo.category)
+        assertTrue(nintendo.summary.contains("Nintendo Switch"))
+        assertEquals(RiskLevel.CLEAN, nintendo.riskLevel)
+
+        // 4) Handhelds / VR / Retro -> GAMING
+        for (hostName in listOf("rog-ally.lan", "Meta-Quest-3.lan", "batocera.lan")) {
+            val g = HostClassifier.enrich(
+                HostRecord(ip = "10.10.0.65", ptr = mapOf("sys" to listOf(hostName))),
+                gatewayIp = "10.10.0.1"
+            )
+            assertEquals(DeviceCategory.GAMING, g.category)
+        }
+    }
 }

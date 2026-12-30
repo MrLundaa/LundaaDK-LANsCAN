@@ -296,6 +296,69 @@ def evaluate_host_security(
             recommendation="Check your router/AP client list to confirm this is a known device, or label it once identified.",
         )
 
+    # Secondary / Downstream Router (WAN-side NAT / Shadow Network) & Stealth Drop-All Host detection
+    ps = host.port_states or {}
+    is_stealth_drop_all = (
+        not host.alive_probe
+        and not open_ports
+        and ps.get("open", 0) == 0
+        and ps.get("closed", 0) == 0
+        and ps.get("filtered", 0) >= 20
+    )
+    is_secondary_router = bool(gateway_ip and host.ip != gateway_ip and host.category == "router_gw")
+    if is_secondary_router and not host.dhcp_server_info:
+        if is_stealth_drop_all:
+            add(
+                "medium",
+                "Shadow Network / NAT",
+                "Secondary router / WAN-facing firewall detected (possible hidden NAT subnet)",
+                f"{host.ip} ({host.vendor or 'Network appliance'}) silently drops ICMP and all {ps.get('filtered', 0)} scanned TCP ports while answering Layer-2 ARP.",
+                explanation=(
+                    "This non-gateway host matches a WAN-facing router or stateful firewall (e.g., EdgeRouter, pfSense, MikroTik, OpenWrt, or travel router) "
+                    "plugged into your LAN on its WAN interface. Because NAT and its WAN firewall conceal everything behind it, an entire separate subnet may sit behind this single IP."
+                ),
+                impact=(
+                    "Any devices behind this router share its single WAN IP via NAT and cannot be scanned from this network — creating a monitoring blind spot "
+                    "if unauthorized (such as a personal travel router or shadow-IT lab)."
+                ),
+                recommendation=(
+                    "Confirm whether this is an intentional sandbox/lab router or authorized network segment. If unexpected, trace its MAC address to a switch port and disconnect it."
+                ),
+            )
+        else:
+            add(
+                "medium",
+                "Shadow Network / NAT",
+                "Secondary / downstream router detected on LAN",
+                f"{host.ip} is classified as a router/gateway distinct from your primary gateway ({gateway_ip}).",
+                explanation=(
+                    "A second router or gateway appliance is active on this subnet. Secondary routers often NAT a downstream subnet, run a secondary Wi-Fi network, or bridge into another VLAN."
+                ),
+                impact=(
+                    "Unauthorized downstream routers can hide unknown devices behind NAT, bypass network segmentation, or cause double-NAT / routing conflicts."
+                ),
+                recommendation=(
+                    "Verify that this secondary router is intentionally deployed and properly firewalled. If unrecognized, locate and remove it from the LAN."
+                ),
+            )
+    elif is_stealth_drop_all and (not gateway_ip or host.ip != gateway_ip) and not any(k in (host.vendor or "").lower() for k in ("nest labs", "nintendo")):
+        add(
+            "low",
+            "Stealth / Filtered Host",
+            "Stealth drop-all host (ICMP & all TCP ports silently dropped)",
+            f"{host.ip} answered Layer-2 ARP only — 0 open, 0 closed, {ps.get('filtered', 0)} filtered ports.",
+            explanation=(
+                "This host silently drops ICMP ping and every TCP probe without returning TCP RSTs. That posture is typical of a strict drop-all host firewall, "
+                "a WAN-side NAT router/firewall, or a silent stealth device."
+            ),
+            impact=(
+                "Because the host reveals no services or banners, verify it is a known device rather than an unauthorized stealth appliance or downstream router."
+            ),
+            recommendation=(
+                "Check your DHCP leases or switch MAC table for this IP/MAC and label it once confirmed."
+            ),
+        )
+
     # Game Server Shadow-IT / Policy Advisory (useful on corporate / shared LANs)
     gs = host.game_server or {}
     gs_type_l = str(gs.get("type", "")).lower()

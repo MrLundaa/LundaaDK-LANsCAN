@@ -107,6 +107,16 @@ object HostClassifier {
             26000, 27015, 27016, 27017, 27019, 28016
         )
         val openPortsPre = h.openPorts().toSet()
+        val isGatewayPre = gatewayIp.isNotBlank() && h.ip == gatewayIp
+        val isStealthDropAllPre = h.probeMethod == "stealth_firewall" ||
+            (!h.aliveProbe && openPortsPre.isEmpty() && (h.mac.isNotBlank() || (h.closedCount == 0 && h.filteredCount >= 20)))
+        val routerVendors = listOf(
+            "ubiquiti", "mikrotik", "fortinet", "palo alto", "sonicwall",
+            "watchguard", "sophos", "netgate", "draytek", "peplink",
+            "cradlepoint", "gl.inet", "check point", "barracuda", "juniper",
+            "cisco", "avm", "zyxel", "meraki", "aruba", "tp-link",
+            "netgear", "linksys", "d-link", "asus"
+        )
         val effectiveHintsPre = if (isDashboard) emptyList() else httpHints
         val isDropbearNetDevPre = "dropbear" in sshBannerL &&
             openPortsPre.none { it in serverWorkloadPorts } &&
@@ -115,7 +125,21 @@ object HostClassifier {
             h.gameServer.isBlank() &&
             effectiveHintsPre.isEmpty() &&
             !isDashboard
+        val isStealthWanRouterPre = !isGatewayPre &&
+            isStealthDropAllPre &&
+            h.vendor.isNotBlank() &&
+            routerVendors.any { it in h.vendor.lowercase() } &&
+            h.ubntHostname.isBlank() &&
+            h.ubntModel.isBlank() &&
+            h.mndpInfo.isBlank() &&
+            h.snmpSysDescr.isBlank() &&
+            !isDropbearNetDevPre
         val vendorFallbackName = when {
+            isStealthWanRouterPre -> {
+                val shortV = h.vendor.substringBefore(",")
+                    .replace("Networks", "").replace("Inc.", "").replace("Corp.", "").replace("Ltd.", "").trim()
+                if (shortV.isNotBlank()) "$shortV Router / Firewall (WAN)" else "Stealth Router / Firewall (WAN)"
+            }
             "ubiquiti" in h.vendor.lowercase() -> "UniFi Device"
             "proxmox" in h.vendor.lowercase() -> "Proxmox VM / LXC"
             "qnap" in h.vendor.lowercase() -> "QNAP NAS"
@@ -125,6 +149,7 @@ object HostClassifier {
             "philips" in h.vendor.lowercase() || "signify" in h.vendor.lowercase() -> "Philips Hue Bridge"
             "google" in h.vendor.lowercase() && h.castModel.isNotBlank() -> h.castModel
             isDropbearNetDevPre -> "Managed Switch / AP"
+            isStealthDropAllPre && h.vendor.isBlank() -> "Stealth-Firewalled Host"
             else -> null
         }
         val rawBestName = listOfNotNull(
@@ -304,7 +329,7 @@ object HostClassifier {
                 listOf("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
             kdeType in setOf("desktop", "laptop") -> DeviceCategory.WORKSTATION
             kdeType in setOf("phone", "tablet") -> DeviceCategory.MOBILE
-            isGateway || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
+            isGateway || isStealthWanRouterPre || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
                 listOf("udm", "ucg", "usg", "uxg", "udr", "er-").any { it in ubntModelL } ||
                 listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik").any { it in blob } ||
                 hasWord(blob, "router", "gateway", "udm", "ucg", "usg", "uxg", "udr") -> DeviceCategory.ROUTER_GW
@@ -319,8 +344,16 @@ object HostClassifier {
             isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
                 "_sonos" in mdnsL || "_heos" in mdnsL || "_spotify-connect" in mdnsL ||
                 listOf("sonos", "bose", "soundbar", "bang & olufsen", "wiim", "bluesound", "kef", "bowers").any { it in blob } -> DeviceCategory.AUDIO_AV
-            listOf("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest", "oculus").any { it in blob } ||
-                hasWord(blob, "ps4", "ps5") -> DeviceCategory.GAMING
+            listOf("nintendo", "sony interactive", "valve", "oculus", "meta platforms technologies", "pico interactive", "analogue").any { it in vendorL } ||
+                listOf("_steam-link", "_oculusal_sp").any { it in mdnsL } ||
+                listOf(
+                    "playstation", "ps portal", "ps-portal", "xbox", "nintendo", "nintendo switch", "wii u",
+                    "steamdeck", "steam deck", "steam-deck", "steamos", "steamlink", "steam link", "steam-link",
+                    "rog ally", "rog-ally", "legion go", "legion-go", "msi claw", "msi-claw", "bazzite", "chimeraos",
+                    "ayaneo", "gpd win", "gpd-win", "retroid", "anbernic", "meta quest", "meta-quest", "oculus",
+                    "pico 4", "pico-4", "pico vr", "retropie", "batocera", "recalbox", "lakka", "mister fpga", "analogue pocket"
+                ).any { it in blob } ||
+                hasWord(blob, "ps3", "ps4", "ps5", "wii", "3ds") -> DeviceCategory.GAMING
             isLgAppliance || isSmartDisplay || isSmartSpeaker || isDirigera || 6053 in openPorts || 8123 in openPorts ||
                 listOf("_hap.", "_matter.", "_matterc.", "_meshcop.", "_weave.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp.").any { it in mdnsL } ||
                 listOf("philips", "signify", "ikea", "espressif", "tuya", "shelly", "allterco", "irobot", "roborock", "aqara", "lumi", "lutron", "ecobee", "nest", "netatmo", "switchbot", "sonoff", "itead", "meross", "kasa", "nanoleaf", "govee", "lifx", "wemo").any { it in vendorL } ||
@@ -413,6 +446,9 @@ object HostClassifier {
             if ("dropbear" in sshBannerL) add("Dropbear SSH")
             else if ("debian" in sshBannerL && size < 3) add("Debian")
             else if ("ubuntu" in sshBannerL && size < 3) add("Ubuntu")
+            if (isStealthWanRouterPre) add("Stealth WAN Firewall · Possible Downstream NAT Router")
+            else if ("nintendo" in vendorL && openPorts.isEmpty() && isEmpty()) add("Nintendo Switch / Console (No inbound LAN ports)")
+            else if (isStealthDropAllPre && isEmpty() && "nest labs" !in vendorL && "nintendo" !in vendorL) add("Stealth Firewall (ICMP & all TCP dropped · possible WAN router)")
             if (h.snmpSysDescr.isNotBlank() && isEmpty()) add(h.snmpSysDescr.take(45))
             if (h.wsddInfo.isNotBlank() && isEmpty()) add(h.wsddInfo)
             if (h.ssdpFriendly.isNotEmpty() && isEmpty()) add(h.ssdpFriendly.first().take(45))
@@ -533,6 +569,46 @@ object HostClassifier {
                     explanation = "This host uses a randomized MAC address (hiding its hardware manufacturer) and reveals no hostname, mDNS, or open ports.",
                     impact = "Usually a modern smartphone or laptop with Wi-Fi MAC randomization enabled, but also how unauthorized guests blend in on Wi-Fi.",
                     recommendation = "Check your router/AP client list to confirm this is a known household/company device, or label it once identified."
+                )
+            )
+        }
+        val isSecondaryRouter = gatewayIp.isNotBlank() && !isGateway && category == DeviceCategory.ROUTER_GW
+        if (isSecondaryRouter) {
+            if (isStealthDropAllPre) {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.MEDIUM,
+                        category = "Shadow Network / NAT",
+                        title = "Secondary router / WAN-facing firewall detected (possible hidden NAT subnet)",
+                        detail = "${h.ip} (${resolvedVendor.ifBlank { "Network appliance" }}) silently drops ICMP and all TCP probes while answering Layer-2 ARP.",
+                        explanation = "This non-gateway host matches a WAN-facing router or stateful firewall (e.g., EdgeRouter, pfSense, MikroTik, OpenWrt, or travel router) connected to your LAN via its WAN port. NAT and its WAN firewall conceal any downstream subnet behind this single IP.",
+                        impact = "Devices behind this router share one IP via NAT and cannot be scanned from this side — creating a visibility blind spot if unauthorized.",
+                        recommendation = "Confirm whether this is an intentional sandbox/lab router or authorized segment. If unexpected, trace its switch port and disconnect it."
+                    )
+                )
+            } else {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.MEDIUM,
+                        category = "Shadow Network / NAT",
+                        title = "Secondary / downstream router detected on LAN",
+                        detail = "${h.ip} is classified as a router/gateway distinct from your primary gateway ($gatewayIp).",
+                        explanation = "A second router or gateway appliance is active on this subnet. Secondary routers often NAT a separate downstream subnet or run a secondary Wi-Fi network.",
+                        impact = "Unauthorized downstream routers can hide devices behind NAT, bypass network segmentation, or cause routing conflicts.",
+                        recommendation = "Verify this secondary router is intentionally deployed and properly firewalled. If unrecognized, locate and remove it."
+                    )
+                )
+            }
+        } else if (isStealthDropAllPre && !isGateway && "nest labs" !in vendorL && "nintendo" !in vendorL) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Stealth / Filtered Host",
+                    title = "Stealth drop-all host (ICMP & all TCP ports silently dropped)",
+                    detail = "${h.ip} resolved at Layer 2 (ARP) but silently dropped ICMP and all TCP probes.",
+                    explanation = "This host drops ICMP ping and every TCP probe without sending RSTs. That posture is typical of a WAN-facing downstream NAT router (e.g., EdgeRouter/pfSense/travel router), a strict drop-all host firewall, or a stealth drop-box.",
+                    impact = "Because the device reveals no banners or services (and Android 11+ restricts MAC OUI lookups), verify whether this IP belongs to a known firewall, sandbox router, or workstation.",
+                    recommendation = "Check your router DHCP/ARP table for ${h.ip} to confirm its hardware vendor and label it once verified."
                 )
             )
         }

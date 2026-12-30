@@ -61,6 +61,7 @@ def find_nmap_bin() -> str:
     return ""
 from .probes_extra import (
     describe_irobot_sku,
+    discover_gaming_consoles,
     discover_miio,
     discover_mndp,
     discover_roomba,
@@ -1627,7 +1628,7 @@ class NetworkScanner:
                 subnet_bcast = str(ipaddress.IPv4Network(f"{config.local_ip}/24", strict=False).broadcast_address)
         except Exception:
             pass
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=9) as ex:
             f_mdns = ex.submit(self._discover_mdns, target_set)
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
             f_ubnt = ex.submit(self._discover_ubnt, host_ips, subnet_bcast)
@@ -1635,6 +1636,7 @@ class NetworkScanner:
             f_mndp = ex.submit(discover_mndp, target_set, 2.0, subnet_bcast)
             f_roomba = ex.submit(discover_roomba, target_set, 1.6, subnet_bcast, host_ips)
             f_miio = ex.submit(discover_miio, target_set, 1.2, subnet_bcast)
+            f_consoles = ex.submit(discover_gaming_consoles, target_set, 1.4, subnet_bcast, host_ips)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
                 for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
@@ -1655,6 +1657,7 @@ class NetworkScanner:
             mndp = f_mndp.result()
             roomba = f_roomba.result()
             miio = f_miio.result()
+            consoles = f_consoles.result()
 
         # Attach privileged DHCP server & LLDP/CDP findings if available
         dhcp_list = (priv_data or {}).get("dhcp_servers", [])
@@ -1687,7 +1690,11 @@ class NetworkScanner:
                 h.wsdd = wsdd[ip]
             if ip in mndp:
                 h.mndp = mndp[ip]
-            if ip in roomba and not h.smart_device:
+            if ip in consoles and not h.smart_device:
+                h.smart_device = consoles[ip]
+                if not h.vendor and consoles[ip].get("vendor"):
+                    h.vendor = consoles[ip]["vendor"]
+            elif ip in roomba and not h.smart_device:
                 h.smart_device = roomba[ip]
                 if not h.mac and roomba[ip].get("mac"):
                     h.mac = roomba[ip]["mac"]

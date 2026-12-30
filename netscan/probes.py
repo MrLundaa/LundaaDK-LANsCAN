@@ -560,6 +560,9 @@ def discover_mdns_zeroconf(target_set: set[str], duration: float = 2.6) -> dict[
         "_wled._tcp.local.",
         "_daikin._tcp.local.",
         "_homeconnect._tcp.local.",
+        "_steam-link._tcp.local.",
+        "_oculusal_sp._tcp.local.",
+        "_nvstream._tcp.local.",
     ]
 
     class _Listener(ServiceListener):
