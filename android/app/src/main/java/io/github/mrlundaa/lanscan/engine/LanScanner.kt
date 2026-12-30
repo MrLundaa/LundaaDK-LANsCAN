@@ -32,20 +32,29 @@ class LanScanner(private val context: Context) {
 
     companion object {
         // Curated homelab + enterprise + mail + smart-home + game ports (excludes 515 & 9100-9107!)
+        // Full Desktop-parity curated homelab + enterprise + mail + smart-home + game ports (~185 ports; excludes 515 & 9100-9107!)
         val CURATED_PORTS = listOf(
-            21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 139, 143, 389, 443, 445, 465,
-            502, 548, 554, 587, 631, 636, 873, 993, 995, 1255, 1400, 1880, 1883, 2049, 2222,
-            2375, 2379, 3000, 3001, 3260, 3306, 3389, 3493, 3689, 4190, 4443, 4533, 5000,
-            5001, 5060, 5357, 5432, 5540, 5900, 6053, 6379, 6443, 6466, 6467, 7000, 7125, 7443, 7777, 7878,
-            8000, 8001, 8006, 8007, 8008, 8009, 8060, 8080, 8081, 8086, 8090, 8096,
-            8123, 8291, 8384, 8443, 8554, 8840, 8880, 8920, 8989, 9000, 9090, 9091,
-            9200, 9443, 10001, 10011, 10250, 11211, 11434, 25565, 26000, 27015, 27016,
-            27017, 27019, 28016, 28082, 30033, 32400, 60128, 62078, 64738
+            21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
+            502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1255, 1400, 1433, 1521, 1880, 1883,
+            2022, 2049, 2222, 2283, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3389,
+            3478, 3493, 3689, 4000, 4190, 4222, 4443, 4533, 5000, 5001, 5055, 5060, 51821, 5357,
+            5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467,
+            6680, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878,
+            8000, 8001, 8002, 8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088,
+            8090, 8095, 8096, 8112, 8123, 8181, 8188, 8200, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
+            8840, 8880, 8883, 8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117,
+            9200, 9443, 9696, 9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672,
+            16000, 16509, 19999, 21115, 21116, 25565, 26000, 27015, 27016, 27017, 27018, 27019, 27020,
+            28016, 28082, 30033, 32400, 32469, 37777, 49152, 50000, 60128, 62078, 64738
         )
-        private val TLS_LIKELY = setOf(443, 636, 4443, 5001, 6443, 7443, 8006, 8007, 8443, 8920, 9090, 9443)
+        private val TLS_LIKELY = setOf(443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250)
         private val TLS_BANNER = setOf(465, 993, 995)
-        private val PLAIN_BANNER = setOf(21, 22, 25, 110, 143, 587, 2222, 3306, 4190, 5900, 6379)
+        private val PLAIN_BANNER = setOf(21, 22, 25, 110, 143, 587, 2022, 2222, 3306, 4190, 5900, 6379)
         private val MAIL_PORTS = setOf(25, 110, 143, 465, 587, 993, 995, 4190)
+        private val GENERIC_HTTP_TITLES = setOf(
+            "login", "loading...", "error", "unauthorized", "not found", "404 not found",
+            "301 moved permanently", "302 found", "400 bad request", "403 forbidden", "redirect"
+        )
     }
 
     suspend fun runScan(
@@ -55,6 +64,7 @@ class LanScanner(private val context: Context) {
         onProgress: (Int, String) -> Unit,
         onHostsUpdate: (List<HostRecord>) -> Unit
     ): List<HostRecord> = withContext(Dispatchers.IO) {
+        OuiLookup.ensureLoaded(context)
         val ips = NetworkEnv.parseTargetIps(targetRange)
         if (ips.isEmpty()) throw IllegalArgumentException("No valid IP addresses in target range.")
         val targetSet = ips.toSet()
@@ -92,9 +102,9 @@ class LanScanner(private val context: Context) {
                 return@withContext hostMap.values.sortedBy { it.ipNumeric() }
             }
 
-            // ---- Phase 2: Multi-Protocol Naming & LAN Broadcast Discovery ----
-            onProgress(38, "Phase 2/3: Found ${hostMap.size} hosts. Running mDNS, DNS, SSDP, WSDD/ONVIF, UBNT, MNDP, NetBIOS, Cast, SNMP...")
-            val hostIps = hostMap.keys.toList()
+            // ---- Phase 2: Multi-Protocol Naming & LAN Broadcast Discovery (ALSO discovers ping-blocked hosts!) ----
+            onProgress(38, "Phase 2/3: Found ${hostMap.size} hosts. Running mDNS/Bonjour, DNS, SSDP, WSDD/ONVIF, UBNT, MNDP, NetBIOS, Cast, SNMP...")
+            val initialHostIps = hostMap.keys.toList()
             val arpMap = OuiLookup.readArpTable()
             val resolvers = buildList {
                 if (!env?.gatewayIp.isNullOrBlank()) add("gw_${env!!.gatewayIp}" to env.gatewayIp)
@@ -104,14 +114,36 @@ class LanScanner(private val context: Context) {
             }
 
             coroutineScope {
-                val fMdns = async { ProtocolProbes.discoverMdns(targetSet) }
+                val fMdns = async { ProtocolProbes.discoverMdns(targetSet, env?.localIp.orEmpty()) }
                 val fSsdp = async { ProtocolProbes.discoverSsdp(targetSet) }
                 val fWsdd = async { ProtocolProbes.discoverWsdd(targetSet) }
-                val fUbnt = async { ProtocolProbes.discoverUbnt(hostIps) }
+                val fUbnt = async { ProtocolProbes.discoverUbnt(initialHostIps) }
                 val fMndp = async { ProtocolProbes.discoverMndp(targetSet) }
 
+                val mdns = fMdns.await()
+                val ssdp = fSsdp.await()
+                val wsdd = fWsdd.await()
+                val ubnt = fUbnt.await()
+                val mndp = fMndp.await()
+
+                // Merge ANY newly discovered hosts from mDNS / SSDP / WSDD / UBNT / MNDP / ARP that blocked ICMP!
+                val passiveIps = (mdns.keys + ssdp.keys + wsdd.keys + ubnt.keys + mndp.keys + arpMap.keys)
+                    .filter { it in targetSet && it !in hostMap }
+                for (pip in passiveIps) {
+                    val src = when {
+                        pip in mdns -> "mdns"
+                        pip in ssdp -> "ssdp"
+                        pip in ubnt -> "ubnt"
+                        pip in wsdd -> "wsdd"
+                        pip in mndp -> "mndp"
+                        else -> "arp"
+                    }
+                    hostMap[pip] = HostRecord(ip = pip, aliveProbe = true, probeMethod = src)
+                }
+
+                val allHostIps = hostMap.keys.toList()
                 val p2Sem = Semaphore(24)
-                val perHost = hostIps.map { ip ->
+                val perHost = allHostIps.map { ip ->
                     async {
                         p2Sem.withPermit {
                             if (!isActive) return@withPermit null
@@ -127,18 +159,13 @@ class LanScanner(private val context: Context) {
                                 } catch (_: Exception) {}
                             }
                             val (nbNames, nbMac) = ProtocolProbes.probeNetbios(ip)
+                            val mdnsPtr = if (mdns[ip]?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
                             val cast = ProtocolProbes.probeCast(ip)
                             val snmp = ProtocolProbes.probeSnmp(ip)
-                            Triple(ip, ptrs, listOf(nbNames, nbMac, cast, snmp))
+                            Triple(ip, ptrs, listOf(nbNames, nbMac, cast, snmp, mdnsPtr))
                         }
                     }
                 }.awaitAll().filterNotNull()
-
-                val mdns = fMdns.await()
-                val ssdp = fSsdp.await()
-                val wsdd = fWsdd.await()
-                val ubnt = fUbnt.await()
-                val mndp = fMndp.await()
 
                 for ((ip, ptrs, extra) in perHost) {
                     val h = hostMap[ip] ?: continue
@@ -149,28 +176,48 @@ class LanScanner(private val context: Context) {
                     val cast = extra[2] as? Pair<String, String>
                     @Suppress("UNCHECKED_CAST")
                     val snmp = extra[3] as? Triple<String, String, String>
+                    val mdnsPtr = extra[4] as String
                     val u = ubnt[ip]
                     val m = mndp[ip]
                     val md = mdns[ip]
-                    val bestMac = h.mac.ifBlank { u?.mac.orEmpty().ifBlank { nbMac.ifBlank { arpMap[ip].orEmpty() } } }
+
+                    val mdHosts = buildList {
+                        md?.hostnames?.forEach { if (it.isNotBlank()) add(it) }
+                        if (mdnsPtr.isNotBlank() && mdnsPtr !in this) add(mdnsPtr)
+                    }
+                    val mdTxt = md?.txtKv.orEmpty()
+                    val bestMac = listOf(
+                        h.mac,
+                        u?.mac.orEmpty(),
+                        nbMac,
+                        m?.mac.orEmpty(),
+                        md?.extractedMac.orEmpty(),
+                        arpMap[ip].orEmpty()
+                    ).firstOrNull { it.isNotBlank() }.orEmpty()
                     val vendor = h.vendor.ifBlank { OuiLookup.lookupVendor(bestMac) }
+
+                    val castNameFinal = cast?.first.orEmpty().ifBlank { mdTxt["cast_fn"].orEmpty() }
+                    val castModelFinal = cast?.second.orEmpty().ifBlank { mdTxt["cast_md"].orEmpty() }
+                    val ippFromMdns = mdTxt["ty"].orEmpty()
 
                     hostMap[ip] = enrich(
                         h.copy(
                             mac = bestMac,
                             vendor = vendor,
                             ptr = ptrs,
-                            mdnsHosts = md?.first.orEmpty(),
-                            mdnsServices = md?.second.orEmpty(),
+                            mdnsHosts = mdHosts,
+                            mdnsServices = md?.services.orEmpty(),
+                            mdnsTxt = mdTxt,
                             netbiosNames = nbNames,
                             ssdpFriendly = ssdp[ip].orEmpty(),
                             wsddInfo = wsdd[ip].orEmpty(),
-                            castName = cast?.first.orEmpty(),
-                            castModel = cast?.second.orEmpty(),
+                            castName = castNameFinal,
+                            castModel = castModelFinal,
+                            ippModel = h.ippModel.ifBlank { ippFromMdns },
                             ubntHostname = u?.hostname.orEmpty(),
                             ubntModel = u?.model.orEmpty(),
                             ubntFirmware = u?.firmware.orEmpty(),
-                            mndpInfo = m?.let { "${it.first} ${it.second}".trim() }.orEmpty(),
+                            mndpInfo = m?.let { "${it.identity} ${it.info}".trim() }.orEmpty(),
                             snmpSysName = snmp?.first.orEmpty(),
                             snmpSysDescr = snmp?.second.orEmpty(),
                             snmpCommunity = snmp?.third.orEmpty()
@@ -188,6 +235,7 @@ class LanScanner(private val context: Context) {
             }
 
             // ---- Phase 3: Port Scan, Firewall Posture & Deep Service Fingerprinting ----
+            val hostIps = hostMap.keys.toList()
             val portsToScan = if (mode == ScanMode.DEEP) {
                 (1..65535).filter { it !in ProtocolProbes.RAW_PRINTER_PORTS }
             } else {
@@ -223,10 +271,11 @@ class LanScanner(private val context: Context) {
         }
     }
 
-    suspend fun deepScanHost(host: HostRecord, onProgress: (Int, String) -> Unit): HostRecord = withContext(Dispatchers.IO) {
+    suspend fun deepScanHost(host: HostRecord, gatewayIp: String = "", onProgress: (Int, String) -> Unit): HostRecord = withContext(Dispatchers.IO) {
+        OuiLookup.ensureLoaded(context)
         onProgress(10, "Deep scanning ${host.ip} (ports 1–65535, excluding printer spoolers)...")
         val ports = (1..65535).filter { it !in ProtocolProbes.RAW_PRINTER_PORTS }
-        val updated = scanAndFingerprintHost(host, ports, deep = true)
+        val updated = scanAndFingerprintHost(host, ports, deep = true, gatewayIp = gatewayIp)
         onProgress(100, "Deep scan of ${host.ip} complete (${updated.services.size} open ports).")
         updated
     }
@@ -235,9 +284,9 @@ class LanScanner(private val context: Context) {
         if (ip == localIp) {
             return HostRecord(ip = ip, aliveProbe = true, probeMethod = "local", rttMs = 0.0, ttl = 64, bestName = "This Device", category = DeviceCategory.MOBILE)
         }
-        // 1) System ping (returns RTT & TTL on Android!)
+        // 1) System ping (2 quick pings to wake sleeping Wi-Fi devices; returns RTT & TTL!)
         try {
-            val p = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "1", ip).redirectErrorStream(true).start()
+            val p = ProcessBuilder("/system/bin/ping", "-c", "2", "-i", "0.2", "-W", "1", ip).redirectErrorStream(true).start()
             val out = p.inputStream.bufferedReader().readText()
             if (p.waitFor() == 0) {
                 val rtt = Regex("time[=<]\\s*([\\d.]+)\\s*ms", RegexOption.IGNORE_CASE).find(out)?.groupValues?.get(1)?.toDoubleOrNull()
@@ -246,12 +295,12 @@ class LanScanner(private val context: Context) {
             }
         } catch (_: Exception) {}
 
-        // 2) Fast TCP connect probes (open OR ECONNREFUSED => alive!)
-        for (port in listOf(80, 443, 22, 8008, 8006, 445, 53, 8080, 62078)) {
+        // 2) Fast TCP connect probes covering servers, PCs, phones, IoT, printers, AV & cameras (open OR ECONNREFUSED => alive!)
+        for (port in listOf(80, 443, 22, 8008, 8009, 8443, 8006, 445, 53, 8080, 62078, 135, 3389, 631, 554, 23, 9000, 8883, 1400)) {
             val t0 = System.nanoTime()
             try {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress(ip, port), 180)
+                    s.connect(InetSocketAddress(ip, port), 240)
                     val ms = (System.nanoTime() - t0) / 1_000_000.0
                     return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:open", rttMs = ms)
                 }
@@ -323,11 +372,27 @@ class LanScanner(private val context: Context) {
         if (smartDev.isBlank() && 80 in openSet) ProtocolProbes.probeHue(host.ip)?.let { smartDev = "${it.first} (${it.second})" }
         if (smartDev.isBlank() && 7000 in openSet) ProtocolProbes.probeAirPlay(host.ip)?.let { smartDev = it.second }
 
-        val a2sPorts = listOf(27015, 27016, 27017, 27019, 28016).filter { it in openSet }
-        val game = if (a2sPorts.isNotEmpty() && host.ubntHostname.isBlank()) ProtocolProbes.probeValveA2s(host.ip, a2sPorts) else ""
+        val a2sPorts = listOf(27015, 27016, 27017, 27018, 27019, 27020, 28016).filter { it in openSet }
+        var game = if (a2sPorts.isNotEmpty() && host.ubntHostname.isBlank()) ProtocolProbes.probeValveA2s(host.ip, a2sPorts) else ""
+        if (game.isBlank() && 10011 in openSet && host.castName.isBlank()) {
+            game = ProtocolProbes.probeTeamSpeak(host.ip, 10011)
+        }
+        if (game.isBlank() && a2sPorts.isNotEmpty() && host.ubntHostname.isBlank()) {
+            game = "Valve/Source Game Server"
+        }
+
+        var rtsp = host.rtspInfo
+        if (rtsp.isBlank()) {
+            for (rp in listOf(554, 8554)) {
+                if (rp in openSet) {
+                    val r = ProtocolProbes.probeRtsp(host.ip, rp)
+                    if (r.isNotBlank()) { rtsp = "$r (:$rp)"; break }
+                }
+            }
+        }
 
         val dbs = buildList {
-            if (3306 in openSet) add("MySQL/MariaDB")
+            if (3306 in openSet) add(ProtocolProbes.probeMySqlVersion(host.ip, 3306).ifBlank { "MySQL/MariaDB" })
             if (5432 in openSet) add("PostgreSQL")
             if (6379 in openSet) add("Redis")
             if (9200 in openSet) add("Elasticsearch")
@@ -361,6 +426,7 @@ class LanScanner(private val context: Context) {
             klipperInfo = klipper,
             smartDevice = smartDev,
             gameServer = game,
+            rtspInfo = rtsp,
             dbInfo = dbs,
             deepScanned = host.deepScanned || deep
         )
@@ -460,7 +526,7 @@ class LanScanner(private val context: Context) {
             }
             s.http?.let { ht ->
                 hasHttp = true
-                if (ht.title.isNotBlank() && ht.title.lowercase() !in setOf("login", "loading...", "301 moved permanently", "302 found", "400 bad request")) {
+                if (ht.title.isNotBlank() && ht.title.lowercase() !in GENERIC_HTTP_TITLES) {
                     if (ht.title !in httpTitles) httpTitles.add(ht.title)
                 }
                 for (hint in ht.hints) if (hint !in httpHints) httpHints.add(hint)
@@ -480,6 +546,20 @@ class LanScanner(private val context: Context) {
         if (h.gameServer.isNotBlank()) tags.add(DiscoveryTag.GAME)
 
         val isDashboard = httpHints.size >= 3
+        val cleanMdnsHost = h.mdnsHosts.firstOrNull { mh ->
+            val short = mh.removeSuffix(".local")
+            !Regex("^[0-9a-fA-F\\-]{12,}$").matches(short)
+        }
+        val vendorFallbackName = when {
+            "ubiquiti" in h.vendor.lowercase() -> "UniFi Device"
+            "proxmox" in h.vendor.lowercase() -> "Proxmox VM / LXC"
+            "qnap" in h.vendor.lowercase() -> "QNAP NAS"
+            "synology" in h.vendor.lowercase() -> "Synology NAS"
+            "nest labs" in h.vendor.lowercase() -> "Nest Device"
+            "nintendo" in h.vendor.lowercase() -> "Nintendo Device"
+            "philips" in h.vendor.lowercase() || "signify" in h.vendor.lowercase() -> "Philips Hue Bridge"
+            else -> null
+        }
         val bestName = listOfNotNull(
             h.ubntHostname.takeIf { it.isNotBlank() },
             h.snmpSysName.takeIf { it.isNotBlank() },
@@ -488,19 +568,21 @@ class LanScanner(private val context: Context) {
             mailHost.takeIf { it.isNotBlank() },
             h.ippModel.takeIf { it.isNotBlank() },
             h.smartDevice.substringBefore(" (").takeIf { it.isNotBlank() },
-            h.mdnsHosts.firstOrNull(),
             allPtrs.firstOrNull(),
             h.netbiosNames.firstOrNull(),
+            cleanMdnsHost,
             h.ssdpFriendly.firstOrNull()?.substringBefore(" / "),
             tlsCns.firstOrNull(),
             if (isDashboard) httpTitles.firstOrNull() else httpHints.firstOrNull(),
             httpTitles.firstOrNull(),
-            httpHints.firstOrNull(),
+            if (!isDashboard) httpHints.firstOrNull() else null,
+            vendorFallbackName,
             h.bestName.takeIf { it.isNotBlank() }
         ).firstOrNull().orEmpty()
 
         val openPorts = h.openPorts().toSet()
         val effectiveHints = if (isDashboard) emptyList() else httpHints
+        val mdnsTxtFlat = h.mdnsTxt.entries.joinToString(" ") { "${it.key}=${it.value}" }
         val blob = listOf(
             bestName,
             h.customLabel,
@@ -512,11 +594,19 @@ class LanScanner(private val context: Context) {
             h.ssdpFriendly.joinToString(" "),
             h.mdnsHosts.joinToString(" "),
             h.mdnsServices.joinToString(" "),
+            mdnsTxtFlat,
             allPtrs.joinToString(" "),
             h.netbiosNames.joinToString(" "),
             h.smartDevice,
+            h.rtspInfo,
             h.wsddInfo
         ).joinToString(" ").lowercase()
+
+        val kdeType = h.mdnsTxt["kde_type"].orEmpty().lowercase()
+        val kdeName = h.mdnsTxt["kde_name"].orEmpty()
+        val isDirigera = h.mdnsTxt["type"].equals("DIRIGERA", ignoreCase = true) ||
+            h.mdnsTxt["mn"].equals("DIRIGERA", ignoreCase = true) ||
+            "dirigera" in blob
 
         fun hasWord(text: String, vararg words: String): Boolean =
             words.any { w -> Regex("(?<![a-z0-9])${Regex.escape(w)}(?![a-z0-9])").containsMatchIn(text) }
@@ -553,7 +643,7 @@ class LanScanner(private val context: Context) {
         val isSmartDisplay = listOf("nest hub", "smart clock", "smart display").any { it in blob }
 
         val category = when {
-            "onvif" in blob || 554 in openPorts || 8554 in openPorts ||
+            "onvif" in blob || h.rtspInfo.isNotBlank() || 554 in openPorts || 8554 in openPorts || 37777 in openPorts ||
                 listOf("hikvision", "dahua", "reolink", "axis", "amcrest", "frigate", "unifi protect", "ip camera", "doorbell", "ring", "eufy", "wyze").any { it in blob } ||
                 hasWord(blob, "camera", "nvr", "uvc") -> DeviceCategory.CAMERA_SEC
             h.klipperInfo.isNotBlank() || 7125 in openPorts ||
@@ -564,6 +654,8 @@ class LanScanner(private val context: Context) {
                 listOf("yealink", "polycom", "grandstream", "freepbx", "asterisk", "voip", "sip phone", "intercom").any { it in blob } -> DeviceCategory.VOIP_COMM
             3493 in openPorts || 502 in openPorts ||
                 listOf("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
+            kdeType in setOf("desktop", "laptop") -> DeviceCategory.WORKSTATION
+            kdeType in setOf("phone", "tablet") -> DeviceCategory.MOBILE
             isGateway || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
                 listOf("udm", "ucg", "usg", "uxg", "udr", "er-").any { it in ubntModelL } ||
                 listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik").any { it in blob } ||
@@ -581,11 +673,11 @@ class LanScanner(private val context: Context) {
                 listOf("sonos", "bose", "homepod", "soundbar", "nest mini", "nest audio", "google home", "echo dot", "bang & olufsen", "wiim", "bluesound").any { it in blob } -> DeviceCategory.AUDIO_AV
             listOf("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest").any { it in blob } ||
                 hasWord(blob, "ps4", "ps5") -> DeviceCategory.GAMING
-            isLgAppliance || isSmartDisplay || 6053 in openPorts || 8123 in openPorts ||
+            isLgAppliance || isSmartDisplay || isDirigera || 6053 in openPorts || 8123 in openPorts ||
                 listOf("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp.").any { it in mdnsL } ||
                 listOf("home assistant", "dirigera", "ikea", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "aqara", "wled", "thermostat").any { it in blob } ||
                 hasWord(blob, "hue", "matter") -> DeviceCategory.SMARTHOME
-            h.castName.isNotBlank() || 8001 in openPorts || 8060 in openPorts || 6466 in openPorts || 6467 in openPorts ||
+            h.castName.isNotBlank() || kdeType == "tv" || 8001 in openPorts || 8060 in openPorts || 6466 in openPorts || 6467 in openPorts ||
                 "_androidtvremote2" in mdnsL || "airplay" in blob ||
                 listOf("chromecast", "apple tv", "appletv", "roku", "fire tv", "nvidia shield", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "smart tv", "kodi").any { it in blob } ||
                 ("lg electronics" in vendorL) -> DeviceCategory.TV_STREAMING
@@ -625,7 +717,15 @@ class LanScanner(private val context: Context) {
             }
         }
 
+        val sshBannerL = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()
         val summaryParts = buildList {
+            if (isAdguard && effectiveHints.none { "adguard" in it.lowercase() }) add("AdGuard Home (DNS)")
+            if (isLgAppliance && Regex("lge_ac|lg_ac").containsMatchIn(blob)) add("LG ThinQ Air Conditioner / Heat Pump")
+            if (isDirigera) add("IKEA Dirigera Smart Hub")
+            if (kdeType.isNotBlank()) {
+                val extra = if (kdeName.isNotBlank() && kdeName.lowercase() !in bestName.lowercase()) ": $kdeName" else ""
+                add("KDE Connect (${kdeType.replaceFirstChar { it.uppercase() }}$extra)")
+            }
             if (h.ubntModel.isNotBlank()) add("UniFi ${h.ubntModel}")
             if (h.mndpInfo.isNotBlank()) add("MikroTik ${h.mndpInfo}")
             if (h.gameServer.isNotBlank()) add(h.gameServer)
@@ -634,11 +734,15 @@ class LanScanner(private val context: Context) {
             if (h.castModel.isNotBlank()) add(h.castModel)
             if (h.klipperInfo.isNotBlank()) add(h.klipperInfo)
             if (h.smartDevice.isNotBlank()) add(h.smartDevice)
+            if (h.rtspInfo.isNotBlank()) add("RTSP ${h.rtspInfo}")
             if (h.dbInfo.isNotEmpty()) add(h.dbInfo.take(2).joinToString(", "))
             if (isDashboard && httpTitles.isNotEmpty()) add(httpTitles.first().take(42))
-            else if (httpHints.isNotEmpty()) add(httpHints.take(2).joinToString(", "))
+            else if (effectiveHints.isNotEmpty()) add(effectiveHints.take(2).joinToString(", "))
             else if (httpTitles.isNotEmpty()) add(httpTitles.first().take(42))
             if (h.cockpitHostname.isNotBlank() && none { "Cockpit" in it }) add("Cockpit")
+            if ("dropbear" in sshBannerL) add("Dropbear SSH")
+            else if ("debian" in sshBannerL && size < 3) add("Debian")
+            else if ("ubuntu" in sshBannerL && size < 3) add("Ubuntu")
             if (h.wsddInfo.isNotBlank() && isEmpty()) add(h.wsddInfo)
             if (h.ssdpFriendly.isNotEmpty() && isEmpty()) add(h.ssdpFriendly.first().take(45))
         }.distinct().take(3)

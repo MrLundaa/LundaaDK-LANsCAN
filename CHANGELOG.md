@@ -7,6 +7,14 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.4.3] - 2026-12-30
+
+### Improved (Android Identification Parity with Desktop)
+- **Full 38,930-Entry Offline IEEE OUI Database on Android:** Bundled the complete IEEE OUI registry (`assets/oui.txt`, ~397 KB compressed in APK) plus 6-source MAC harvesting (Ubiquiti, NetBIOS, MikroTik MNDP TLV `0x01`, mDNS TXT/names like `[b8:27:eb:...]` & `ethmac=`, `/proc/net/arp`, and `ip neigh show`) for reliable offline vendor identification even on Android 11–16.
+- **Full Multicast mDNS/Bonjour + TXT Parsing + Unicast mDNS Reverse-PTR:** Android now joins `224.0.0.251:5353` on the active Wi-Fi interface, queries 31 service types (including `_kdeconnect._udp`, `_ihsp._tcp` IKEA Dirigera, `_googlezone._tcp`, `_ipps._tcp`, `_octoprint._tcp`, `_moonraker._tcp`), parses TXT key/value metadata (`fn`/`md` for Cast/Nest Hub, `type`/`name` for KDE Connect, `DIRIGERA`, AirPrint `ty`), and falls back to direct unicast mDNS PTR per host.
+- **Passive-Discovered Host Merging & Smarter Wake Probes:** Hosts answering mDNS, SSDP, WS-Discovery, UBNT, or MNDP that blocked/missed Phase 1 ping are now automatically merged into the scan instead of discarded; Phase 1 sends 2 quick pings and probes 19 TCP wake ports.
+- **Modern Google Cast & Full Desktop Port/Signature Parity:** Added HTTPS `:8443/setup/eureka_info` Cast probing, expanded Android's curated port list to **~185 ports** (matching Desktop), expanded web app signatures to **85+**, and added TeamSpeak, RTSP, and MySQL/MariaDB banner probes.
+
 ## [0.4.2] - 2026-12-30
 
 ### Improved & Fixed

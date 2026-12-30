@@ -392,7 +392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(deepScanningIp = host.ip, progressPct = 10, progressMessage = "Deep scanning ${host.ip}...") }
         viewModelScope.launch {
             try {
-                val updated = scanner.deepScanHost(host) { pct, msg ->
+                val updated = scanner.deepScanHost(host, _state.value.env?.gatewayIp.orEmpty()) { pct, msg ->
                     _state.update { it.copy(progressPct = pct, progressMessage = msg) }
                 }
                 val withAnn = applySingleAnnotation(updated)

@@ -227,6 +227,7 @@ data class HostRecord(
     val ptr: Map<String, List<String>> = emptyMap(),
     val mdnsHosts: List<String> = emptyList(),
     val mdnsServices: List<String> = emptyList(),
+    val mdnsTxt: Map<String, String> = emptyMap(),
     val netbiosNames: List<String> = emptyList(),
     val ssdpFriendly: List<String> = emptyList(),
     val wsddInfo: String = "",

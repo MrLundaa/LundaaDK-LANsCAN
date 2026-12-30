@@ -1190,9 +1190,12 @@ private fun HostDetailInspector(
                         appendLine("\n[Reverse DNS / PTR]")
                         host.ptr.forEach { (k, v) -> appendLine("  $k: ${v.joinToString(", ")}") }
                     }
-                    if (host.mdnsHosts.isNotEmpty() || host.mdnsServices.isNotEmpty()) {
+                    if (host.mdnsHosts.isNotEmpty() || host.mdnsServices.isNotEmpty() || host.mdnsTxt.isNotEmpty()) {
                         appendLine("\n[mDNS / Bonjour]")
                         if (host.mdnsHosts.isNotEmpty()) appendLine("  hosts: ${host.mdnsHosts.joinToString(", ")}")
+                        if (host.mdnsTxt.isNotEmpty()) {
+                            appendLine("  txt: " + host.mdnsTxt.entries.take(10).joinToString(", ") { "${it.key}=${it.value}" })
+                        }
                         host.mdnsServices.take(10).forEach { appendLine("  • $it") }
                     }
                     if (host.netbiosNames.isNotEmpty()) appendLine("\n[NetBIOS]\n  ${host.netbiosNames.joinToString(", ")}")
