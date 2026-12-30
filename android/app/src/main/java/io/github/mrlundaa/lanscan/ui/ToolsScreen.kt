@@ -11,7 +11,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
@@ -23,45 +25,239 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mrlundaa.lanscan.engine.NetTools
+import io.github.mrlundaa.lanscan.engine.NetworkEnv
+import io.github.mrlundaa.lanscan.engine.SnmpTelemetry
+import io.github.mrlundaa.lanscan.engine.SpeedTest
 import io.github.mrlundaa.lanscan.engine.SpyCheck
+import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Unified Android Sysadmin Tools Screen:
  * Tab 0: Visual /24 IPAM Subnet Utilization Heatmap Grid + Next Free Static IP
- * Tab 1: Built-in Diagnostic Toolbox (DNS + SPF/DMARC, Traceroute, WHOIS/CGNAT, Subnet Calc, Latency/Jitter)
- * Tab 2: 1-Click Travel / Hotel / Airbnb Hidden Camera & Spy-Device Check
+ * Tab 1: Visual Switch Front-Panel (SNMPv2c & SNMPv3 USM + PoE Telemetry)
+ * Tab 2: Chronological Network Event Timeline & Per-Host Uptime %
+ * Tab 3: Built-in Diagnostic Toolbox (DNS + SPF/DMARC, Traceroute, WHOIS/CGNAT, Subnet Calc, Jitter, LAN Speed Test, Wi-Fi Signal Graph)
+ * Tab 4: 1-Click Travel / Hotel / Airbnb Hidden Camera & Spy-Device Check
  */
 @Composable
 fun ToolsScreen(
     state: MainUiState,
     onSelectHost: (HostRecord) -> Unit,
     onOpenTopology: () -> Unit,
+    onClearTimeline: () -> Unit = {},
     onCopy: (String, String) -> Unit
 ) {
     var subTab by remember { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("IPAM Grid", fontSize = 12.5.sp) }, icon = { Icon(Icons.Default.GridView, null, Modifier.size(16.dp)) })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Net Tools", fontSize = 12.5.sp) }, icon = { Icon(Icons.Default.Speed, null, Modifier.size(16.dp)) })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Spy-Cam", fontSize = 12.5.sp) }, icon = { Icon(Icons.Default.Shield, null, Modifier.size(16.dp)) })
+        ScrollableTabRow(selectedTabIndex = subTab, edgePadding = 6.dp) {
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("IPAM Grid", fontSize = 12.sp) }, icon = { Icon(Icons.Default.GridView, null, Modifier.size(16.dp)) })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Switch Panel", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Dns, null, Modifier.size(16.dp)) })
+            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Timeline", fontSize = 12.sp) }, icon = { Icon(Icons.Default.History, null, Modifier.size(16.dp)) })
+            Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("Net Tools", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Speed, null, Modifier.size(16.dp)) })
+            Tab(selected = subTab == 4, onClick = { subTab = 4 }, text = { Text("Spy-Cam", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Shield, null, Modifier.size(16.dp)) })
         }
 
         when (subTab) {
             0 -> IpamGridTab(state, onSelectHost, onOpenTopology, onCopy)
-            1 -> NetToolsTab(state, onCopy)
-            2 -> SpyCheckTab(state, onSelectHost)
+            1 -> SwitchFrontPanelTab(state)
+            2 -> TimelineTab(state, onSelectHost, onClearTimeline)
+            3 -> NetToolsTab(state, onCopy)
+            4 -> SpyCheckTab(state, onSelectHost)
+        }
+    }
+}
+
+@Composable
+private fun SwitchFrontPanelTab(state: MainUiState) {
+    val scope = rememberCoroutineScope()
+    val switches = remember(state.hosts) {
+        state.hosts.filter { it.category in setOf(DeviceCategory.SWITCH_AP, DeviceCategory.ROUTER_GW) || it.snmpSysName.isNotBlank() }
+    }
+    var switchIp by remember(switches) { mutableStateOf(switches.firstOrNull()?.ip ?: state.env?.gatewayIp.orEmpty()) }
+    var useV3 by remember { mutableStateOf(false) }
+    var community by remember { mutableStateOf("public") }
+    var v3User by remember { mutableStateOf("") }
+    var v3Pass by remember { mutableStateOf("") }
+    var v3Proto by remember { mutableStateOf("SHA256") }
+    var busy by remember { mutableStateOf(false) }
+    var res by remember { mutableStateOf<SnmpTelemetry.SwitchFrontPanelResult?>(null) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (switches.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                switches.forEach { sw ->
+                    FilterChip(
+                        selected = switchIp == sw.ip,
+                        onClick = { switchIp = sw.ip },
+                        label = { Text("${sw.displayName().take(16)} (${sw.ip})", fontSize = 11.5.sp) }
+                    )
+                }
+            }
+        }
+
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = switchIp, onValueChange = { switchIp = it }, label = { Text("Managed Switch IP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = !useV3, onClick = { useV3 = false }, label = { Text("SNMPv2c") })
+                    FilterChip(selected = useV3, onClick = { useV3 = true }, label = { Text("SNMPv3 (USM)") })
+                    if (useV3) {
+                        listOf("SHA256", "SHA1").forEach { p ->
+                            FilterChip(selected = v3Proto == p, onClick = { v3Proto = p }, label = { Text(p, fontSize = 11.sp) })
+                        }
+                    }
+                }
+                if (!useV3) {
+                    OutlinedTextField(value = community, onValueChange = { community = it }, label = { Text("Community String") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                } else {
+                    OutlinedTextField(value = v3User, onValueChange = { v3User = it }, label = { Text("SNMPv3 Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = v3Pass, onValueChange = { v3Pass = it }, label = { Text("Auth Password (optional)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                Button(
+                    enabled = !busy && switchIp.isNotBlank(),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            res = withContext(Dispatchers.IO) {
+                                SnmpTelemetry.querySwitchFrontPanel(
+                                    switchIp = switchIp.trim(),
+                                    hosts = state.hosts,
+                                    snmpVersion = if (useV3) "3" else "2c",
+                                    community = community.ifBlank { "public" },
+                                    v3User = v3User.trim(),
+                                    v3Pass = v3Pass,
+                                    v3Proto = v3Proto
+                                )
+                            }
+                            busy = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (busy) "Querying Switch Ports..." else "Query Switch Front-Panel (IF-MIB + PoE)") }
+            }
+        }
+
+        res?.let { r ->
+            Text(r.summary, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (r.error.isNotBlank()) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary)
+            if (r.ports.isNotEmpty()) {
+                // Visual Switch Faceplate Grid (4 ports per row on phone)
+                Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF0B1120))) {
+                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        r.ports.chunked(4).forEach { rowPorts ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rowPorts.forEach { p ->
+                                    val bg = if (p.up) Color(0xFF0F2E1F) else Color(0xFF151E2E)
+                                    val borderCol = when {
+                                        p.poeActive -> Color(0xFFF59E0B)
+                                        p.up -> Color(0xFF22C55E)
+                                        else -> Color(0xFF334155)
+                                    }
+                                    Surface(
+                                        color = bg,
+                                        border = BorderStroke(1.6.dp, borderCol),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(p.name.take(9), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = Color.White)
+                                            Text(if (p.up) p.speedLabel else "DOWN", fontSize = 9.5.sp, color = if (p.up) Color(0xFF4ADE80) else Color(0xFF64748B))
+                                            if (p.poeActive) Text("⚡ ${p.poeLabel}", fontSize = 9.sp, color = Color(0xFFFBBF24))
+                                            if (p.connectedHosts.isNotEmpty()) Text(p.connectedHosts.first().take(12), fontSize = 8.5.sp, color = Color(0xFFBAE6FD), maxLines = 1)
+                                        }
+                                    }
+                                }
+                                repeat(4 - rowPorts.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineTab(
+    state: MainUiState,
+    onSelectHost: (HostRecord) -> Unit,
+    onClearTimeline: () -> Unit
+) {
+    var mode by remember { mutableIntStateOf(0) } // 0 = Events, 1 = Uptime %
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("Events (${state.timelineEvents.size})") })
+            FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("Uptime % (${state.hostUptimes.size})") })
+            Spacer(Modifier.weight(1f))
+            if (mode == 0 && state.timelineEvents.isNotEmpty()) {
+                TextButton(onClick = onClearTimeline) { Text("Clear") }
+            }
+        }
+
+        if (mode == 0) {
+            if (state.timelineEvents.isEmpty()) {
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Text("No timeline events recorded yet. Run multiple scans to automatically track joins, departures, MAC/port changes, and risk escalations.", fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
+                }
+            } else {
+                state.timelineEvents.take(100).forEach { ev ->
+                    val col = when (ev.severity) {
+                        "critical" -> Color(0xFFEF4444)
+                        "high" -> Color(0xFFF97316)
+                        "medium" -> Color(0xFFF59E0B)
+                        else -> Color(0xFF38BDF8)
+                    }
+                    val matchHost = state.hosts.firstOrNull { it.ip == ev.ip }
+                    Card(
+                        border = BorderStroke(1.dp, col.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = matchHost != null) { matchHost?.let(onSelectHost) }
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(ev.eventType, color = col, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                Text(ev.timestamp, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("${ev.name} (${ev.ip})", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                            Text(ev.detail, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        } else {
+            val sorted = remember(state.hostUptimes) { state.hostUptimes.entries.sortedByDescending { it.value } }
+            if (sorted.isEmpty()) {
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Text("Per-host Uptime % appears after scanning a network.", fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
+                }
+            } else {
+                sorted.forEach { (hid, pct) ->
+                    val hMatch = state.hosts.firstOrNull { it.mac.equals(hid, true) || it.ip == hid }
+                    val col = if (pct >= 90) Color(0xFF22C55E) else if (pct >= 50) Color(0xFFF59E0B) else Color(0xFFEF4444)
+                    Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text(hMatch?.displayName() ?: hid, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(hid, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("${"%.1f".format(pct)}%", color = col, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -222,7 +418,7 @@ private fun NetToolsTab(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("DNS + SPF", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Latency & Jitter").forEachIndexed { idx, lbl ->
+            listOf("DNS + SPF", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN Speed", "Wi-Fi Signal").forEachIndexed { idx, lbl ->
                 FilterChip(selected = toolMode == idx, onClick = { toolMode = idx }, label = { Text(lbl, fontSize = 12.sp) })
             }
         }
@@ -439,6 +635,92 @@ private fun NetToolsTab(
                                 pts.filterNotNull().forEach { pt -> drawCircle(Color(0xFF38BDF8), radius = 6f, center = pt) }
                             }
                         }
+                    }
+                }
+            }
+            5 -> {
+                var srvIp by remember { mutableStateOf(state.env?.gatewayIp.orEmpty()) }
+                var portStr by remember { mutableStateOf(SpeedTest.DEFAULT_PORT.toString()) }
+                var busy by remember { mutableStateOf(false) }
+                var stRes by remember { mutableStateOf<SpeedTest.SpeedTestResult?>(null) }
+
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Zero-Cloud Local LAN Throughput Test", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        Text("Start the LAN SpeedTest Server on your LANsCAN Desktop (Tools → Toolbox → LAN Speed Test) or run `lanscan --speedtest-server`, then enter that machine's IP here.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = srvIp, onValueChange = { srvIp = it }, label = { Text("Server IP") }, singleLine = true, modifier = Modifier.weight(2f))
+                            OutlinedTextField(value = portStr, onValueChange = { portStr = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Button(
+                            enabled = !busy && srvIp.isNotBlank(),
+                            onClick = {
+                                busy = true
+                                val p = portStr.toIntOrNull() ?: SpeedTest.DEFAULT_PORT
+                                scope.launch {
+                                    stRes = withContext(Dispatchers.IO) { SpeedTest.runLanSpeedTest(srvIp, p, 3.0) }
+                                    busy = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (busy) "Streaming 3s Up + 3s Down..." else "Run LAN Speed Test") }
+                        stRes?.let { r ->
+                            if (r.error.isNotBlank()) {
+                                Text(r.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            } else {
+                                Text(
+                                    "↓ Download: ${"%.1f".format(r.downloadMbps)} Mbps   •   ↑ Upload: ${"%.1f".format(r.uploadMbps)} Mbps" +
+                                        (r.rttMs?.let { "   •   RTT: ${"%.2f".format(it)} ms" }.orEmpty()),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF4ADE80),
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            6 -> {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                var samples by remember { mutableStateOf<List<Int>>(emptyList()) }
+                var liveEnv by remember { mutableStateOf(state.env) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        val cur = NetworkEnv.detectActiveNetwork(ctx)
+                        liveEnv = cur
+                        cur?.wifiRssiDbm?.let { rssi ->
+                            samples = (samples + rssi).takeLast(30)
+                        }
+                        delay(1000L)
+                    }
+                }
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Live Wi-Fi Link & Signal Stability Monitor (Zero Location Perm)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        val e = liveEnv
+                        Text(
+                            "RSSI: ${e?.wifiRssiDbm?.let { "$it dBm" } ?: "—"}  •  Link: ${e?.wifiLinkSpeedMbps?.let { "$it Mbps" } ?: "—"}  •  Ch: ${e?.wifiChannel ?: "—"} (${e?.wifiFrequencyMhz?.let { "$it MHz" } ?: "—"})  •  ${e?.wifiStandard.orEmpty()}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp
+                        )
+                        Canvas(modifier = Modifier.fillMaxWidth().height(120.dp).background(Color(0xFF0B1120), RoundedCornerShape(8.dp))) {
+                            if (samples.isNotEmpty()) {
+                                val padX = 16f; val padY = 16f
+                                val w = (size.width - 2 * padX).coerceAtLeast(1f)
+                                val h = (size.height - 2 * padY).coerceAtLeast(1f)
+                                val step = w / (samples.size - 1).coerceAtLeast(1)
+                                val pts = samples.mapIndexed { i, dbm ->
+                                    val clamped = dbm.coerceIn(-95, -30)
+                                    val frac = (clamped - (-95f)) / 65f
+                                    Offset(padX + i * step, size.height - padY - frac * h)
+                                }
+                                for (i in 1 until pts.size) {
+                                    drawLine(Color(0xFF22C55E), pts[i - 1], pts[i], strokeWidth = 4f)
+                                }
+                                pts.forEach { pt -> drawCircle(Color(0xFF4ADE80), radius = 5f, center = pt) }
+                            }
+                        }
+                        Text("Walk around rooms to watch live Wi-Fi dBm drop-offs and find dead zones with zero location permissions required.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

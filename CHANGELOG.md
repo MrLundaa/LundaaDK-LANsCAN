@@ -7,6 +7,29 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.2.0] - 2026-12-30
+
+### Major Release — Live Switch Front-Panel (SNMPv3 + PoE), Event Timeline & Uptime, Wi-Fi RF Analyzer, 24/7 Web Agent, MCP Server & Local LAN Speed Test (Desktop & Android)
+
+#### Added — Live Telemetry, Timeline & RF Visibility (Desktop & Android)
+- **Chronological Network Event Timeline & Per-Host Uptime History:**
+  - Automatically logs `HOST_JOINED`, `HOST_OFFLINE`, `MAC_CHANGED`, `PORTS_CHANGED`, `RISK_ESCALATED`, and `HOST_CHANGED` across scans plus cumulative **Per-Host Uptime %** (`netscan/storage.py`, `netscan/ui/timeline_dialog.py`, Android `AppPreferences.kt` & `ToolsScreen.kt`).
+- **Visual Managed Switch Front-Panel & SNMPv3 USM Telemetry (`netscan/snmp_telemetry.py`, `switch_panel_dialog.py`, `SnmpTelemetry.kt`):**
+  - Pure-stdlib **SNMPv3 (RFC 3414 USM SHA-256 / SHA-1 auth + EngineID discovery)** and SNMPv2c queries for `IF-MIB` port link UP/DOWN, speed (`100M`/`1G`/`2.5G`/`10G`), traffic counters, and `POWER-ETHERNET-MIB` PoE power delivery/Watts — rendered as a live rack-switch faceplate showing connected devices per port.
+- **Wi-Fi 2.4 / 5 / 6 GHz Channel Congestion & Evil-Twin SSID Detector (`netscan/wifi_analyzer.py`, `wifi_dialog.py`, Android `ToolsScreen.kt`):**
+  - Zero-root OS Wi-Fi neighbor scanning (`nmcli` / `netsh wlan` / `system_profiler`), RF bell-curve channel overlap graph, cleanest 2.4/5 GHz channel recommendations, insecure WEP/Open alerts, and **Evil-Twin AP detection** (same SSID broadcast both encrypted and open).
+  - Android live **Wi-Fi Signal Stability Graph** (1s dBm polling + band/channel/link-speed/Wi-Fi standard with zero location permissions).
+
+#### Added — Always-On Homelab Agent, MCP Server & Power-Admin Tools
+- **24/7 Self-Hosted Web Dashboard & Docker / Raspberry Pi Agent (`netscan/web_server.py`, `Dockerfile`, `docker-compose.yml`):**
+  - `lanscan --web [--host 127.0.0.1] [--port 8765] [--target auto] [--interval 300] [--token SECRET]` runs an always-on dark Web Dashboard (Active Hosts, Security Grade, SVG Topology, Event Timeline, 1-click Scan Now) + JSON REST API (`/api/status`, `/api/hosts`, `/api/events`, `/api/health`, `POST /api/scan`) with optional Bearer/`?token=` auth.
+- **Local Model Context Protocol (MCP) Server (`lanscan --mcp`, `netscan/mcp_server.py`):**
+  - Pure-stdlib JSON-RPC 2.0 stdio MCP server exposing local LAN inventory, security findings, event timeline, live scans, hidden-camera checks, subnet calculator, and DNS lookups to MCP-compatible AI assistants and CLI agents.
+- **Opt-In SSH Deep Host Inspector, IP List Import & Custom Host Actions (`netscan/ssh_inspector.py`):**
+  - Uses existing SSH keys (`BatchMode=yes`, zero stored passwords) to inspect OS/Kernel, CPU cores/load, RAM, root disk %, uptime, running Docker containers, and reboot-required status; plus `.txt`/`.csv` target list import and safe `{ip}/{mac}/{hostname}/{ssh_port}` custom action templates.
+- **Zero-Cloud Local LAN-to-LAN Throughput Benchmark (`netscan/speedtest.py`, `SpeedTest.kt`):**
+  - Built-in TCP stream benchmark server (`lanscan --speedtest-server` or 1-click toggle inside Desktop Toolbox) & Desktop/Android client on port `5209` (plus optional `iperf3` support on Desktop) measuring Upload Mbps, Download Mbps, and RTT locally.
+
 ## [1.1.1] - 2026-12-30
 
 ### Fixed

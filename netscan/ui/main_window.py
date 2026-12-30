@@ -44,6 +44,7 @@ from ..exporters import export_csv, export_executive_html, export_json, export_m
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
 from ..security import evaluate_host_security
+from ..ssh_inspector import format_custom_command, inspect_host_via_ssh, parse_ip_list_file
 from ..storage import StorageManager
 from ..tools import launch_rdp, launch_sftp, launch_smb, launch_vnc, send_desktop_notification, send_wake_on_lan
 from ..watchdog import evaluate_watchdog_alerts, send_webhook_alert
@@ -62,8 +63,11 @@ from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
 from .ipam_dialog import IpamDialog
 from .spy_check_dialog import SpyCheckDialog
+from .switch_panel_dialog import SwitchPanelDialog
+from .timeline_dialog import TimelineDialog
 from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
+from .wifi_dialog import WifiAnalyzerDialog
 from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
 
 
@@ -433,10 +437,15 @@ class MainWindow(QMainWindow):
         self.tools_btn.setMinimumHeight(28)
         tools_menu = QMenu(self.tools_btn)
         tools_menu.addAction("Visual /24 IPAM Utilization Grid...", self._on_open_ipam)
-        tools_menu.addAction("Sysadmin Diagnostic Toolbox (DNS / Trace / WHOIS / Subnet / Jitter)...", self._on_open_toolbox)
-        tools_menu.addAction("Travel / Hidden Camera & Spy-Device Check...", self._on_open_spy_check)
+        tools_menu.addAction("Visual Switch Front-Panel (SNMPv2c/v3 & PoE)...", lambda: self._on_open_switch_panel(""))
+        tools_menu.addAction("Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer...", self._on_open_wifi_analyzer)
+        tools_menu.addAction("Network Event Timeline & Uptime History...", self._on_open_timeline)
         tools_menu.addSeparator()
+        tools_menu.addAction("Sysadmin Diagnostic Toolbox (DNS / Trace / WHOIS / Subnet / Jitter / Speed)...", self._on_open_toolbox)
+        tools_menu.addAction("Travel / Hidden Camera & Spy-Device Check...", self._on_open_spy_check)
         tools_menu.addAction("Interactive Network Topology Map...", self._on_open_topology)
+        tools_menu.addSeparator()
+        tools_menu.addAction("Import Target IPs from File (.txt / .csv)...", self._on_import_ip_list)
         self.tools_btn.setMenu(tools_menu)
         top_bar.addWidget(self.tools_btn)
 
@@ -712,6 +721,9 @@ class MainWindow(QMainWindow):
         self.detail_panel.setMinimumWidth(340)
         self.detail_panel.open_url_requested.connect(self._open_url)
         self.detail_panel.ssh_requested.connect(self._launch_ssh)
+        self.detail_panel.ssh_inspect_requested.connect(self._on_ssh_inspect_host)
+        self.detail_panel.switch_panel_requested.connect(lambda h: self._on_open_switch_panel(h.ip))
+        self.detail_panel.custom_action_requested.connect(self._on_custom_action_host)
         self.detail_panel.rdp_requested.connect(self._launch_rdp)
         self.detail_panel.vnc_requested.connect(self._launch_vnc)
         self.detail_panel.smb_requested.connect(self._launch_smb)
@@ -1011,6 +1023,7 @@ class MainWindow(QMainWindow):
 
         if prev_baseline:
             hosts = self.storage.compute_diff(hosts, prev_baseline)
+            self.storage.record_timeline_events(target, hosts, prev_baseline)
             has_changes = any(h.diff_status in ("new", "changed", "offline") for h in hosts)
             if not has_changes:
                 self.storage.touch_network_scan_time(target, gw)
@@ -1022,6 +1035,8 @@ class MainWindow(QMainWindow):
             self._active_network_meta = self.storage.save_network_baseline(target, gw, hosts)
             self.baseline_hosts = list(hosts)
             self.baseline_id = self._active_network_meta.get("id") or snap_id
+
+        self.storage.record_uptime_sample(target, hosts)
 
         selected_ip = self._selected_host_ip()
         self.hosts = hosts
@@ -1874,6 +1889,107 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dlg.exec()
+
+    def _on_open_timeline(self) -> None:
+        dlg = TimelineDialog(
+            storage=self.storage,
+            target_range=self.target_edit.text().strip(),
+            on_select_host=lambda ip: self._reselect_ip(ip),
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_open_switch_panel(self, initial_ip: str = "") -> None:
+        dlg = SwitchPanelDialog(
+            hosts=self.hosts,
+            initial_switch_ip=initial_ip,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_open_wifi_analyzer(self) -> None:
+        dlg = WifiAnalyzerDialog(parent=self)
+        dlg.exec()
+
+    def _on_import_ip_list(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Target IPs / CIDRs",
+            os.path.expanduser("~"),
+            "Text / CSV Files (*.txt *.csv);;All Files (*)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                targets = parse_ip_list_file(f.read())
+            if not targets:
+                QMessageBox.warning(self, "Import IP List", "No valid IPv4 addresses or CIDRs found in the selected file.")
+                return
+            self.target_edit.setText(", ".join(targets[:128]))
+            self.status_bar.showMessage(f"Imported {len(targets)} target(s) from {os.path.basename(path)}", 5000)
+        except Exception as e:
+            QMessageBox.warning(self, "Import Failed", str(e))
+
+    def _on_ssh_inspect_host(self, host: HostRecord) -> None:
+        user, ok = QInputDialog.getText(
+            self,
+            f"Opt-In SSH Deep Inspection — {host.ip}",
+            f"SSH username for {host.ip}:{host.ssh_port()} (uses your existing SSH keys / ssh-agent, zero stored passwords):",
+            text=os.environ.get("USER") or os.environ.get("USERNAME") or "root",
+        )
+        if not ok:
+            return
+        self.status_bar.showMessage(f"Inspecting {host.ip} via SSH (BatchMode=yes)...", 4000)
+        QApplication.processEvents()
+        res = inspect_host_via_ssh(host.ip, username=user.strip(), port=host.ssh_port())
+        if res.get("error"):
+            QMessageBox.warning(self, "SSH Inspection Failed", str(res["error"]))
+            return
+        dockers = "\n  • ".join(res.get("docker_containers") or [])
+        body = (
+            f"Target   : {res.get('target', host.ip)}\n"
+            f"OS       : {res.get('os') or 'Unknown'}\n"
+            f"Kernel   : {res.get('kernel') or '—'}\n"
+            f"Uptime   : {res.get('uptime') or '—'}\n"
+            f"CPU      : {res.get('cpu_cores') or '?'} core(s) · Load: {res.get('load_avg') or '—'}\n"
+            f"Memory   : {res.get('memory') or '—'}\n"
+            f"Root Disk: {res.get('root_disk') or '—'}\n"
+            f"Reboot?  : {'YES (reboot required!)' if res.get('reboot_required') else 'No'}\n"
+            + (f"\nRunning Docker Containers:\n  • {dockers}" if dockers else "\nDocker: None detected")
+        )
+        QMessageBox.information(self, f"SSH System Inventory — {host.display_name()} ({host.ip})", body)
+
+    def _on_custom_action_host(self, host: HostRecord) -> None:
+        actions = self.storage.get_custom_actions()
+        choices = [f"{a['name']}  —  {a['cmd']}" for a in actions] + ["+ Custom one-off command..."]
+        picked, ok = QInputDialog.getItem(
+            self,
+            f"Run Custom Action on {host.ip}",
+            "Choose a sysadmin command template ({ip}, {mac}, {hostname}, {ssh_port}):",
+            choices,
+            0,
+            False,
+        )
+        if not ok or not picked:
+            return
+        if picked.startswith("+ Custom"):
+            tmpl, ok2 = QInputDialog.getText(
+                self,
+                "Custom Command Template",
+                "Command template (placeholders: {ip}, {mac}, {hostname}, {ssh_port}):",
+                text="ping -c 4 {ip}",
+            )
+            if not ok2 or not tmpl.strip():
+                return
+            cmd_str = format_custom_command(tmpl.strip(), host)
+        else:
+            idx = choices.index(picked)
+            cmd_str = format_custom_command(actions[idx]["cmd"], host)
+        if sys.platform == "win32":
+            self._run_in_terminal(["cmd", "/c", cmd_str])
+        else:
+            self._run_in_terminal(["sh", "-c", cmd_str])
 
     def _launch_rdp(self, host: HostRecord) -> None:
         ok, msg = launch_rdp(host.ip, 3389)

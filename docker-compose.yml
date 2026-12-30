@@ -1,0 +1,20 @@
+services:
+  lanscan-agent:
+    build: .
+    container_name: lanscan-agent
+    restart: unless-stopped
+    # Host networking lets LANsCAN see Layer-2 ARP, mDNS, SSDP, UBNT, MNDP, and local subnets directly.
+    network_mode: host
+    environment:
+      LANSCAN_HOST: "0.0.0.0"
+      LANSCAN_PORT: "8765"
+      LANSCAN_TARGET: "auto"
+      LANSCAN_INTERVAL: "300"
+      LANSCAN_MODE: "full"
+      # Optional: set a secret token to require ?token=... or Authorization: Bearer ...
+      # LANSCAN_TOKEN: "change-me"
+    volumes:
+      - lanscan_data:/root/.config/netscan
+
+volumes:
+  lanscan_data:

@@ -67,6 +67,8 @@ data class MainUiState(
     val disclaimerAccepted: Boolean = true,
     val watchdogIntervalMin: Int = 0,
     val watchdogWebhookUrl: String = "",
+    val timelineEvents: List<AppPreferences.TimelineEvent> = emptyList(),
+    val hostUptimes: Map<String, Double> = emptyMap(),
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
@@ -136,6 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             disclaimerAccepted = prefs.disclaimerAcceptedVersion >= 1,
             watchdogIntervalMin = prefs.watchdogIntervalMin,
             watchdogWebhookUrl = prefs.watchdogWebhookUrl,
+            timelineEvents = prefs.getTimelineEvents(200),
             customCategories = prefs.getCustomCategories(),
             rememberedNetworks = prefs.getRememberedNetworks()
         )
@@ -461,6 +464,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (remembered != null) {
                     finalHosts = computeDiff(annotated, remembered.hosts, includeOffline = true)
+                    prefs.recordTimelineEvents(cur.targetRange, finalHosts)
                     val newCnt = finalHosts.count { it.diffStatus == DiffStatus.NEW }
                     val chgCnt = finalHosts.count { it.diffStatus == DiffStatus.CHANGED }
                     val offCnt = finalHosts.count { it.diffStatus == DiffStatus.OFFLINE }
@@ -479,6 +483,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                     statusMsg = "Found ${annotated.size} active hosts — network remembered for future change monitoring."
                 }
+                prefs.recordUptimeSample(cur.targetRange, finalHosts)
 
                 _state.update {
                     it.copy(
@@ -487,6 +492,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         hosts = finalHosts,
                         activeNetworkBaseline = activeBaseline,
                         rememberedNetworks = prefs.getRememberedNetworks(),
+                        timelineEvents = prefs.getTimelineEvents(200),
+                        hostUptimes = prefs.getHostUptimeMap(cur.targetRange),
                         progressMessage = statusMsg
                     )
                 }
@@ -693,6 +700,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return result.sortedBy { it.ipNumeric() }
+    }
+
+    fun clearTimeline() {
+        prefs.clearTimelineEvents()
+        _state.update { it.copy(timelineEvents = emptyList(), toastMessage = "Event timeline cleared") }
     }
 
     fun exportExecutiveHtml(): String {

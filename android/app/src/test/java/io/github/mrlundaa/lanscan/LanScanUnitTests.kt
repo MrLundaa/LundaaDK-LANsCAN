@@ -9,6 +9,8 @@ import io.github.mrlundaa.lanscan.engine.OuiLookup
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
 import io.github.mrlundaa.lanscan.engine.ReportExporter
 import io.github.mrlundaa.lanscan.engine.SnmpPortMapper
+import io.github.mrlundaa.lanscan.engine.SnmpTelemetry
+import io.github.mrlundaa.lanscan.engine.SpeedTest
 import io.github.mrlundaa.lanscan.engine.SpyCheck
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
@@ -820,5 +822,15 @@ class LanScanUnitTests {
         )
         assertEquals("other", LanScanner.classifyConnectException("failed to connect: ETIMEDOUT"))
         assertEquals("other", LanScanner.classifyConnectException(null))
+    }
+
+    @Test
+    fun snmpv3UsmKeyLocalization_producesRfc3414KeyLengths() {
+        val eid = byteArrayOf(0x80.toByte(), 0x00, 0x1F, 0x88.toByte(), 0x80.toByte(), 0x01, 0x02, 0x03)
+        val k256 = SnmpTelemetry.localizeUsmKey("MySwitchSecret", eid, "SHA256")
+        val k1 = SnmpTelemetry.localizeUsmKey("MySwitchSecret", eid, "SHA1")
+        assertEquals(32, k256.size)
+        assertEquals(20, k1.size)
+        assertEquals(5209, SpeedTest.DEFAULT_PORT)
     }
 }

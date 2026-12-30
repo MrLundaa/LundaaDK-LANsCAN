@@ -563,6 +563,7 @@ fun LanScanApp(vm: MainViewModel) {
                                 activeTab = 0
                             },
                             onOpenTopology = { showTopology = true },
+                            onClearTimeline = { vm.clearTimeline() },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
                         )
                         3 -> SettingsAndSupportScreen(

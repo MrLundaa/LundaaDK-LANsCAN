@@ -359,4 +359,129 @@ class AppPreferences(context: Context) {
     var watchdogWebhookUrl: String
         get() = prefs.getString("watchdog_webhook_url", "") ?: ""
         set(value) = prefs.edit().putString("watchdog_webhook_url", value.trim()).apply()
+
+    // ------------------------------------------------------------------
+    // Chronological Event Timeline & Per-Host Uptime History
+    // ------------------------------------------------------------------
+    data class TimelineEvent(
+        val timestamp: String,
+        val network: String,
+        val eventType: String,
+        val severity: String,
+        val ip: String,
+        val mac: String,
+        val name: String,
+        val detail: String
+    )
+
+    fun getTimelineEvents(limit: Int = 200): List<TimelineEvent> {
+        val raw = prefs.getString("timeline_events_json", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<TimelineEvent>()
+            val count = minOf(arr.length(), limit)
+            for (i in 0 until count) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    TimelineEvent(
+                        timestamp = o.optString("ts", ""),
+                        network = o.optString("net", ""),
+                        eventType = o.optString("type", ""),
+                        severity = o.optString("sev", "low"),
+                        ip = o.optString("ip", ""),
+                        mac = o.optString("mac", ""),
+                        name = o.optString("name", ""),
+                        detail = o.optString("detail", "")
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun clearTimelineEvents() {
+        prefs.edit().putString("timeline_events_json", "[]").apply()
+    }
+
+    fun recordTimelineEvents(targetRange: String, diffedHosts: List<HostRecord>) {
+        val now = nowIso()
+        val newObjs = mutableListOf<JSONObject>()
+        for (h in diffedHosts) {
+            when (h.diffStatus) {
+                DiffStatus.NEW -> newObjs.add(
+                    JSONObject().put("ts", now).put("net", targetRange).put("type", "HOST_JOINED")
+                        .put("sev", if (h.riskLevel.order >= 3) "high" else "medium")
+                        .put("ip", h.ip).put("mac", h.mac).put("name", h.displayName())
+                        .put("detail", "New device joined (${h.vendor.ifBlank { "Unknown vendor" }})")
+                )
+                DiffStatus.OFFLINE -> newObjs.add(
+                    JSONObject().put("ts", now).put("net", targetRange).put("type", "HOST_OFFLINE")
+                        .put("sev", "low")
+                        .put("ip", h.ip).put("mac", h.mac).put("name", h.displayName())
+                        .put("detail", "Baseline device went offline")
+                )
+                DiffStatus.CHANGED -> if (h.diffDetails.isNotBlank()) {
+                    val dl = h.diffDetails.lowercase()
+                    val (t, sev) = when {
+                        "mac changed" in dl -> "MAC_CHANGED" to "critical"
+                        "risk escalated" in dl -> "RISK_ESCALATED" to "high"
+                        "+ports" in dl || "-ports" in dl -> "PORTS_CHANGED" to "medium"
+                        else -> "HOST_CHANGED" to "low"
+                    }
+                    newObjs.add(
+                        JSONObject().put("ts", now).put("net", targetRange).put("type", t).put("sev", sev)
+                            .put("ip", h.ip).put("mac", h.mac).put("name", h.displayName())
+                            .put("detail", h.diffDetails)
+                    )
+                }
+                else -> {}
+            }
+        }
+        if (newObjs.isEmpty()) return
+        val prevRaw = prefs.getString("timeline_events_json", "[]") ?: "[]"
+        val prevArr = try { JSONArray(prevRaw) } catch (_: Exception) { JSONArray() }
+        val merged = JSONArray()
+        newObjs.forEach { merged.put(it) }
+        for (i in 0 until minOf(prevArr.length(), 400 - newObjs.size)) {
+            merged.put(prevArr.opt(i))
+        }
+        prefs.edit().putString("timeline_events_json", merged.toString()).apply()
+    }
+
+    fun recordUptimeSample(targetRange: String, hosts: List<HostRecord>) {
+        val raw = prefs.getString("uptime_stats_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        val key = targetRange.trim().replace(Regex("\\s+"), "").lowercase().ifBlank { "default" }
+        val netObj = root.optJSONObject(key) ?: JSONObject()
+        val total = netObj.optInt("total", 0) + 1
+        netObj.put("total", total)
+        val hmap = netObj.optJSONObject("hosts") ?: JSONObject()
+        for (h in hosts) {
+            if (h.diffStatus == DiffStatus.OFFLINE) continue
+            val hid = (h.mac.ifBlank { h.ip }).trim().lowercase()
+            hmap.put(hid, hmap.optInt(hid, 0) + 1)
+        }
+        netObj.put("hosts", hmap)
+        root.put(key, netObj)
+        prefs.edit().putString("uptime_stats_json", root.toString()).apply()
+    }
+
+    fun getHostUptimeMap(targetRange: String): Map<String, Double> {
+        val raw = prefs.getString("uptime_stats_json", "{}") ?: "{}"
+        return try {
+            val root = JSONObject(raw)
+            val key = targetRange.trim().replace(Regex("\\s+"), "").lowercase().ifBlank { "default" }
+            val netObj = root.optJSONObject(key) ?: return emptyMap()
+            val total = netObj.optInt("total", 1).coerceAtLeast(1)
+            val hmap = netObj.optJSONObject("hosts") ?: return emptyMap()
+            val out = mutableMapOf<String, Double>()
+            val it = hmap.keys()
+            while (it.hasNext()) {
+                val hid = it.next()
+                val seen = hmap.optInt(hid, 0)
+                out[hid] = ((seen.toDouble() / total) * 100.0).coerceAtMost(100.0)
+            }
+            out
+        } catch (_: Exception) { emptyMap() }
+    }
 }

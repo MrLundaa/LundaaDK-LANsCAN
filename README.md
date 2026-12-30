@@ -11,7 +11,7 @@
 A native **Linux**, **Windows 11**, **macOS**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, IPAM visualizer, sysadmin diagnostic toolbox, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `1.1.1` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `1.2.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -40,7 +40,12 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
   - **Scheduled Watch Mode (Desktop):** Auto-rescans every `2 / 5 / 15 / 30 min` with native desktop/tray notifications whenever new or changed hosts appear.
   - **Subnet / VLAN Profiles (Desktop):** Save and switch between multiple named VLANs/subnets in one click.
 - **Sysadmin Quick Tools, Visual IPAM, Diagnostic Toolbox & Headless CLI Automation:**
-  - **SNMP Physical Switch Port Mapper (`MAC → Exact Switch Port`):** Walks IEEE 802.1D `BRIDGE-MIB` / `Q-BRIDGE-MIB` / `IF-MIB` to show exact switch + physical port + VLAN on every mapped host AND draws real physical switch-to-client links in the interactive Topology Map.
+  - **SNMP Physical Switch Port Mapper & Visual Switch Front-Panel (SNMPv2c + SNMPv3 USM & PoE):** Walks IEEE 802.1D `BRIDGE-MIB`, `Q-BRIDGE-MIB`, `IF-MIB`, and `POWER-ETHERNET-MIB` (with pure-stdlib SNMPv3 SHA-256/SHA-1 auth) to render a live rack-switch faceplate (port UP/DOWN LEDs, speeds, PoE Watts, connected devices) and physical switch-to-client edges in the Topology Map.
+  - **Chronological Network Event Timeline & Per-Host Uptime %:** Tracks every join, departure, MAC/port change, and risk escalation over time with cumulative per-host Uptime % across scans.
+  - **Wi-Fi 2.4 / 5 / 6 GHz Channel Congestion & Evil-Twin SSID Analyzer:** Bell-curve RF overlap graph, cleanest channel recommendations, and Evil-Twin AP detection on Desktop; live zero-location-permission Wi-Fi signal dBm stability monitor on Android.
+  - **24/7 Self-Hosted Web Dashboard, Docker Agent & Local MCP Server (`--web`, `--mcp`):** Deploy LANsCAN on a Raspberry Pi, Proxmox LXC, or Docker container for continuous monitoring with a live Web UI, REST API (`/api/*`), and standard Model Context Protocol (MCP) stdio server for local AI/CLI tooling.
+  - **Opt-In SSH Deep Host Inspector, Custom Action Scripts & IP List Import:** Uses existing SSH keys (`BatchMode=yes`, zero stored passwords) to pull OS, CPU/load, RAM, disk %, uptime, and running Docker containers; plus `.txt`/`.csv` target import and safe custom host command templates.
+  - **Zero-Cloud Local LAN-to-LAN Throughput Benchmark (`--speedtest-server`):** Built-in TCP stream benchmark (:5209) + optional `iperf3` client measuring real Wi-Fi/Ethernet Download & Upload Mbps between Desktop, Server, and Android.
   - **Visual `/24` IPAM Subnet Utilization Grid:** Interactive 16×16 heatmap (Online/Offline/Risk/Free), live utilization KPIs, and **"Suggest Next Free Static IP"** with 1-click copy.
   - **Built-in Diagnostic Toolbox (Desktop & Android):** Multi-record RFC 1035 **DNS Inspector + SPF/DMARC Health**, hop-by-hop **Traceroute** (LAN / CGNAT / Public scope), **TCP:43 WHOIS**, opt-in **Public IP / Double-NAT (CGNAT) detector**, **IPv4/IPv6 CIDR & VLAN Subnet Calculator**, and **Latency & RFC 3550 Jitter Sparkline Monitor**.
   - **1-Click Remote Launchers & Utilities:** Wake-on-LAN, 5× Ping diagnostics, **RDP / VNC / SMB Share Browser / SFTP / SSH** launchers, and full `1–65535` Deep Scan.

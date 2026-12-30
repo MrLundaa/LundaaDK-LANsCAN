@@ -43,6 +43,7 @@ from ..net_tools import (
     whois_lookup,
 )
 from ..probes_wave2 import get_upnp_external_ip
+from ..speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer, run_lan_speed_test
 
 
 class _FnWorker(QThread):
@@ -143,6 +144,7 @@ class ToolboxDialog(QDialog):
         self._gateway_ip = gateway_ip
         self._dns_servers = list(dns_servers or [])
         self._workers: list[_FnWorker] = []
+        self._speed_srv: LanSpeedTestServer | None = None
 
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -153,6 +155,7 @@ class ToolboxDialog(QDialog):
         self._build_whois_tab()
         self._build_subnet_tab(target_cidr)
         self._build_jitter_tab()
+        self._build_speedtest_tab()
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.7;'>All tools run natively using standard RFC protocols (DNS/ICMP/WHOIS/UPnP) with zero external binaries required.</small>"))
@@ -439,3 +442,88 @@ class ToolboxDialog(QDialog):
             )
         else:
             self.jit_stats.setText(f"<span style='color:#ef4444;'>100% packet loss to {res.get('target', '')} (ICMP unreachable or blocked).</span>")
+
+    # ---------------- Tab 6: Local LAN-to-LAN Throughput Benchmark ----------------
+    def _build_speedtest_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+
+        srv_box = QFrame()
+        srv_box.setFrameShape(QFrame.Shape.StyledPanel)
+        sb_lay = QHBoxLayout(srv_box)
+        self.srv_toggle_btn = QPushButton(f"Start Local SpeedTest Server (:{DEFAULT_SPEEDTEST_PORT})")
+        self.srv_toggle_btn.clicked.connect(self._toggle_speed_server)
+        self.srv_status_lbl = QLabel("Server stopped — start on this PC to test Wi-Fi/LAN speed from Android or another PC.")
+        self.srv_status_lbl.setWordWrap(True)
+        sb_lay.addWidget(self.srv_toggle_btn)
+        sb_lay.addWidget(self.srv_status_lbl, 1)
+        lay.addWidget(srv_box)
+
+        row = QHBoxLayout()
+        self.st_target = QLineEdit(self._gateway_ip or "127.0.0.1")
+        self.st_target.setPlaceholderText("LANsCAN SpeedTest Server IP (or iperf3 server IP)")
+        self.st_port = QLineEdit(str(DEFAULT_SPEEDTEST_PORT))
+        self.st_port.setFixedWidth(74)
+        self.st_btn = QPushButton("Run 3s LAN Speed Test")
+        self.st_btn.clicked.connect(self._run_speedtest)
+        row.addWidget(QLabel("Target IP:"))
+        row.addWidget(self.st_target, 1)
+        row.addWidget(QLabel("Port:"))
+        row.addWidget(self.st_port)
+        row.addWidget(self.st_btn)
+        lay.addLayout(row)
+
+        self.st_result_lbl = QLabel("Zero-cloud local LAN throughput benchmark (supports LANsCAN TCP stream on :5209 or iperf3 on :5201).")
+        self.st_result_lbl.setWordWrap(True)
+        self.st_result_lbl.setStyleSheet("padding: 12px; background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; font-size: 13px;")
+        lay.addWidget(self.st_result_lbl)
+        lay.addStretch(1)
+        self.tabs.addTab(tab, "LAN Speed Test")
+
+    def _toggle_speed_server(self) -> None:
+        if self._speed_srv and self._speed_srv.running:
+            self._speed_srv.stop()
+            self._speed_srv = None
+            self.srv_toggle_btn.setText(f"Start Local SpeedTest Server (:{DEFAULT_SPEEDTEST_PORT})")
+            self.srv_status_lbl.setText("Server stopped.")
+            return
+        try:
+            srv = LanSpeedTestServer(bind_host="0.0.0.0", port=DEFAULT_SPEEDTEST_PORT)
+            p = srv.start()
+            self._speed_srv = srv
+            self.srv_toggle_btn.setText("Stop Local Server")
+            self.srv_status_lbl.setText(f"<span style='color:#4ade80;'><b>Listening on 0.0.0.0:{p}</b> — point your Android phone or another PC to this machine's LAN IP!</span>")
+        except Exception as e:
+            self.srv_status_lbl.setText(f"<span style='color:#ef4444;'>Failed to bind port: {e}</span>")
+
+    def _run_speedtest(self) -> None:
+        ip = self.st_target.text().strip()
+        try:
+            port = int(self.st_port.text().strip())
+        except ValueError:
+            port = DEFAULT_SPEEDTEST_PORT
+        if not ip:
+            return
+        self.st_btn.setEnabled(False)
+        self.st_btn.setText("Benchmarking...")
+        self.st_result_lbl.setText(f"Streaming 3s Upload + 3s Download against {ip}:{port}...")
+        self._run_bg(run_lan_speed_test, self._on_speedtest_done, ip, port, 3.0)
+
+    def _on_speedtest_done(self, res: dict[str, Any]) -> None:
+        self.st_btn.setEnabled(True)
+        self.st_btn.setText("Run 3s LAN Speed Test")
+        if res.get("error"):
+            self.st_result_lbl.setText(f"<span style='color:#ef4444;'>{res['error']}</span>")
+            return
+        rtt_s = f"{res['rtt_ms']:.2f} ms" if res.get("rtt_ms") is not None else "—"
+        self.st_result_lbl.setText(
+            f"<b>Target:</b> {res['server']} ({res.get('engine', 'TCP')})<br>"
+            f"<span style='font-size:18px;color:#38bdf8;'><b>↓ Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
+            f"<span style='font-size:18px;color:#4ade80;'><b>↑ Upload: {res.get('upload_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
+            f"<b>RTT:</b> {rtt_s}"
+        )
+
+    def closeEvent(self, event) -> None:
+        if self._speed_srv:
+            self._speed_srv.stop()
+        super().closeEvent(event)

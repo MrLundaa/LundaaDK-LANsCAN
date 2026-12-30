@@ -27,6 +27,8 @@ else:
 SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
 ANNOTATIONS_PATH = os.path.join(CONFIG_DIR, "annotations.json")
 NETWORKS_PATH = os.path.join(CONFIG_DIR, "networks.json")
+TIMELINE_PATH = os.path.join(CONFIG_DIR, "timeline.json")
+UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
 
 
@@ -645,3 +647,165 @@ class StorageManager:
 
         result.sort(key=lambda h: int(ipaddress.IPv4Address(h.ip)))
         return result
+
+    # ------------------------------------------------------------------
+    # Chronological Event Timeline & Per-Host Uptime History
+    # ------------------------------------------------------------------
+    def _load_timeline(self) -> list[dict[str, Any]]:
+        if os.path.exists(TIMELINE_PATH):
+            try:
+                with open(TIMELINE_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    return data
+            except Exception:
+                pass
+        return []
+
+    def _save_timeline(self, events: list[dict[str, Any]]) -> None:
+        _ensure_dirs()
+        with open(TIMELINE_PATH, "w", encoding="utf-8") as f:
+            json.dump(events[:1000], f, indent=2, ensure_ascii=False)
+
+    def get_timeline_events(self, limit: int = 200, host_filter: str = "", event_type: str = "") -> list[dict[str, Any]]:
+        events = self._load_timeline()
+        hf = (host_filter or "").strip().lower()
+        et = (event_type or "").strip().upper()
+        out: list[dict[str, Any]] = []
+        for ev in events:
+            if et and et != "ALL" and str(ev.get("event_type", "")).upper() != et:
+                continue
+            if hf:
+                blob = f"{ev.get('ip', '')} {ev.get('mac', '')} {ev.get('name', '')} {ev.get('detail', '')}".lower()
+                if hf not in blob:
+                    continue
+            out.append(ev)
+            if len(out) >= limit:
+                break
+        return out
+
+    def clear_timeline_events(self) -> None:
+        self._save_timeline([])
+
+    def record_timeline_events(
+        self,
+        target_range: str,
+        diffed_hosts: list[HostRecord],
+        baseline_hosts: list[HostRecord],
+    ) -> list[dict[str, Any]]:
+        """Persist chronological events for new joins, offline departures, MAC/port changes & risk escalations."""
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        new_events: list[dict[str, Any]] = []
+        for h in diffed_hosts:
+            if h.diff_status == "new":
+                new_events.append({
+                    "timestamp": now,
+                    "network": target_range,
+                    "event_type": "HOST_JOINED",
+                    "severity": "high" if h.risk_level in ("high", "critical") else "medium",
+                    "ip": h.ip,
+                    "mac": h.mac,
+                    "name": h.display_name(),
+                    "detail": f"New device joined ({h.vendor or 'Unknown vendor'})",
+                })
+            elif h.diff_status == "offline":
+                new_events.append({
+                    "timestamp": now,
+                    "network": target_range,
+                    "event_type": "HOST_OFFLINE",
+                    "severity": "low",
+                    "ip": h.ip,
+                    "mac": h.mac,
+                    "name": h.display_name(),
+                    "detail": "Baseline device went offline",
+                })
+            elif h.diff_status == "changed" and h.diff_details:
+                dl = h.diff_details.lower()
+                if "mac changed" in dl:
+                    etype, sev = "MAC_CHANGED", "critical"
+                elif "risk escalated" in dl:
+                    etype, sev = "RISK_ESCALATED", "high"
+                elif "+ports" in dl or "-ports" in dl:
+                    etype, sev = "PORTS_CHANGED", "medium"
+                else:
+                    etype, sev = "HOST_CHANGED", "low"
+                new_events.append({
+                    "timestamp": now,
+                    "network": target_range,
+                    "event_type": etype,
+                    "severity": sev,
+                    "ip": h.ip,
+                    "mac": h.mac,
+                    "name": h.display_name(),
+                    "detail": h.diff_details,
+                })
+        if new_events:
+            existing = self._load_timeline()
+            self._save_timeline(new_events + existing)
+        return new_events
+
+    def record_uptime_sample(self, target_range: str, hosts: list[HostRecord]) -> None:
+        """Track cumulative scans & online counts per host MAC/IP to compute Uptime %."""
+        data: dict[str, Any] = {}
+        if os.path.exists(UPTIME_PATH):
+            try:
+                with open(UPTIME_PATH, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                pass
+        net_key = re.sub(r"\s+", "", (target_range or "default").strip().lower())
+        net_rec = data.setdefault(net_key, {"total_scans": 0, "hosts": {}})
+        net_rec["total_scans"] = int(net_rec.get("total_scans", 0)) + 1
+        hmap = net_rec.setdefault("hosts", {})
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        for h in hosts:
+            if h.diff_status == "offline":
+                continue
+            hid = (h.mac or h.ip).strip().lower()
+            entry = hmap.setdefault(hid, {"seen": 0, "first_seen": now, "ip": h.ip, "name": h.display_name()})
+            entry["seen"] = int(entry.get("seen", 0)) + 1
+            entry["last_seen"] = now
+            entry["ip"] = h.ip
+            entry["name"] = h.display_name()
+        _ensure_dirs()
+        with open(UPTIME_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    def get_host_uptime_map(self, target_range: str) -> dict[str, float]:
+        """Return {host_id_lower: uptime_pct} for the given target network."""
+        if not os.path.exists(UPTIME_PATH):
+            return {}
+        try:
+            with open(UPTIME_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return {}
+        net_key = re.sub(r"\s+", "", (target_range or "default").strip().lower())
+        net_rec = data.get(net_key)
+        if not isinstance(net_rec, dict):
+            return {}
+        total = max(1, int(net_rec.get("total_scans", 1)))
+        out: dict[str, float] = {}
+        for hid, rec in (net_rec.get("hosts") or {}).items():
+            seen = int(rec.get("seen", 0))
+            out[hid] = min(100.0, round((seen / total) * 100.0, 1))
+        return out
+
+    # ------------------------------------------------------------------
+    # Custom Post-Scan / Host Action Commands
+    # ------------------------------------------------------------------
+    def get_custom_actions(self) -> list[dict[str, str]]:
+        raw = self.settings.get("custom_actions")
+        if isinstance(raw, list) and raw:
+            return [x for x in raw if isinstance(x, dict) and x.get("name") and x.get("cmd")]
+        return [
+            {"name": "MTR / Trace Path", "cmd": "mtr {ip}"},
+            {"name": "Nmap Service Probe (-sV)", "cmd": "nmap -sV --exclude-ports 515,9100-9107 {ip}"},
+            {"name": "HTTP Headers (curl -I)", "cmd": "curl -Ik --max-time 4 http://{ip}"},
+        ]
+
+    def save_custom_actions(self, actions: list[dict[str, str]]) -> None:
+        self.settings["custom_actions"] = actions
+        self.save_settings()

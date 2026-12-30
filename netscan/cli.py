@@ -100,6 +100,48 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="List remembered networks with baselines and exit.",
     )
     cli.add_argument(
+        "--web",
+        action="store_true",
+        help="Launch the 24/7 self-hosted LANsCAN Web Dashboard & Watchdog Agent.",
+    )
+    cli.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host for --web (default: 127.0.0.1; use 0.0.0.0 for LAN/Docker).",
+    )
+    cli.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="HTTP port for --web (default: 8765).",
+    )
+    cli.add_argument(
+        "--target",
+        default="auto",
+        help="Target CIDR/range for --web agent (default: auto).",
+    )
+    cli.add_argument(
+        "--interval",
+        type=int,
+        default=300,
+        help="Auto-rescan interval in seconds for --web agent (default: 300).",
+    )
+    cli.add_argument(
+        "--token",
+        default="",
+        help="Optional Bearer / ?token= auth secret for --web dashboard & API.",
+    )
+    cli.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Run the local Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.",
+    )
+    cli.add_argument(
+        "--speedtest-server",
+        action="store_true",
+        help="Run a local LANsCAN TCP throughput benchmark server (default port 5209).",
+    )
+    cli.add_argument(
         "-q", "--quiet",
         action="store_true",
         help="Suppress progress messages on stderr.",
@@ -108,7 +150,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def has_cli_action(args: argparse.Namespace) -> bool:
-    return bool(args.scan or args.wol or args.list_profiles or args.list_networks)
+    return bool(
+        args.scan
+        or args.wol
+        or args.list_profiles
+        or args.list_networks
+        or args.web
+        or args.mcp
+        or args.speedtest_server
+    )
 
 
 def _format_table(hosts: list[HostRecord], storage: StorageManager) -> str:
@@ -185,6 +235,45 @@ def _render_output(
 
 def run_cli(args: argparse.Namespace) -> int:
     storage = StorageManager()
+
+    if args.mcp:
+        from .mcp_server import serve_mcp_stdio
+        return serve_mcp_stdio()
+
+    if args.speedtest_server:
+        from .speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer
+        st_port = args.port if args.port != 8765 else DEFAULT_SPEEDTEST_PORT
+        srv = LanSpeedTestServer(bind_host=args.host, port=st_port)
+        actual = srv.start()
+        print(f"LANsCAN Local SpeedTest Server listening on {args.host}:{actual} (Ctrl+C to stop)...")
+        try:
+            while True:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            srv.stop()
+        return 0
+
+    if args.web:
+        from .web_server import WebAgentState, create_web_server
+        agent = WebAgentState(
+            storage=storage,
+            target_range=args.target,
+            mode=args.mode,
+            interval_sec=args.interval,
+            auth_token=args.token,
+        )
+        httpd = create_web_server(agent, host=args.host, port=args.port)
+        agent.start_background_loop()
+        print(
+            f"{__app_name__} v{__version__} 24/7 Web Dashboard running at http://{args.host}:{args.port}/ "
+            f"(target={args.target}, interval={args.interval}s; Ctrl+C to stop)"
+        )
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            agent.stop()
+            httpd.shutdown()
+        return 0
 
     if args.wol:
         try:
