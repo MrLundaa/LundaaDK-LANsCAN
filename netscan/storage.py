@@ -1040,6 +1040,7 @@ class StorageManager:
 
     def _save_ip_history(self, data: dict[str, list[dict[str, Any]]]) -> None:
         _ensure_dirs()
+        os.makedirs(os.path.dirname(os.path.abspath(IP_HISTORY_PATH)), exist_ok=True)
         with open(IP_HISTORY_PATH, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
 

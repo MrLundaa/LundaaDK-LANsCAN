@@ -24,6 +24,10 @@ class TestSysadminTools(unittest.TestCase):
             mock.patch.object(storage_mod, "SETTINGS_PATH", os.path.join(base, "settings.json")),
             mock.patch.object(storage_mod, "ANNOTATIONS_PATH", os.path.join(base, "annotations.json")),
             mock.patch.object(storage_mod, "NETWORKS_PATH", os.path.join(base, "networks.json")),
+            mock.patch.object(storage_mod, "TIMELINE_PATH", os.path.join(base, "timeline.json")),
+            mock.patch.object(storage_mod, "UPTIME_PATH", os.path.join(base, "uptime.json")),
+            mock.patch.object(storage_mod, "SITES_PATH", os.path.join(base, "remote_sites.json")),
+            mock.patch.object(storage_mod, "IP_HISTORY_PATH", os.path.join(base, "ip_history.json")),
             mock.patch.object(storage_mod, "HISTORY_DIR", os.path.join(base, "history")),
         ]
         for p in self._patches:
