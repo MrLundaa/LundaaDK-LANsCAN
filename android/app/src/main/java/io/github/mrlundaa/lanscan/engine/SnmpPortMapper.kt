@@ -221,11 +221,10 @@ object SnmpPortMapper {
     }
 
     fun mapHostsToSwitchPorts(hosts: List<HostRecord>, community: String = "public"): List<HostRecord> {
+        // Only walk devices that actually answered SNMP in Stage 2 (prevents 25s+ timeout stalls on SNMP-disabled switches)
         val candidates = hosts.filter {
             it.diffStatus != DiffStatus.OFFLINE && (
-                it.snmpSysName.isNotBlank() ||
-                    it.snmpSysDescr.isNotBlank() ||
-                    it.category in setOf(DeviceCategory.SWITCH_AP, DeviceCategory.ROUTER_GW)
+                it.snmpSysName.isNotBlank() || it.snmpSysDescr.isNotBlank()
                 )
         }.take(10)
         if (candidates.isEmpty()) return hosts

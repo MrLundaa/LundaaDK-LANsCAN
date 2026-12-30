@@ -499,7 +499,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) return@launch
-                _state.update { it.copy(scanning = false, errorMessage = e.message ?: "Scan error") }
+                val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                _state.update { it.copy(scanning = false, progressMessage = "Scan interrupted: $msg", errorMessage = "Scan error: $msg") }
             }
         }
     }

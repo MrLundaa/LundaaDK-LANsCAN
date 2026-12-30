@@ -353,13 +353,25 @@ private fun IpamGridTab(
             }
         }
 
-        // 16x16 Heatmap Grid (.0 to .255)
+        var compactGrid by remember { mutableStateOf(false) }
+        val colsCount = if (compactGrid) 16 else 8
+        val rowsCount = 256 / colsCount
+        val cellHeight = if (compactGrid) 26.dp else 44.dp
+        val cellFontSize = if (compactGrid) 9.sp else 12.sp
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Grid Size:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            FilterChip(selected = !compactGrid, onClick = { compactGrid = false }, label = { Text("Large (8×32 · Finger-friendly)", fontSize = 11.5.sp) })
+            FilterChip(selected = compactGrid, onClick = { compactGrid = true }, label = { Text("Compact (16×16)", fontSize = 11.5.sp) })
+        }
+
+        // Responsive IPAM Heatmap Grid (.0 to .255) — defaults to big finger-friendly 8x32 cells on phones!
         Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF0B1120))) {
-            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (row in 0 until 16) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        for (col in 0 until 16) {
-                            val octet = row * 16 + col
+            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (row in 0 until rowsCount) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (col in 0 until colsCount) {
+                            val octet = row * colsCount + col
                             val ip = "$selectedPrefix.$octet"
                             val h = byIp[ip]
                             val bg = when {
@@ -369,30 +381,43 @@ private fun IpamGridTab(
                                 else -> palette.categoryColorForKey(h.effectiveCategoryKey(customIds), state.customCategories)
                             }
                             val border = when {
-                                h != null && h.riskLevel.order >= RiskLevel.HIGH.order -> BorderStroke(1.6.dp, Color(0xFFEF4444))
-                                h != null && h.riskLevel == RiskLevel.MEDIUM -> BorderStroke(1.4.dp, Color(0xFFF59E0B))
+                                h != null && h.riskLevel.order >= RiskLevel.HIGH.order -> BorderStroke(1.8.dp, Color(0xFFEF4444))
+                                h != null && h.riskLevel == RiskLevel.MEDIUM -> BorderStroke(1.5.dp, Color(0xFFF59E0B))
                                 else -> null
                             }
                             Surface(
                                 color = bg,
                                 border = border,
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(26.dp)
+                                    .height(cellHeight)
                                     .clickable(enabled = octet in 1..254) {
                                         if (h != null) onSelectHost(h) else onCopy(ip, "Free IP")
                                     }
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Column(
+                                    Modifier.fillMaxSize().padding(horizontal = 2.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
                                     Text(
-                                        "$octet",
-                                        fontSize = 9.sp,
+                                        if (compactGrid) "$octet" else ".$octet",
+                                        fontSize = cellFontSize,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = if (h != null) FontWeight.Bold else FontWeight.Normal,
                                         color = if (h != null) Color.White else Color(0xFF64748B),
                                         textAlign = TextAlign.Center
                                     )
+                                    if (!compactGrid && h != null) {
+                                        Text(
+                                            h.displayName().take(6),
+                                            fontSize = 8.5.sp,
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         }

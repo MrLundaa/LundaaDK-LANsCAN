@@ -7,6 +7,18 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.2.1] - 2026-12-30
+
+### Fixed
+- **Android Naming, Ports & Service Discovery Stability (`LanScanner.kt`, `SnmpPortMapper.kt`, `MainViewModel.kt`):**
+  - Replaced unsynchronized `LinkedHashMap` `hostMap` with `ConcurrentHashMap` and added per-host coroutine exception isolation across Stage 0, Stage 2, and Stage 3 so a single host error can never cancel remaining hosts mid-scan.
+  - Replaced `10 hosts × 48` (480) concurrent TCP connects with a single global 48-socket budget and raised connect timeout (`220ms → 380ms`) so Android's 64-thread `Dispatchers.IO` pool and Wi-Fi TX queue are never saturated and open ports/services/HTTP/TLS details are captured reliably.
+  - Split Stage 0 passive discovery into 2 non-colliding waves so Android's Wi-Fi multicast RX ring buffer stops dropping mDNS/SSDP/UBNT naming replies.
+  - Short-circuited `probeReachableStandard` immediately on `EHOSTUNREACH` / `NoRouteToHostException` instead of probing 18 extra TCP ports on empty IPs.
+  - Limited `SnmpPortMapper` to switches/routers that actually answered SNMP in Stage 2, eliminating 25+ second tail stalls on SNMP-disabled switches.
+- **Android IPAM Grid Touch Ergonomics (`ToolsScreen.kt`):**
+  - Defaulted the Visual `/24` IPAM Heatmap to a finger-friendly **Large `8×32` (`44.dp` tall)** layout displaying `.octet` + mini host name, with a 1-tap toggle to Compact `16×16`.
+
 ## [1.2.0] - 2026-12-30
 
 ### Major Release — Live Switch Front-Panel (SNMPv3 + PoE), Event Timeline & Uptime, Wi-Fi RF Analyzer, 24/7 Web Agent, MCP Server & Local LAN Speed Test (Desktop & Android)

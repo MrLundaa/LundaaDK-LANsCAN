@@ -22,7 +22,9 @@ import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 
 /**
  * Multi-layer Kotlin Coroutines LAN scanner for Android phones & tablets.
@@ -108,31 +110,40 @@ class LanScanner(private val context: Context) {
         val mlock = try { wifi?.createMulticastLock("lanscan_mdns")?.apply { setReferenceCounted(true); acquire() } } catch (_: Exception) { null }
 
         try {
-            val hostMap = linkedMapOf<String, HostRecord>()
+            val hostMap = ConcurrentHashMap<String, HostRecord>()
 
             // ---- Stage 0: Instant Passive & Multicast/Broadcast Discovery FIRST ----
-            // Lights up mDNS/Bonjour, Google Cast, SSDP, ONVIF/WSDD, UniFi, MikroTik, Roomba & ARP in ~3s —
-            // even on massive /16 networks or for ICMP-blocked hosts!
-            onProgress(4, "Phase 1/4: Passive LAN discovery (mDNS/DNS-SD, SSDP, ONVIF, UniFi, MNDP, Roomba)...")
+            // Run in two clean waves so Android's Wi-Fi multicast RX ring buffer doesn't drop
+            // mDNS/SSDP/UBNT replies under an 11-way simultaneous broadcast storm.
+            onProgress(4, "Phase 1/4: Passive LAN discovery (mDNS/Bonjour, SSDP, ONVIF, UniFi, MNDP)...")
             val arpMap = OuiLookup.readArpTable()
             val passiveResults = coroutineScope {
-                val fMdns = async { ProtocolProbes.discoverMdns(emptyTargetSetForLarge, localIp) }
-                val fSsdp = async { ProtocolProbes.discoverSsdp(emptyTargetSetForLarge) }
-                val fWsdd = async { ProtocolProbes.discoverWsdd(emptyTargetSetForLarge) }
-                val fUbnt = async { ProtocolProbes.discoverUbnt(emptyList(), subnetBcast, emptyTargetSetForLarge) }
-                val fMndp = async { ProtocolProbes.discoverMndp(emptyTargetSetForLarge, subnetBcast) }
-                val fRoomba = async { ProtocolProbes.discoverRoomba(emptyTargetSetForLarge, subnetBcast) }
-                val fMiio = async { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) }
-                val fConsoles = async { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) }
-                val fSwitches = async { ProtocolProbes.discoverManagedSwitches(emptyTargetSetForLarge, subnetBcast) }
-                val fWave2 = async { Wave2Probes.discoverIotAndOtWave2(emptyTargetSetForLarge, subnetBcast) }
-                val fUpnpFwd = async { Wave2Probes.auditUpnpPortForwards(gatewayIp) }
+                // Wave 0a: High-value naming & infrastructure protocols (mDNS, SSDP, WSDD, UBNT, MNDP)
+                val fMdns = async { try { ProtocolProbes.discoverMdns(emptyTargetSetForLarge, localIp) } catch (_: Throwable) { emptyMap() } }
+                val fSsdp = async { try { ProtocolProbes.discoverSsdp(emptyTargetSetForLarge) } catch (_: Throwable) { emptyMap() } }
+                val fWsdd = async { try { ProtocolProbes.discoverWsdd(emptyTargetSetForLarge) } catch (_: Throwable) { emptyMap() } }
+                val fUbnt = async { try { ProtocolProbes.discoverUbnt(emptyList(), subnetBcast, emptyTargetSetForLarge) } catch (_: Throwable) { emptyMap() } }
+                val fMndp = async { try { ProtocolProbes.discoverMndp(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val rMdns = fMdns.await().filterKeys(targetFilter)
+                val rSsdp = fSsdp.await().filterKeys(targetFilter)
+                val rWsdd = fWsdd.await().filterKeys(targetFilter)
+                val rUbnt = fUbnt.await().filterKeys(targetFilter)
+                val rMndp = fMndp.await().filterKeys(targetFilter)
+
+                // Wave 0b: Smart Home, Consoles, Managed Switches, Wave-2 IoT/OT & UPnP IGD Auditor
+                onProgress(9, "Phase 1/4: Smart Home, Gaming, Switches & UPnP IGD discovery...")
+                val fRoomba = async { try { ProtocolProbes.discoverRoomba(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val fMiio = async { try { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val fConsoles = async { try { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val fSwitches = async { try { ProtocolProbes.discoverManagedSwitches(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val fWave2 = async { try { Wave2Probes.discoverIotAndOtWave2(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val fUpnpFwd = async { try { Wave2Probes.auditUpnpPortForwards(gatewayIp) } catch (_: Throwable) { emptyList() } }
                 PassiveDiscoveryBundle(
-                    mdns = fMdns.await().filterKeys(targetFilter),
-                    ssdp = fSsdp.await().filterKeys(targetFilter),
-                    wsdd = fWsdd.await().filterKeys(targetFilter),
-                    ubnt = fUbnt.await().filterKeys(targetFilter),
-                    mndp = fMndp.await().filterKeys(targetFilter),
+                    mdns = rMdns,
+                    ssdp = rSsdp,
+                    wsdd = rWsdd,
+                    ubnt = rUbnt,
+                    mndp = rMndp,
                     roomba = fRoomba.await().filterKeys(targetFilter),
                     miio = fMiio.await().filterKeys(targetFilter),
                     consoles = fConsoles.await().filterKeys(targetFilter),
@@ -251,7 +262,7 @@ class LanScanner(private val context: Context) {
             // Self-calibrated + 2nd-pass confirmed so empty IPs NEVER turn into ghost hosts!
             val isDirectLocalSubnet = localIp.isNotBlank() && targetFilter(localIp) && !isLargeSubnet && totalTargetCount <= 512
             if (isActive && isDirectLocalSubnet) {
-                val undetectedIps = chunks.flatten().filter { it !in hostMap }
+                val undetectedIps = chunks.flatten().filter { !hostMap.containsKey(it) }
                 if (undetectedIps.isNotEmpty()) {
                     onProgress(39, "Phase 2/4: Calibrated stealth-firewall sweep (${undetectedIps.size} quiet IPs)...")
                     val ehostUnreachCount = AtomicInteger(0)
@@ -296,7 +307,7 @@ class LanScanner(private val context: Context) {
                     val stealthCandidates = stealthResults.filter { it.first == "stealth" }.map { it.second }
                     var stealthChanged = false
                     for (h in tcpLate) {
-                        if (h.ip !in hostMap) {
+                        if (!hostMap.containsKey(h.ip)) {
                             hostMap[h.ip] = h
                             stealthChanged = true
                         }
@@ -335,7 +346,7 @@ class LanScanner(private val context: Context) {
                             }.awaitAll().filterNotNull()
                         }
                         for (h in confirmedStealth) {
-                            if (h.ip !in hostMap) {
+                            if (!hostMap.containsKey(h.ip)) {
                                 hostMap[h.ip] = h
                                 stealthChanged = true
                             }
@@ -381,43 +392,50 @@ class LanScanner(private val context: Context) {
                 }
             }
 
-            val p2Sem = Semaphore(24)
+            val p2Sem = Semaphore(20)
             val perHost = coroutineScope {
                 allHostIps.map { ip ->
                     async {
                         p2Sem.withPermit {
                             if (!isActive) return@withPermit null
-                            val baseHost = hostMap[ip]
-                            // If passive/turbo discovery didn't capture RTT/TTL yet, grab a quick 1-ping RTT/TTL
-                            var rtt = baseHost?.rttMs
-                            var ttl = baseHost?.ttl
-                            if (rtt == null && ip != localIp) {
-                                val pingStat = quickSinglePing(ip)
-                                if (pingStat != null) {
-                                    rtt = pingStat.first
-                                    ttl = pingStat.second
+                            try {
+                                val baseHost = hostMap[ip]
+                                // If passive/turbo discovery didn't capture RTT/TTL yet, grab a quick 1-ping RTT/TTL
+                                var rtt = baseHost?.rttMs
+                                var ttl = baseHost?.ttl
+                                if (rtt == null && ip != localIp) {
+                                    val pingStat = quickSinglePing(ip)
+                                    if (pingStat != null) {
+                                        rtt = pingStat.first
+                                        ttl = pingStat.second
+                                    }
                                 }
+                                val ptrs = linkedMapOf<String, List<String>>()
+                                for ((lbl, srv) in resolvers) {
+                                    val res = ProtocolProbes.probePtrUdp(ip, srv)
+                                    if (res.isNotEmpty()) ptrs[lbl] = res
+                                }
+                                if (ptrs.isEmpty()) {
+                                    try {
+                                        val hname = InetAddress.getByName(ip).canonicalHostName
+                                        if (hname != ip && hname.isNotBlank()) ptrs["sys"] = listOf(hname)
+                                    } catch (_: Exception) {}
+                                }
+                                val (nbNames, nbMac) = ProtocolProbes.probeNetbios(ip)
+                                val md = passiveResults.mdns[ip]
+                                val mdnsPtr = if (md?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
+                                val llmnrName = if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && md?.hostnames.isNullOrEmpty()) {
+                                    ProtocolProbes.probeLlmnrPtr(ip)
+                                } else ""
+                                val cast = ProtocolProbes.probeCast(ip)
+                                val snmp = ProtocolProbes.probeSnmp(ip)
+                                PerHostPhase2(ip, rtt, ttl, ptrs, nbNames, nbMac, mdnsPtr, llmnrName, cast, snmp)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                val baseHost = hostMap[ip]
+                                PerHostPhase2(ip, baseHost?.rttMs, baseHost?.ttl, emptyMap(), emptyList(), "", "", "", null, null)
                             }
-                            val ptrs = linkedMapOf<String, List<String>>()
-                            for ((lbl, srv) in resolvers) {
-                                val res = ProtocolProbes.probePtrUdp(ip, srv)
-                                if (res.isNotEmpty()) ptrs[lbl] = res
-                            }
-                            if (ptrs.isEmpty()) {
-                                try {
-                                    val hname = InetAddress.getByName(ip).canonicalHostName
-                                    if (hname != ip && hname.isNotBlank()) ptrs["sys"] = listOf(hname)
-                                } catch (_: Exception) {}
-                            }
-                            val (nbNames, nbMac) = ProtocolProbes.probeNetbios(ip)
-                            val md = passiveResults.mdns[ip]
-                            val mdnsPtr = if (md?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
-                            val llmnrName = if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && md?.hostnames.isNullOrEmpty()) {
-                                ProtocolProbes.probeLlmnrPtr(ip)
-                            } else ""
-                            val cast = ProtocolProbes.probeCast(ip)
-                            val snmp = ProtocolProbes.probeSnmp(ip)
-                            PerHostPhase2(ip, rtt, ttl, ptrs, nbNames, nbMac, mdnsPtr, llmnrName, cast, snmp)
                         }
                     }
                 }.awaitAll().filterNotNull()
@@ -552,7 +570,10 @@ class LanScanner(private val context: Context) {
             }
             onProgress(60, "Phase 4/4: Scanning ${portsToScan.size} ports & fingerprinting ${hostMap.size} hosts...")
             val fpDone = AtomicInteger(0)
-            val hostSem = Semaphore(10)
+            // Share ONE global socket budget across all hosts so Android's 64-thread Dispatchers.IO pool
+            // and Wi-Fi TX queue are never saturated (previously 10 hosts x 48 = 480 simultaneous sockets!).
+            val hostSem = Semaphore(6)
+            val globalPortSem = Semaphore(if (mode == ScanMode.DEEP) 64 else 48)
 
             coroutineScope {
                 hostIps.map { ip ->
@@ -560,7 +581,13 @@ class LanScanner(private val context: Context) {
                         hostSem.withPermit {
                             if (!isActive) return@withPermit
                             val base = hostMap[ip] ?: return@withPermit
-                            val updated = scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP, gatewayIp, knownDnsSet)
+                            val updated = try {
+                                scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP, gatewayIp, knownDnsSet, globalPortSem)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                base
+                            }
                             hostMap[ip] = updated
                             val c = fpDone.incrementAndGet()
                             onProgress(60 + (c * 38 / hostIps.size.coerceAtLeast(1)), "Phase 4/4: Fingerprinted $c/${hostIps.size} hosts...")
@@ -688,19 +715,25 @@ class LanScanner(private val context: Context) {
         } catch (_: Exception) {}
 
         // 2) Fast TCP connect probes covering servers, PCs, phones, IoT, printers, AV & cameras (open OR ECONNREFUSED => alive!)
+        // Short-circuit immediately on EHOSTUNREACH/NoRouteToHost so empty IPs don't flood 18 extra dead SYNs!
         for (port in STANDARD_DISCOVERY_PORTS) {
             val t0 = System.nanoTime()
             try {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress(ip, port), 240)
+                    s.connect(InetSocketAddress(ip, port), 260)
                     val ms = (System.nanoTime() - t0) / 1_000_000.0
                     return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:open", rttMs = ms)
                 }
             } catch (ce: ConnectException) {
-                if ("refused" in (ce.message ?: "").lowercase()) {
-                    val ms = (System.nanoTime() - t0) / 1_000_000.0
-                    return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:refused", rttMs = ms)
+                when (classifyConnectException(ce.message)) {
+                    "refused" -> {
+                        val ms = (System.nanoTime() - t0) / 1_000_000.0
+                        return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:refused", rttMs = ms)
+                    }
+                    "unreachable" -> return null
                 }
+            } catch (_: NoRouteToHostException) {
+                return null
             } catch (_: Exception) {}
         }
         return null
@@ -742,13 +775,14 @@ class LanScanner(private val context: Context) {
         ports: List<Int>,
         deep: Boolean,
         gatewayIp: String = "",
-        knownDnsServers: Set<String> = emptySet()
+        knownDnsServers: Set<String> = emptySet(),
+        sharedPortSem: Semaphore? = null
     ): HostRecord = coroutineScope {
         val openList = mutableListOf<Int>()
         val closed = AtomicInteger(0)
         val filtered = AtomicInteger(0)
-        val pSem = Semaphore(if (deep) 160 else 48)
-        val timeout = if (deep) 140 else 220
+        val pSem = sharedPortSem ?: Semaphore(if (deep) 96 else 36)
+        val timeout = if (deep) 160 else 380
 
         val hits = ports.map { port ->
             async(Dispatchers.IO) {
@@ -758,7 +792,7 @@ class LanScanner(private val context: Context) {
                         Socket().use { s -> s.connect(InetSocketAddress(host.ip, port), timeout) }
                         port
                     } catch (ce: ConnectException) {
-                        if ("refused" in (ce.message ?: "").lowercase()) closed.incrementAndGet() else filtered.incrementAndGet()
+                        if (classifyConnectException(ce.message) == "refused") closed.incrementAndGet() else filtered.incrementAndGet()
                         null
                     } catch (_: Exception) {
                         filtered.incrementAndGet()
@@ -773,7 +807,13 @@ class LanScanner(private val context: Context) {
 
         // Fingerprint open ports (plus RDP TLS cert CN extraction on 3389!)
         val services = openList.map { port ->
-            async(Dispatchers.IO) { fingerprintPort(host.ip, port) }
+            async(Dispatchers.IO) {
+                try {
+                    fingerprintPort(host.ip, port)
+                } catch (_: Throwable) {
+                    ServiceInfo(port = port, serviceName = portName(port))
+                }
+            }
         }.awaitAll()
 
         var harvestedMac = host.mac
