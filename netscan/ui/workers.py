@@ -1,4 +1,4 @@
-"""Background QThread workers so network scans and security audits never freeze the GUI."""
+"""Background QThread workers so network scans, diagnostics, and security audits never freeze the GUI."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from PySide6.QtCore import QThread, Signal
 
 from ..engine import NetworkScanner
 from ..models import HostRecord, ScanConfig
+from ..tools import run_ping_diagnostics
 from ..updater import check_latest_release
 
 
@@ -66,23 +67,6 @@ class DeepScanWorker(QThread):
             self.error.emit(str(e))
 
 
-class UpdateCheckWorker(QThread):
-    update_checked = Signal(dict, bool)  # info_dict, is_manual
-    check_failed = Signal(str, bool)     # error_msg, is_manual
-
-    def __init__(self, current_version: str, manual: bool = False, parent=None) -> None:
-        super().__init__(parent)
-        self.current_version = current_version
-        self.manual = manual
-
-    def run(self) -> None:
-        try:
-            info = check_latest_release(self.current_version, timeout=6.0)
-            self.update_checked.emit(info, self.manual)
-        except Exception as e:
-            self.check_failed.emit(str(e), self.manual)
-
-
 class SecurityAuditWorker(QThread):
     progress = Signal(int, str)
     finished_host = Signal(object, bool)
@@ -105,6 +89,19 @@ class SecurityAuditWorker(QThread):
             self.finished_host.emit(updated, self.scanner.cancelled)
         except Exception as e:
             self.error.emit(str(e))
+
+
+class PingWorker(QThread):
+    finished_ping = Signal(dict)
+
+    def __init__(self, ip: str, count: int = 5, parent=None) -> None:
+        super().__init__(parent)
+        self.ip = ip
+        self.count = count
+
+    def run(self) -> None:
+        result = run_ping_diagnostics(self.ip, count=self.count)
+        self.finished_ping.emit(result)
 
 
 class UpdateCheckWorker(QThread):

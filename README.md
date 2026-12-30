@@ -11,7 +11,7 @@
 A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `0.4.3` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `0.5.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -34,9 +34,14 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
   - **Enterprise, Databases & Game Servers:** MySQL/MariaDB version handshake, PostgreSQL, Elasticsearch, InfluxDB, Memcached, etcd, SMB/NFS/anonymous rsync, RTSP cameras, SIP VoIP, RDP/LDAPS/Kubernetes TLS inspection, **Valve `A2S_INFO`** (exact game, server name, live map & players), **Minecraft Java**, and TeamSpeak 3.
 - **17 Granular Device Categories + Unlimited Custom Categories:**
   - Built-in smart classification for **Routers & Gateways**, **Switches & Wi-Fi APs**, **DNS Servers** (AdGuard Home, Pi-hole, Technitium, Unbound), **Servers/VMs**, **NAS & Storage**, **PCs & Laptops**, **Phones & Tablets**, **TVs & Streaming**, **Audio & AV Receivers**, **Gaming Consoles**, **Cameras & Security**, **Smart Home & Hubs**, **Printers**, **3D Printers**, **VoIP & Intercoms**, **UPS/Solar/Sensors**, and **Uncategorized** — plus **user-created custom categories** and 1-click persistent MAC-keyed category overrides.
-- **Per-Network Memory & Intruder / Change Monitoring:**
+- **Per-Network Memory, Watch Mode & Intruder / Change Monitoring:**
   - Automatically remembers each scanned subnet (`range + gateway`) as an isolated baseline.
   - Highlights **NEW** (possible intruder), **CHANGED** (IP/MAC/name changes, `±ports`, or risk escalations), and **OFFLINE** devices with clean corner-patch triangles, frames, halo status dots, a Changes Banner, and 1-click **Accept Baseline**.
+  - **Scheduled Watch Mode (Desktop):** Auto-rescans every `2 / 5 / 15 / 30 min` with native desktop/tray notifications whenever new or changed hosts appear.
+  - **Subnet / VLAN Profiles (Desktop):** Save and switch between multiple named VLANs/subnets in one click.
+- **Sysadmin Quick Tools & Headless CLI Automation:**
+  - **1-Click Wake-on-LAN** (Desktop & Android), **inline 5× Ping Diagnostics** (RTT min/avg/max + loss %), SSH launcher, and full `1–65535` Deep Scan.
+  - **Headless CLI Mode (`--scan`, `--diff`, `--fail-on-changes`, `--fail-on-risk`, `--wol`):** Run LANsCAN from cron, systemd timers, SSH sessions, or monitoring scripts with zero GUI dependencies and JSON/CSV/Markdown/Table output.
 - **Context-Aware Security Auditing with Plain-English Explanations:**
   - Every security finding explains **What is going on**, **Why it matters**, and **What to do**, with smart device context (e.g., Denon/Marantz AVR LAN control `:23` and factory self-signed IoT certs are scored `LOW` with clear home-LAN guidance instead of false-alarm `HIGH`).
   - Includes **Firewall Posture**, **TLS Certificate Expiry Tracker**, unauthenticated service checks (Redis, Docker API, VNC, MQTT, Elasticsearch, Memcached, etcd, anonymous FTP/rsync, SMB guest shares), Nmap **NSE Security & Vulnerability Audits** (Desktop), duplicate MAC detection, and a **Missing-PTR DNS Fix Generator** (AdGuard Home YAML, `/etc/hosts` / Pi-hole, `dnsmasq`).
@@ -54,18 +59,18 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
 Download pre-built packages from the [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) page (includes `SHA256SUMS.txt`):
 
 ### Android (Phones & Tablets — Material 3)
-1. Download **`LANsCAN-0.4.3-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
-2. *(Google Play bundle `LANsCAN-0.4.3-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
+1. Download **`LANsCAN-0.5.0-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
+2. *(Google Play bundle `LANsCAN-0.5.0-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
 
 ### Windows 10 / 11 (x64 Installer `.exe`)
-1. Download **`LANsCAN-Setup-0.4.3-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
+1. Download **`LANsCAN-Setup-0.5.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
    - *(Note: Because the installer is currently unsigned, Windows SmartScreen may show "Windows protected your PC" — click **More info → Run anyway**.)*
 2. Works completely standalone out of the box (built-in Python TCP scanner, mDNS via `zeroconf`, multi-resolver DNS, NetBIOS, SNMP, IPP, TLS cert inspection, and IEEE OUI vendor lookup).
 3. *(Optional)* Install [Nmap](https://nmap.org/download.html#windows) if you also want Nmap NSE vulnerability auditing — LANsCAN detects `nmap.exe` automatically.
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 ```bash
-sudo pacman -U lanscan-0.4.3-1-any.pkg.tar.zst
+sudo pacman -U lanscan-0.5.0-1-any.pkg.tar.zst
 
 # Recommended optional discovery tools:
 sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
@@ -73,7 +78,7 @@ sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
 
 ### Debian / Ubuntu / Linux Mint / Pop!_OS
 ```bash
-sudo apt install ./lanscan_0.4.3_all.deb
+sudo apt install ./lanscan_0.5.0_all.deb
 
 # Recommended optional discovery tools:
 sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient nfs-common openssl
@@ -82,11 +87,11 @@ sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient n
 ### Fedora / RHEL / Rocky / AlmaLinux / openSUSE
 ```bash
 # Fedora / RHEL:
-sudo dnf install ./lanscan-0.4.3-1.*.noarch.rpm
+sudo dnf install ./lanscan-0.5.0-1.*.noarch.rpm
 sudo dnf install nmap arp-scan avahi-tools bind-utils samba-client nfs-utils openssl
 
 # openSUSE:
-sudo zypper install ./lanscan-0.4.3-1.*.noarch.rpm
+sudo zypper install ./lanscan-0.5.0-1.*.noarch.rpm
 ```
 
 ### Universal Linux Installer (Any Distro)
@@ -100,7 +105,7 @@ cd LundaaDK-LANsCAN
 ### Python (`pipx` / `pip`), Flatpak & AppImage
 ```bash
 # pipx:
-pipx install lanscan-0.4.3-py3-none-any.whl
+pipx install lanscan-0.5.0-py3-none-any.whl
 
 # Flatpak:
 flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.mrlundaa.LANsCAN.yml
@@ -109,10 +114,17 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.gi
 ./packaging/appimage/build_appimage.sh
 ```
 
-### Run Directly From Source & Run Tests
+### Run Directly From Source, Headless CLI & Tests
 ```bash
 ./netscan.sh
 ./netscan.sh --version
+
+# Headless CLI scan (auto-detect subnet, JSON export, exit 2 on intruders/changes):
+python3 main.py --scan auto --diff --fail-on-changes --format json --out scan.json
+
+# Fail on HIGH/CRITICAL security risks (exit 3) or send Wake-on-LAN:
+python3 main.py --scan 10.10.0.0/24 --mode quick --fail-on-risk high
+python3 main.py --wol AA:BB:CC:DD:EE:FF
 
 # Run Desktop automated unit tests:
 python3 -m unittest discover -s tests -v

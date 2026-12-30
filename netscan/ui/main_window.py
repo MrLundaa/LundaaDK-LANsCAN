@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStatusBar,
+    QSystemTrayIcon,
     QTableView,
     QTabWidget,
     QToolButton,
@@ -42,6 +43,7 @@ from ..exporters import export_csv, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import detect_interfaces
 from ..storage import StorageManager
+from ..tools import send_desktop_notification, send_wake_on_lan
 from .color_utils import (
     AccentIPDelegate,
     CategoryPillDelegate,
@@ -55,7 +57,7 @@ from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
-from .workers import DeepScanWorker, FullScanWorker, SecurityAuditWorker, UpdateCheckWorker
+from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
 
 
 COLUMNS = [
@@ -297,11 +299,23 @@ class MainWindow(QMainWindow):
         self._scan_worker: FullScanWorker | None = None
         self._deep_worker: DeepScanWorker | None = None
         self._audit_worker: SecurityAuditWorker | None = None
+        self._ping_worker: PingWorker | None = None
         self._update_worker: UpdateCheckWorker | None = None
         self._latest_update_info: dict | None = None
         self._cat_buttons: dict[str, QPushButton] = {}
         self._show_all_categories = False
         self._active_network_meta: dict | None = None
+        self._icon_path = icon_path
+        self._watch_interval_min: int = 0
+        self._last_alert_fingerprint: str = ""
+        self._watch_timer = QTimer(self)
+        self._watch_timer.timeout.connect(self._on_watch_tick)
+        self._tray_icon: QSystemTrayIcon | None = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray_icon = QSystemTrayIcon(self)
+            if icon_path and os.path.exists(icon_path):
+                self._tray_icon.setIcon(QIcon(icon_path))
+            self._tray_icon.setToolTip(f"{__app_name__} v{__version__}")
 
         self._build_ui()
         self._populate_interfaces()
@@ -334,6 +348,16 @@ class MainWindow(QMainWindow):
         self.target_edit.returnPressed.connect(self._on_scan_clicked)
         top_bar.addWidget(self.target_edit, 1)
 
+        self.profiles_btn = QToolButton()
+        self.profiles_btn.setText("Profiles ▾")
+        self.profiles_btn.setToolTip("Save or switch between Subnet / VLAN scan profiles")
+        self.profiles_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.profiles_btn.setMinimumHeight(28)
+        self._profiles_menu = QMenu(self.profiles_btn)
+        self.profiles_btn.setMenu(self._profiles_menu)
+        self._rebuild_profiles_menu()
+        top_bar.addWidget(self.profiles_btn)
+
         top_bar.addWidget(QLabel("<b>Mode:</b>"))
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("Full Smart Scan", "full")
@@ -364,6 +388,17 @@ class MainWindow(QMainWindow):
         )
         self.scan_btn.clicked.connect(self._on_scan_clicked)
         top_bar.addWidget(self.scan_btn)
+
+        self.watch_btn = QToolButton()
+        self.watch_btn.setText("Watch: Off ▾")
+        self.watch_btn.setToolTip("Auto-rescan on a schedule and send desktop notifications when new or changed devices appear")
+        self.watch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.watch_btn.setMinimumHeight(28)
+        watch_menu = QMenu(self.watch_btn)
+        for mins, lbl in ((0, "Off"), (2, "Every 2 min"), (5, "Every 5 min"), (15, "Every 15 min"), (30, "Every 30 min")):
+            watch_menu.addAction(lbl, lambda _=False, m=mins: self._set_watch_interval(m))
+        self.watch_btn.setMenu(watch_menu)
+        top_bar.addWidget(self.watch_btn)
 
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.VLine)
@@ -623,6 +658,8 @@ class MainWindow(QMainWindow):
         self.detail_panel.open_url_requested.connect(self._open_url)
         self.detail_panel.ssh_requested.connect(self._launch_ssh)
         self.detail_panel.ping_requested.connect(self._launch_ping)
+        self.detail_panel.ping_diag_requested.connect(self._start_ping_diagnostics)
+        self.detail_panel.wol_requested.connect(self._send_wol)
         self.detail_panel.deep_scan_requested.connect(self._start_deep_scan)
         self.detail_panel.security_audit_requested.connect(self._start_security_audit)
         self.detail_panel.copy_text_requested.connect(self._copy_to_clipboard)
@@ -848,6 +885,9 @@ class MainWindow(QMainWindow):
             has_changes = any(h.diff_status in ("new", "changed", "offline") for h in hosts)
             if not has_changes:
                 self.storage.touch_network_scan_time(target, gw)
+                self._last_alert_fingerprint = ""
+            elif self._watch_interval_min > 0:
+                self._notify_watch_changes(target, hosts)
         else:
             # First time scanning this network -> remember it as the baseline automatically!
             self._active_network_meta = self.storage.save_network_baseline(target, gw, hosts)
@@ -1402,7 +1442,10 @@ class MainWindow(QMainWindow):
                 a.triggered.connect(lambda _=False, u=url: self._open_url(u))
 
         menu.addAction(f"SSH in Konsole (:{h.ssh_port()})", lambda: self._launch_ssh(h))
-        menu.addAction("Ping in Konsole", lambda: self._launch_ping(h))
+        menu.addAction("Ping Diagnostics (5× Inline)", lambda: self._start_ping_diagnostics(h))
+        menu.addAction("Continuous Ping (Terminal)", lambda: self._launch_ping(h))
+        if h.mac:
+            menu.addAction(f"Wake-on-LAN ({h.mac})", lambda: self._send_wol(h))
         menu.addSeparator()
 
         deep_act = menu.addAction("Deep Scan This Host (All 1–65535)")
@@ -1466,6 +1509,163 @@ class MainWindow(QMainWindow):
             self._run_in_terminal(["ping", "-t", host.ip])
         else:
             self._run_in_terminal(["ping", host.ip])
+
+    def _start_ping_diagnostics(self, host: HostRecord) -> None:
+        if self._ping_worker and self._ping_worker.isRunning():
+            return
+        self.detail_panel.set_ping_busy(True)
+        self.status_bar.showMessage(f"Running 5× Ping diagnostics on {host.ip}...", 4000)
+        self._ping_worker = PingWorker(host.ip, count=5, parent=self)
+        self._ping_worker.finished_ping.connect(self._on_ping_diagnostics_done)
+        self._ping_worker.start()
+
+    def _on_ping_diagnostics_done(self, result: dict) -> None:
+        self.detail_panel.set_ping_busy(False)
+        ip = str(result.get("ip", ""))
+        summary = str(result.get("summary", ""))
+        ok = int(result.get("received", 0)) > 0
+        self.detail_panel.show_ping_result(ip, summary, ok)
+        self.status_bar.showMessage(f"Ping {ip}: {summary}", 6000)
+
+    def _send_wol(self, host: HostRecord) -> None:
+        if not host.mac:
+            QMessageBox.information(self, "Wake-on-LAN", f"No MAC address recorded for {host.ip}.")
+            return
+        try:
+            norm = send_wake_on_lan(host.mac)
+            self.status_bar.showMessage(f"Sent Wake-on-LAN magic packet to {host.display_name()} ({norm})", 5000)
+        except Exception as e:
+            QMessageBox.warning(self, "Wake-on-LAN Failed", str(e))
+
+    # ------------------------------------------------------------------
+    # Subnet / VLAN Profiles & Watch Auto-Rescan Mode
+    # ------------------------------------------------------------------
+    def _rebuild_profiles_menu(self) -> None:
+        self._profiles_menu.clear()
+        profs = self.storage.get_subnet_profiles()
+        if profs:
+            for p in profs:
+                lbl = f"{p['name']}  ({p['target_range']})"
+                self._profiles_menu.addAction(lbl, lambda _=False, prof=p: self._apply_subnet_profile(prof))
+            self._profiles_menu.addSeparator()
+        else:
+            empty_act = self._profiles_menu.addAction("No saved VLAN / Subnet profiles yet")
+            empty_act.setEnabled(False)
+            self._profiles_menu.addSeparator()
+
+        self._profiles_menu.addAction("+ Save Current Target as Profile...", self._on_save_subnet_profile)
+        if profs:
+            del_menu = self._profiles_menu.addMenu("Delete Profile")
+            for p in profs:
+                del_menu.addAction(p["name"], lambda _=False, pid=p["id"]: self._on_delete_subnet_profile(pid))
+
+    def _apply_subnet_profile(self, prof: dict[str, str]) -> None:
+        self.target_edit.setText(prof.get("target_range", ""))
+        mode = prof.get("mode", "full")
+        mi = self.mode_combo.findData(mode)
+        if mi >= 0:
+            self.mode_combo.setCurrentIndex(mi)
+        gw = prof.get("gateway_ip", "")
+        remembered = self.storage.get_network_baseline(prof.get("target_range", ""), gw)
+        if remembered:
+            meta, hosts = remembered
+            self._active_network_meta = meta
+            self.hosts = hosts
+            self.baseline_hosts = list(hosts)
+            self.baseline_id = meta.get("id")
+            self.table_model.set_hosts(self.hosts)
+            self._refresh_all_views()
+        self.status_bar.showMessage(f"Loaded profile '{prof['name']}' ({prof['target_range']})", 4000)
+
+    def _on_save_subnet_profile(self) -> None:
+        target = self.target_edit.text().strip()
+        if not target:
+            QMessageBox.warning(self, "Target Required", "Enter a target IP range or CIDR first.")
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Save Subnet / VLAN Profile",
+            f"Profile name for {target}:",
+            text=target,
+        )
+        if not ok or not name.strip():
+            return
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
+        mode = self.mode_combo.currentData() or "full"
+        self.storage.add_subnet_profile(name.strip(), target, gateway_ip=gw, mode=mode)
+        self._rebuild_profiles_menu()
+        self.status_bar.showMessage(f"Saved subnet profile '{name.strip()}' ({target})", 4000)
+
+    def _on_delete_subnet_profile(self, pid: str) -> None:
+        self.storage.delete_subnet_profile(pid)
+        self._rebuild_profiles_menu()
+        self.status_bar.showMessage("Deleted subnet profile.", 3000)
+
+    def _set_watch_interval(self, minutes: int) -> None:
+        self._watch_interval_min = max(0, int(minutes))
+        self.storage.settings["watch_interval_min"] = self._watch_interval_min
+        self.storage.save_settings()
+        if self._watch_interval_min > 0:
+            self._watch_timer.start(self._watch_interval_min * 60 * 1000)
+            self.watch_btn.setText(f"● Watch: {self._watch_interval_min}m ▾")
+            self.watch_btn.setStyleSheet(
+                "QToolButton { background-color: rgba(34, 197, 94, 42); border: 1px solid #22c55e; "
+                "font-weight: 700; border-radius: 5px; padding: 3px 8px; }"
+            )
+            if self._tray_icon:
+                self._tray_icon.show()
+            self.status_bar.showMessage(
+                f"Watch Mode active: rescanning every {self._watch_interval_min} min with desktop alerts.",
+                5000,
+            )
+        else:
+            self._watch_timer.stop()
+            self.watch_btn.setText("Watch: Off ▾")
+            self.watch_btn.setStyleSheet("")
+            if self._tray_icon:
+                self._tray_icon.hide()
+            self.status_bar.showMessage("Watch Mode disabled.", 3000)
+
+    def _on_watch_tick(self) -> None:
+        if self._scan_worker and self._scan_worker.isRunning():
+            return
+        if self.target_edit.text().strip():
+            self._on_scan_clicked()
+
+    def _notify_watch_changes(self, target: str, hosts: list[HostRecord]) -> None:
+        changed_rows = [
+            f"{h.ip}:{h.diff_status}:{h.diff_details}"
+            for h in hosts
+            if h.diff_status in ("new", "changed", "offline")
+        ]
+        fp = "|".join(sorted(changed_rows))
+        if not fp or fp == self._last_alert_fingerprint:
+            return
+        self._last_alert_fingerprint = fp
+
+        new_hosts = [h for h in hosts if h.diff_status == "new"]
+        chg_hosts = [h for h in hosts if h.diff_status == "changed"]
+        off_hosts = [h for h in hosts if h.diff_status == "offline"]
+        parts = []
+        if new_hosts:
+            parts.append(f"{len(new_hosts)} NEW ({', '.join(h.ip for h in new_hosts[:3])})")
+        if chg_hosts:
+            parts.append(f"{len(chg_hosts)} CHANGED")
+        if off_hosts:
+            parts.append(f"{len(off_hosts)} OFFLINE")
+        title = f"LANsCAN Watch Alert — {target}"
+        body = " · ".join(parts)
+        notified = False
+        if self._tray_icon and self._tray_icon.supportsMessages():
+            try:
+                self._tray_icon.show()
+                self._tray_icon.showMessage(title, body, QSystemTrayIcon.MessageIcon.Warning, 8000)
+                notified = True
+            except Exception:
+                notified = False
+        if not notified:
+            send_desktop_notification(title, body)
 
     def _run_in_terminal(self, cmd: list[str]) -> None:
         if sys.platform == "win32":
@@ -1567,8 +1767,12 @@ class MainWindow(QMainWindow):
         self.status_left.setText("   •   ".join(parts))
 
     def closeEvent(self, event) -> None:
-        for w in (self._scan_worker, self._deep_worker, self._audit_worker):
+        self._watch_timer.stop()
+        if self._tray_icon:
+            self._tray_icon.hide()
+        for w in (self._scan_worker, self._deep_worker, self._audit_worker, self._ping_worker):
             if w and w.isRunning():
-                w.cancel()
+                if hasattr(w, "cancel"):
+                    w.cancel()
                 w.wait(2000)
         super().closeEvent(event)

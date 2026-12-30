@@ -7,6 +7,23 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.5.0] - 2026-12-30
+
+### Added (Sysadmin Power Pack)
+- **Headless CLI & Automation Mode (`netscan/cli.py`):** Run LANsCAN without launching Qt/GUI over SSH, cron, systemd timers, or monitoring pipelines:
+  - `--scan <CIDR|range|auto>`, `--mode`, `--privileged`, `--format {table,json,csv,md}`, `--out <path>`, `--quiet`
+  - `--diff` (compare against remembered per-network baseline) & `--accept-baseline`
+  - `--fail-on-changes` (exit code `2` on `NEW`, `CHANGED`, or `OFFLINE` hosts) and `--fail-on-risk <level>` (exit code `3` on risk threshold violations)
+  - `--wol <MAC> [--broadcast <IP>]`, `--list-profiles`, and `--list-networks`
+- **Scheduled Watch Mode & Desktop Intruder Alerts (Desktop):** Auto-rescan every `2 / 5 / 15 / 30 min` from the top command bar with native tray / OS notifications (`QSystemTrayIcon` + Linux `notify-send` fallback) whenever new devices, changed ports/IPs/MACs, or offline hosts are detected.
+- **Saved Subnet / VLAN Profiles (Desktop):** Save named VLAN/subnet profiles (range, gateway, preferred scan mode) via the new `Profiles ▾` menu and switch between them in 1 click.
+- **Desktop Wake-on-LAN & Live Inline 5× Ping Diagnostics:** Added 1-click **Wake-on-LAN** (UDP magic packet) and inline **5× Ping Diagnostics** (min/avg/max RTT + packet loss banner) directly in the Host Inspector and right-click menu.
+
+### Improved & Fixed (Engineering Foundation)
+- **Automated Test Suites & CI Integration:** Added 25 Desktop Python `unittest` tests (`tests/`) and 10 Android JUnit tests (`android/app/src/test/`) covering all 17 categories, real-world LAN fixtures, raw printer port safety guardrails, context-aware risk scoring, per-network diffing, Wake-on-LAN, VLAN profiles, and CLI exit codes — all wired into GitHub Actions CI.
+- **Codebase Modularization:** Extracted `netscan/classifier.py` and `HostClassifier.kt` out of the scan engines, and split Android's monolithic `Screens.kt` into focused Compose files (`Screens.kt`, `HostDetailScreen.kt`, `HealthScreen.kt`, `SettingsScreen.kt`, `CategoryDialogs.kt`).
+- **Cast Smart-Display Classification Fix:** Included `cast_model` / `castModel` in the classification text blob on both Desktop and Android so Google Nest Hub & Lenovo Smart Clock devices discovered via Cast always classify cleanly as **Smart Home & Hubs**.
+
 ## [0.4.3] - 2026-12-30
 
 ### Improved (Android Identification Parity with Desktop)

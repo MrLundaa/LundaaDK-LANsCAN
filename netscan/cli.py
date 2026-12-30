@@ -1,0 +1,324 @@
+"""Headless CLI & automation runner for LANsCAN (zero GUI / Qt imports required)."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+from typing import Any
+
+from . import __app_name__, __author__, __license__, __version__
+from .engine import NetworkScanner
+from .exporters import export_csv, export_json, export_markdown
+from .models import CATEGORY_LABELS, RISK_ORDER, HostRecord, ScanConfig
+from .network_env import detect_interfaces
+from .storage import StorageManager
+from .tools import send_wake_on_lan
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="lanscan",
+        description=f"{__app_name__} v{__version__} — Multi-layer local network scanner & security auditor",
+    )
+    parser.add_argument(
+        "-V", "--version",
+        action="version",
+        version=f"{__app_name__} {__version__} by {__author__} ({__license__})",
+    )
+
+    cli = parser.add_argument_group("Headless CLI & Automation Mode (no GUI required)")
+    cli.add_argument(
+        "--scan",
+        metavar="TARGET",
+        help="Run headless scan on CIDR/range (e.g. 10.10.0.0/24, 10.10.0.1-254, or 'auto' to auto-detect subnet).",
+    )
+    cli.add_argument(
+        "--mode",
+        choices=("quick", "full", "aggressive", "audit", "deep"),
+        default="full",
+        help="Scan mode for --scan (default: full).",
+    )
+    cli.add_argument(
+        "--privileged",
+        action="store_true",
+        help="Enable privileged ARP/SYN/OS/UDP/DHCP/LLDP discovery (Linux root/pkexec).",
+    )
+    cli.add_argument(
+        "--format",
+        choices=("table", "json", "csv", "md"),
+        default="table",
+        help="Output format for --scan (default: table).",
+    )
+    cli.add_argument(
+        "--out",
+        metavar="PATH",
+        help="Write scan output to file path instead of stdout.",
+    )
+    cli.add_argument(
+        "--diff",
+        action="store_true",
+        help="Compare scan results against the remembered baseline for this network.",
+    )
+    cli.add_argument(
+        "--accept-baseline",
+        action="store_true",
+        help="Save scan results as the new trusted per-network baseline.",
+    )
+    cli.add_argument(
+        "--fail-on-changes",
+        action="store_true",
+        help="Exit with code 2 if NEW, CHANGED, or OFFLINE hosts are detected (implies --diff).",
+    )
+    cli.add_argument(
+        "--fail-on-risk",
+        choices=("low", "medium", "high", "critical"),
+        help="Exit with code 3 if any online host meets or exceeds this risk level.",
+    )
+    cli.add_argument(
+        "--wol",
+        metavar="MAC",
+        help="Send a Wake-on-LAN magic packet to the given MAC address and exit.",
+    )
+    cli.add_argument(
+        "--broadcast",
+        default="255.255.255.255",
+        help="Broadcast IP for --wol (default: 255.255.255.255).",
+    )
+    cli.add_argument(
+        "--list-profiles",
+        action="store_true",
+        help="List saved Subnet / VLAN profiles and exit.",
+    )
+    cli.add_argument(
+        "--list-networks",
+        action="store_true",
+        help="List remembered networks with baselines and exit.",
+    )
+    cli.add_argument(
+        "-q", "--quiet",
+        action="store_true",
+        help="Suppress progress messages on stderr.",
+    )
+    return parser
+
+
+def has_cli_action(args: argparse.Namespace) -> bool:
+    return bool(args.scan or args.wol or args.list_profiles or args.list_networks)
+
+
+def _format_table(hosts: list[HostRecord], storage: StorageManager) -> str:
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for h in hosts:
+        ports = ",".join(str(p) for p in h.open_ports_list()[:6])
+        if len(h.open_ports_list()) > 6:
+            ports += f"+{len(h.open_ports_list()) - 6}"
+        rows.append((
+            h.ip,
+            h.display_name()[:28],
+            storage.get_category_short_label(h.category)[:14],
+            (h.mac or "—")[:17],
+            (ports or "—")[:24],
+            h.risk_level.upper(),
+            h.diff_status.upper(),
+        ))
+
+    headers = ("IP", "NAME", "CATEGORY", "MAC", "PORTS", "RISK", "STATUS")
+    widths = [len(col) for col in headers]
+    for r in rows:
+        for i, val in enumerate(r):
+            widths[i] = max(widths[i], len(val))
+
+    def fmt_row(vals: tuple[str, ...]) -> str:
+        return "  ".join(v.ljust(widths[i]) for i, v in enumerate(vals))
+
+    lines = [fmt_row(headers), "  ".join("-" * w for w in widths)]
+    for r in rows:
+        lines.append(fmt_row(r))
+    return "\n".join(lines) + "\n"
+
+
+def _render_output(
+    hosts: list[HostRecord],
+    fmt: str,
+    storage: StorageManager,
+    target_range: str,
+    dns_servers: list[str],
+    out_path: str | None = None,
+) -> str:
+    all_cats = storage.get_all_categories()
+    if fmt == "table":
+        text = _format_table(hosts, storage)
+        if out_path:
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(text)
+        return text
+
+    if out_path:
+        dest = out_path
+        tmp_path = None
+    else:
+        fd, tmp_path = tempfile.mkstemp(prefix="lanscan_cli_", suffix=f".{fmt}")
+        os.close(fd)
+        dest = tmp_path
+
+    try:
+        if fmt == "json":
+            export_json(hosts, dest, meta={"target_range": target_range, "dns_servers": dns_servers})
+        elif fmt == "csv":
+            export_csv(hosts, dest, category_labels=dict(all_cats))
+        elif fmt == "md":
+            export_markdown(hosts, dest, target_range=target_range, dns_servers=dns_servers, categories=all_cats)
+        with open(dest, "r", encoding="utf-8") as f:
+            return f.read()
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def run_cli(args: argparse.Namespace) -> int:
+    storage = StorageManager()
+
+    if args.wol:
+        try:
+            norm = send_wake_on_lan(args.wol, broadcast_ip=args.broadcast)
+            print(f"Sent Wake-on-LAN magic packet to {norm} via {args.broadcast}:9")
+            return 0
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+
+    if args.list_profiles:
+        profs = storage.get_subnet_profiles()
+        if not profs:
+            print("No saved subnet/VLAN profiles.")
+            return 0
+        for p in profs:
+            gw = f" (GW {p['gateway_ip']})" if p.get("gateway_ip") else ""
+            print(f"- {p['name']}: {p['target_range']}{gw} [mode={p.get('mode', 'full')}]")
+        return 0
+
+    if args.list_networks:
+        nets = storage.list_remembered_networks()
+        if not nets:
+            print("No remembered network baselines yet.")
+            return 0
+        for n in nets:
+            print(
+                f"- {n.get('name') or n.get('target_range')}: {n.get('target_range')} "
+                f"({n.get('host_count', 0)} hosts, updated {n.get('last_updated', '')})"
+            )
+        return 0
+
+    # Resolve target & active interface metadata
+    ifaces = detect_interfaces()
+    active_iface = ifaces[0] if ifaces else None
+    target = (args.scan or "").strip()
+    if target.lower() == "auto":
+        if not active_iface:
+            print("Error: Could not auto-detect an active LAN interface.", file=sys.stderr)
+            return 1
+        target = active_iface.range_str
+
+    gw = active_iface.gateway if active_iface else ""
+    dns_servers = list(active_iface.dns_servers) if active_iface else []
+    cfg = ScanConfig(
+        target_range=target,
+        interface=active_iface.name if active_iface else "",
+        local_ip=active_iface.ip if active_iface else "",
+        local_mac=active_iface.mac if active_iface else "",
+        local_hostname=active_iface.local_hostname if active_iface else "",
+        gateway_ip=gw,
+        dns_servers=dns_servers,
+        dns_domain=active_iface.dns_domain if active_iface else "",
+        mode=args.mode,
+        privileged=bool(args.privileged or args.mode == "aggressive"),
+    )
+
+    def on_progress(pct: int, msg: str) -> None:
+        if not args.quiet:
+            print(f"[{pct:3d}%] {msg}", file=sys.stderr)
+
+    start = time.monotonic()
+    scanner = NetworkScanner()
+    try:
+        hosts = scanner.run_scan(cfg, on_progress=on_progress)
+    except Exception as e:
+        print(f"Scan failed: {e}", file=sys.stderr)
+        return 1
+    duration = time.monotonic() - start
+
+    storage.apply_annotations(hosts)
+    use_diff = bool(args.diff or args.fail_on_changes)
+    changes_found = False
+
+    if use_diff:
+        baseline = storage.get_network_baseline(target, gw)
+        if baseline:
+            _, base_hosts = baseline
+            hosts = storage.compute_diff(hosts, base_hosts)
+            changes_found = any(h.diff_status in ("new", "changed", "offline") for h in hosts)
+            if not changes_found:
+                storage.touch_network_scan_time(target, gw)
+        elif not args.quiet:
+            print(f"Note: No existing baseline found for {target}; saving initial baseline.", file=sys.stderr)
+            storage.save_network_baseline(target, gw, hosts)
+
+    if args.accept_baseline:
+        active_hosts = [h for h in hosts if h.diff_status != "offline"]
+        storage.save_network_baseline(target, gw, active_hosts)
+        if not args.quiet:
+            print(f"Saved trusted baseline for {target} ({len(active_hosts)} hosts).", file=sys.stderr)
+
+    storage.save_scan_snapshot(
+        target_range=target,
+        mode=args.mode,
+        duration_sec=duration,
+        hosts=hosts,
+        dns_servers=dns_servers,
+    )
+
+    rendered = _render_output(
+        hosts=hosts,
+        fmt=args.format,
+        storage=storage,
+        target_range=target,
+        dns_servers=dns_servers,
+        out_path=args.out,
+    )
+    if args.out:
+        if not args.quiet:
+            print(f"Wrote {len(hosts)} host(s) to {args.out} ({duration:.1f}s).", file=sys.stderr)
+    else:
+        sys.stdout.write(rendered)
+
+    if args.fail_on_changes and changes_found:
+        if not args.quiet:
+            new_c = sum(1 for h in hosts if h.diff_status == "new")
+            chg_c = sum(1 for h in hosts if h.diff_status == "changed")
+            off_c = sum(1 for h in hosts if h.diff_status == "offline")
+            print(f"ALERT: Network changes detected (new={new_c}, changed={chg_c}, offline={off_c}).", file=sys.stderr)
+        return 2
+
+    if args.fail_on_risk:
+        thresh = RISK_ORDER.get(args.fail_on_risk, 3)
+        violators = [
+            h for h in hosts
+            if h.diff_status != "offline" and RISK_ORDER.get(h.risk_level, 0) >= thresh
+        ]
+        if violators:
+            if not args.quiet:
+                print(
+                    f"ALERT: {len(violators)} host(s) met or exceeded risk threshold '{args.fail_on_risk}'.",
+                    file=sys.stderr,
+                )
+            return 3
+
+    return 0

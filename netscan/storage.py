@@ -79,6 +79,8 @@ class StorageManager:
             "max_history": 40,
             "check_updates_on_startup": True,
             "skipped_update_version": "",
+            "subnet_profiles": [],         # list of {"id": "...", "name": "...", "target_range": "...", "gateway_ip": "...", "mode": "full"}
+            "watch_interval_min": 0,       # 0 = Off, else rescan interval in minutes
         }
         if os.path.exists(SETTINGS_PATH):
             try:
@@ -92,6 +94,13 @@ class StorageManager:
                     defaults["custom_categories"] = [
                         c for c in custom_cats
                         if isinstance(c, dict) and c.get("id") and c.get("label")
+                    ]
+                    profiles = loaded.get("subnet_profiles", [])
+                    if not isinstance(profiles, list):
+                        profiles = []
+                    defaults["subnet_profiles"] = [
+                        p for p in profiles
+                        if isinstance(p, dict) and p.get("id") and p.get("name") and p.get("target_range")
                     ]
                     defaults["colors"] = _merge_colors(loaded.get("colors"), defaults["custom_categories"])
             except Exception:
@@ -174,6 +183,48 @@ class StorageManager:
                 changed = True
         if changed:
             self.save_annotations()
+
+    # ------------------------------------------------------------------
+    # Saved Subnet / VLAN Profiles (CRUD)
+    # ------------------------------------------------------------------
+    def get_subnet_profiles(self) -> list[dict[str, str]]:
+        return list(self.settings.get("subnet_profiles", []))
+
+    def add_subnet_profile(
+        self,
+        name: str,
+        target_range: str,
+        gateway_ip: str = "",
+        mode: str = "full",
+    ) -> dict[str, str]:
+        lbl = name.strip()
+        rng = target_range.strip()
+        if not lbl or not rng:
+            raise ValueError("Profile name and target range are required")
+        slug = re.sub(r"[^a-z0-9]+", "_", lbl.lower()).strip("_") or "subnet"
+        existing = {p["id"] for p in self.get_subnet_profiles()}
+        pid = f"prof_{slug}"
+        n = 2
+        while pid in existing:
+            pid = f"prof_{slug}_{n}"
+            n += 1
+        entry = {
+            "id": pid,
+            "name": lbl,
+            "target_range": rng,
+            "gateway_ip": (gateway_ip or "").strip(),
+            "mode": mode if mode in ("quick", "full", "aggressive", "audit", "deep") else "full",
+        }
+        profs = self.get_subnet_profiles()
+        profs.append(entry)
+        self.settings["subnet_profiles"] = profs
+        self.save_settings()
+        return entry
+
+    def delete_subnet_profile(self, pid: str) -> None:
+        profs = [p for p in self.get_subnet_profiles() if p.get("id") != pid]
+        self.settings["subnet_profiles"] = profs
+        self.save_settings()
 
     def get_all_categories(self) -> list[tuple[str, str]]:
         """Built-in categories (with Unknown last) + user custom categories."""

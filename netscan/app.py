@@ -1,12 +1,12 @@
-"""Universal application entrypoint for LANsCAN (supports source checkout, pip/wheel, deb, rpm, Arch, Flatpak, AppImage)."""
+"""Universal application entrypoint for LANsCAN (GUI + Headless CLI mode)."""
 
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 
-from . import __app_name__, __author__, __license__, __version__
+from . import __app_name__, __version__
+from .cli import build_arg_parser, has_cli_action, run_cli
 
 
 def find_icon_path() -> str:
@@ -28,16 +28,11 @@ def find_icon_path() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="lanscan",
-        description=f"{__app_name__} v{__version__} — Multi-layer local network scanner & security auditor",
-    )
-    parser.add_argument(
-        "-V", "--version",
-        action="version",
-        version=f"{__app_name__} {__version__} by {__author__} ({__license__})",
-    )
-    parser.parse_args(argv)
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if has_cli_action(args):
+        return run_cli(args)
 
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication

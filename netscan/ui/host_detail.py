@@ -112,6 +112,8 @@ class HostDetailPanel(QWidget):
     open_url_requested = Signal(str)
     ssh_requested = Signal(object)
     ping_requested = Signal(object)
+    ping_diag_requested = Signal(object)
+    wol_requested = Signal(object)
     deep_scan_requested = Signal(object)
     security_audit_requested = Signal(object)
     copy_text_requested = Signal(str, str)
@@ -238,8 +240,12 @@ class HostDetailPanel(QWidget):
         self.web_btn.clicked.connect(self._on_web_clicked)
         self.ssh_btn = QPushButton("SSH (Terminal)" if sys.platform == "win32" else "SSH (Konsole)")
         self.ssh_btn.clicked.connect(lambda: self._host and self.ssh_requested.emit(self._host))
-        self.ping_btn = QPushButton("Ping")
-        self.ping_btn.clicked.connect(lambda: self._host and self.ping_requested.emit(self._host))
+        self.ping_btn = QPushButton("Ping (5×)")
+        self.ping_btn.setToolTip("Run live 5-packet ICMP Ping diagnostics inline (right-click host for continuous terminal ping)")
+        self.ping_btn.clicked.connect(lambda: self._host and self.ping_diag_requested.emit(self._host))
+        self.wol_btn = QPushButton("Wake-on-LAN")
+        self.wol_btn.setToolTip("Broadcast a Wake-on-LAN magic packet (UDP :9) to this device's MAC address")
+        self.wol_btn.clicked.connect(lambda: self._host and self.wol_requested.emit(self._host))
         self.deep_btn = QPushButton("Deep Scan (1–65535)")
         self.deep_btn.clicked.connect(lambda: self._host and self.deep_scan_requested.emit(self._host))
         self.audit_btn = QPushButton("Security Audit (NSE)")
@@ -254,12 +260,16 @@ class HostDetailPanel(QWidget):
         act_grid.addWidget(self.deep_btn, 1, 0)
         act_grid.addWidget(self.audit_btn, 1, 1)
         act_grid.addWidget(self.ping_btn, 2, 0)
-        copy_row = QHBoxLayout()
-        copy_row.setSpacing(4)
-        copy_row.addWidget(self.copy_ip_btn)
-        copy_row.addWidget(self.copy_mac_btn)
-        act_grid.addLayout(copy_row, 2, 1)
+        act_grid.addWidget(self.wol_btn, 2, 1)
+        act_grid.addWidget(self.copy_ip_btn, 3, 0)
+        act_grid.addWidget(self.copy_mac_btn, 3, 1)
         body_lay.addWidget(actions_frame)
+
+        self.ping_result_banner = QLabel()
+        self.ping_result_banner.setWordWrap(True)
+        self.ping_result_banner.setVisible(False)
+        self.ping_result_banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body_lay.addWidget(self.ping_result_banner)
 
         # 3) Discovery Evidence Badges + DNS Warning
         disc_box = QFrame()
@@ -401,6 +411,18 @@ class HostDetailPanel(QWidget):
         self.audit_btn.setEnabled(active and not deep_busy and not audit_busy)
         self.audit_btn.setText("Auditing (NSE)..." if audit_busy else "Security Audit (NSE)")
 
+    def set_ping_busy(self, busy: bool) -> None:
+        self.ping_btn.setEnabled(not busy)
+        self.ping_btn.setText("Pinging (5×)..." if busy else "Ping (5×)")
+
+    def show_ping_result(self, ip: str, summary: str, ok: bool) -> None:
+        if not self._host or self._host.ip != ip:
+            return
+        accent = "#22c55e" if ok else "#ef4444"
+        self.ping_result_banner.setText(f"<b>Ping ({ip}):</b> {html.escape(summary)}")
+        self.ping_result_banner.setStyleSheet(pill_stylesheet(accent, subtle=True))
+        self.ping_result_banner.setVisible(True)
+
     def focus_notes_tab(self) -> None:
         self.tabs.setCurrentIndex(3)
         self.label_edit.setFocus()
@@ -492,9 +514,12 @@ class HostDetailPanel(QWidget):
         self.ssh_btn.setEnabled(online)
         self.ssh_btn.setText(f"SSH (:{host.ssh_port()})" if host.has_ssh() else "SSH (Try :22)")
         self.ping_btn.setEnabled(True)
+        self.ping_btn.setText("Ping (5×)")
+        self.wol_btn.setEnabled(bool(host.mac))
         self.deep_btn.setEnabled(online)
         self.audit_btn.setEnabled(online)
         self.copy_mac_btn.setEnabled(bool(host.mac))
+        self.ping_result_banner.setVisible(False)
 
         # Discovery Pills
         while self.pills_flow.count():
