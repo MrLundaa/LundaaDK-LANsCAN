@@ -216,6 +216,14 @@ object HostClassifier {
                 (h.castName.isNotBlank() || h.castModel.isNotBlank() || 8008 in openPorts || 8009 in openPorts || 9000 in openPorts)
             )
         val isDropbearNetDev = isDropbearNetDevPre
+        val gameServerPorts = setOf(7777, 25565, 25566, 25575, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30120, 30814)
+        val hasGamePanel = effectiveHints.any { hint ->
+            val hl = hint.lowercase()
+            listOf("pterodactyl", "pelican game", "cubecoders amp", "crafty controller", "mcsmanager", "pufferpanel", "fivem").any { it in hl }
+        }
+        val isDedicatedGameServer = (h.gameServer.isNotBlank() && "teamspeak" !in h.gameServer.lowercase()) ||
+            hasGamePanel ||
+            openPorts.any { it in gameServerPorts }
 
         val category = when {
             "onvif" in blob || h.rtspInfo.isNotBlank() || 554 in openPorts || 8554 in openPorts || 37777 in openPorts ||
@@ -260,6 +268,7 @@ object HostClassifier {
             h.probeMethod == "local" || 62078 in openPorts || "_apple-mobdev2" in mdnsL ||
                 listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android").any { it in blob } ||
                 hasWord(blob, "phone", "tablet") -> DeviceCategory.MOBILE
+            isDedicatedGameServer -> DeviceCategory.GAME_SERVER
             h.cockpitHostname.isNotBlank() || hasMail || h.dbInfo.isNotEmpty() || h.gameServer.isNotBlank() ||
                 8006 in openPorts || 8007 in openPorts || 22 in openPorts || effectiveHints.isNotEmpty() || isDashboard ||
                 listOf("proxmox", "vmware", "qemu", "raspberry pi", "supermicro").any { it in vendorL } -> DeviceCategory.SERVER
@@ -326,6 +335,23 @@ object HostClassifier {
 
         // Context-Aware Security Risk Evaluation with Plain-English Explanations
         val findings = extraFindings.toMutableList()
+        if (isDedicatedGameServer) {
+            val gamesLabel = h.gameServer.ifBlank { "Dedicated Game Server" }
+            val firstGamePort = openPorts.firstOrNull { it in gameServerPorts }
+                ?: Regex(":(\\d{4,5})").find(h.gameServer)?.groupValues?.get(1)?.toIntOrNull()
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Game Server / Policy",
+                    title = "Dedicated game server detected ($gamesLabel)",
+                    detail = "Active multiplayer game server listening on this host.",
+                    port = firstGamePort,
+                    explanation = "This host is actively running a dedicated multiplayer game server ($gamesLabel). While expected in a homelab, unauthorized game servers on corporate or shared networks are a common form of shadow IT.",
+                    impact = "Game servers consume continuous bandwidth, expose additional UDP/TCP attack surface (RCON/query amplification/unpatched mods), and frequently violate company IT policies if hosted without permission.",
+                    recommendation = "Verify this game server is authorized on your network. If hosted intentionally, keep the server and mods patched, restrict RCON to localhost/VPN, and isolate game servers on a separate VLAN/DMZ."
+                )
+            )
+        }
         if (23 in openPorts) {
             if (isAvr) {
                 val brand = avrBrand.ifBlank { "AV Receiver" }

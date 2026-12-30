@@ -363,6 +363,17 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         and not is_multi_app_dashboard
     )
 
+    # Universal Dedicated Game Server & Game Panel detection
+    gs_type_l = str((host.game_server or {}).get("type", "")).lower()
+    has_game_panel = any(
+        k in " ".join(effective_hints).lower()
+        for k in ("pterodactyl", "pelican game", "cubecoders amp", "crafty controller", "mcsmanager", "pufferpanel", "fivem")
+    )
+    is_dedicated_game_server = (
+        (host.game_server is not None and "teamspeak" not in gs_type_l)
+        or has_game_panel
+        or bool(open_ports & {7777, 25565, 25566, 25575, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30120, 30814})
+    )
     if (
         (host.wsdd and host.wsdd.get("onvif"))
         or (host.rtsp_sip and host.rtsp_sip.get("rtsp"))
@@ -490,6 +501,8 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         or any(k in vendor_l for k in ("oneplus", "xiaomi", "oppo", "vivo ", "huawei", "motorola", "nothing technology", "fairphone"))
     ):
         detected_cat = "mobile"
+    elif is_dedicated_game_server:
+        detected_cat = "game_server"
     elif (
         any(k in vendor_l for k in ("proxmox", "vmware", "qemu", "xen", "supermicro", "raspberry pi", "dell emc", "hewlett packard enterprise"))
         or host.cockpit is not None
@@ -502,7 +515,7 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         or (22 in open_ports and len(open_ports) >= 2)
         or any(
             p in open_ports
-            for p in (25, 3306, 5432, 6379, 8000, 8080, 8090, 8840, 9000, 9090, 9091, 11434, 26000, 27015, 27016, 27017, 27019, 28016)
+            for p in (25, 3306, 5432, 6379, 8000, 8080, 8090, 8840, 9000, 9090, 9091, 11434, 26000)
         )
     ):
         detected_cat = "server"
@@ -551,11 +564,19 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         parts.append(f"ONVIF {host.wsdd.get('model') or 'Camera'}")
     if host.game_server:
         gs = host.game_server
-        gs_str = gs.get("game") or gs.get("type", "Game Server")
-        if gs.get("map"):
-            gs_str += f" ({gs['map']}" + (f", {gs['players']})" if gs.get("players") else ")")
-        elif gs.get("players"):
-            gs_str += f" ({gs['players']})"
+        srv_list = gs.get("servers") or []
+        if len(srv_list) > 1:
+            gs_str = "Game Servers: " + ", ".join(
+                f"{x.get('game', 'Game')} (:{x.get('port', '')})" for x in srv_list[:4]
+            )
+            if len(srv_list) > 4:
+                gs_str += f" +{len(srv_list) - 4}"
+        else:
+            gs_str = gs.get("game") or gs.get("type", "Game Server")
+            if gs.get("map"):
+                gs_str += f" ({gs['map']}" + (f", {gs['players']})" if gs.get("players") else ")")
+            elif gs.get("players"):
+                gs_str += f" ({gs['players']})"
         parts.append(gs_str)
     if host.db_info:
         db_str = ", ".join(f"{d['engine']} {d.get('version', '')}".strip() for d in host.db_info[:2])
@@ -629,6 +650,8 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             break
     if ssdp_friendly and not parts:
         parts.append(ssdp_friendly[0][:50])
+    if "nest labs" in vendor_l and not open_ports and not parts:
+        parts.append("Nest Labs (Cloud-only Camera / Protect / Thermostat)")
     if not host.alive_probe and host.mac:
         parts.append("ICMP blocked (ARP only)")
 

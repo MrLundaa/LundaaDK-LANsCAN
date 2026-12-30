@@ -172,6 +172,40 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
     open_ports = {s.port for s in host.services}
     ctx = _detect_device_context(host)
 
+    # Game Server Shadow-IT / Policy Advisory (useful on corporate / shared LANs)
+    gs = host.game_server or {}
+    gs_type_l = str(gs.get("type", "")).lower()
+    game_ports_found = sorted(open_ports & {7777, 25565, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082})
+    if (gs and "teamspeak" not in gs_type_l) or game_ports_found:
+        srv_list = gs.get("servers") or []
+        if srv_list:
+            games_label = ", ".join(str(x.get("game") or "Game") for x in srv_list[:4])
+            ports_list = sorted({int(x["port"]) for x in srv_list if x.get("port")})
+        else:
+            games_label = str(gs.get("game") or "Dedicated Game Server")
+            ports_list = list(gs.get("ports") or ([gs["port"]] if gs.get("port") else game_ports_found))
+        first_port = ports_list[0] if ports_list else None
+        ports_str = ", ".join(str(p) for p in ports_list) if ports_list else "UDP/TCP"
+        add(
+            "low",
+            "Game Server / Policy",
+            f"Dedicated game server detected ({games_label})",
+            f"Active multiplayer game server(s) listening on port(s) {ports_str}.",
+            first_port,
+            explanation=(
+                f"This host is running a dedicated multiplayer game server ({games_label}) on port(s) {ports_str}. "
+                "While normal in a homelab, unauthorized game servers on corporate or shared networks are a common form of shadow IT."
+            ),
+            impact=(
+                "Dedicated game servers consume continuous bandwidth, expose additional UDP/TCP attack surface (RCON/query amplification/unpatched mods), "
+                "and often violate organizational network policies if hosted without approval."
+            ),
+            recommendation=(
+                "Verify this game server is authorized on your network. If hosted intentionally, keep the server & mods patched, "
+                "disable unused RCON ports or bind them to localhost, and isolate game hosts on a dedicated VLAN/DMZ."
+            ),
+        )
+
     # 1) Plaintext / legacy risky ports
     if 23 in open_ports:
         if ctx["is_avr"]:

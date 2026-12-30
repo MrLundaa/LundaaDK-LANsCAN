@@ -6,12 +6,13 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 
-# Device categories (17 granular built-in categories, ordered for display & reports)
+# Device categories (18 granular built-in categories, ordered for display & reports)
 CATEGORIES = [
     ("router_gw", "Routers & Gateways"),
     ("switch_ap", "Switches & Wi-Fi APs"),
     ("dns_server", "DNS Servers"),
     ("server", "Servers, VMs & Containers"),
+    ("game_server", "Game Servers"),
     ("storage", "NAS & Storage"),
     ("workstation", "PCs & Laptops"),
     ("mobile", "Phones & Tablets"),
@@ -34,6 +35,7 @@ CATEGORY_SHORT_LABELS: dict[str, str] = {
     "switch_ap": "Switches/APs",
     "dns_server": "DNS Servers",
     "server": "Servers/VMs",
+    "game_server": "Game Servers",
     "storage": "NAS/Storage",
     "workstation": "PCs/Laptops",
     "mobile": "Phones/Tablets",
@@ -117,6 +119,7 @@ DEFAULT_COLORS: dict[str, dict[str, str]] = {
         "switch_ap": "#0ea5e9",    # Sky blue
         "dns_server": "#0284c7",   # Deep cyan-blue
         "server": "#8b5cf6",       # Purple
+        "game_server": "#d946ef",  # Vivid Fuchsia
         "storage": "#f59e0b",      # Amber
         "workstation": "#ec4899",  # Pink
         "mobile": "#f43f5e",       # Rose

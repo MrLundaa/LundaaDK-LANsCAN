@@ -62,11 +62,15 @@ def find_nmap_bin() -> str:
 from .probes_extra import (
     discover_mndp,
     discover_wsdd,
+    merge_game_server_entries,
     probe_airplay,
+    probe_assetto_corsa,
     probe_denon_avr,
     probe_dns_version,
     probe_elasticsearch,
     probe_etcd,
+    probe_fivem,
+    probe_game_servers_udp,
     probe_hue_bridge,
     probe_influxdb,
     probe_memcached,
@@ -78,6 +82,7 @@ from .probes_extra import (
     probe_rsync,
     probe_rtsp,
     probe_samsung_tv,
+    probe_satisfactory,
     probe_sip,
     probe_sonos,
     probe_teamspeak,
@@ -99,11 +104,11 @@ HOMELAB_PORTS = sorted(set([
     5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467, 6680, 6767,
     6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878, 8000, 8001, 8002,
     8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088, 8090, 8095, 8096,
-    8112, 8123, 8181, 8188, 8200, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
+    8112, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
     8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117, 9200, 9443, 9696,
     9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672, 16000, 16509, 19999,
-    21115, 21116, 25565, 26000, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30033,
-    32400, 32469, 37777, 49152, 50000, 60128, 62078, 64738,
+    21115, 21116, 25565, 25566, 25575, 26000, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30033,
+    30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 60128, 62078, 64738,
 ]))
 
 TLS_LIKELY_PORTS = {443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250}
@@ -208,6 +213,15 @@ APP_SIGNATURES: list[tuple[str, str]] = [
     (r"Headscale", "Headscale"),
     (r"WordPress", "WordPress"),
     (r"Ghost", "Ghost"),
+    (r"Pterodactyl", "Pterodactyl Game Panel"),
+    (r"Pelican Panel", "Pelican Game Panel"),
+    (r"CubeCoders|AMP Instance Manager", "CubeCoders AMP"),
+    (r"Crafty Controller", "Crafty Controller"),
+    (r"MCSManager", "MCSManager"),
+    (r"PufferPanel", "PufferPanel"),
+    (r"FiveM|FXServer|Cfx\.re", "FiveM / FXServer"),
+    (r"Foundry Virtual Tabletop|Foundry VTT", "Foundry VTT"),
+    (r"Dynmap|BlueMap", "Minecraft Map Server"),
     (r"CUPS", "CUPS Print Server"),
     (r"Embedded Web Server|HP LaserJet|Brother|Epson|Canon", "Printer Web UI"),
 ]
@@ -1253,17 +1267,54 @@ class NetworkScanner:
                 if s.port == 3389 and not s.tls:
                     s.tls = probe_tls_detailed(host.ip, 3389)
 
-        # Live Game & Voice Server queries (Valve A2S_INFO, Minecraft, TeamSpeak)
+        # Universal Multi-Protocol Game & Voice Server Discovery (zero root required):
+        # 1) Single-socket UDP sweep: Valve/Steam A2S (hundreds of games + dynamic open_port ± 1),
+        #    Minecraft Bedrock/RakNet (:19132/:19133), Quake 3/id Tech/CoD/Xonotic (:26000/:27960/:28960), GameSpy1
+        # 2) Protocol-verified TCP/HTTP probes: Minecraft Java (:25565–:25570), FiveM/RedM (:30120),
+        #    Satisfactory 1.0+ API (:7777), Assetto Corsa (:8081), Rust RCON (:28016/:28082), TeamSpeak 3 (:10011)
         if not self.cancelled:
-            a2s_ports = [p for p in (27015, 27016, 27017, 27018, 27019, 27020, 28015, 28016) if p in open_set]
-            if a2s_ports and host.category not in ("router_gw", "switch_ap"):
-                gs = probe_valve_a2s(host.ip, a2s_ports)
-                if gs:
-                    host.game_server = gs
-            if not host.game_server and 25565 in open_set:
-                host.game_server = probe_minecraft(host.ip, 25565)
-            if not host.game_server and 10011 in open_set and host.category not in ("smarthome", "audio_av", "tv_streaming"):
-                host.game_server = probe_teamspeak(host.ip, 10011)
+            skip_game_cats = {"router_gw", "switch_ap", "smarthome", "audio_av", "tv_streaming", "printer", "printer_3d", "camera_sec", "voip_comm", "power_iot", "mobile"}
+            if host.category not in skip_game_cats:
+                game_entries: list[dict[str, Any]] = []
+                # Dynamically include any open TCP ports in common game ranges (+ port±1 for query offset!)
+                dyn_udp_ports: list[int] = []
+                for p in sorted(open_set):
+                    if 2300 <= p <= 35000 and p not in (3000, 3128, 3260, 3306, 3389, 5432, 5900, 6379, 8000, 8006, 8008, 8009, 8080, 8090, 8123, 8443, 9000, 9090, 9091, 9200, 10001, 11434, 19999, 32400):
+                        dyn_udp_ports.extend([p, p + 1])
+                udp_gs = probe_game_servers_udp(host.ip, extra_ports=dyn_udp_ports[:16])
+                if udp_gs:
+                    game_entries.extend(udp_gs.get("servers") or [udp_gs])
+
+                for mc_port in sorted(open_set & {25565, 25566, 25567, 25568, 25569, 25570}):
+                    mc = probe_minecraft(host.ip, mc_port)
+                    if mc:
+                        game_entries.append(mc)
+
+                if 30120 in open_set:
+                    fm = probe_fivem(host.ip, 30120)
+                    if fm:
+                        game_entries.append(fm)
+
+                if 7777 in open_set and not any(e.get("port") == 7777 for e in game_entries):
+                    stf = probe_satisfactory(host.ip, 7777)
+                    if stf:
+                        game_entries.append(stf)
+                    else:
+                        game_entries.append({"type": "Dedicated Game Server", "port": 7777, "game": "Unreal / Game Server (:7777)", "name": "Game Server (:7777)"})
+
+                if 8081 in open_set:
+                    ac = probe_assetto_corsa(host.ip, 8081)
+                    if ac:
+                        game_entries.append(ac)
+
+                if (28016 in open_set or 28082 in open_set) and not any("rust" in str(e.get("game", "")).lower() for e in game_entries):
+                    rport = 28016 if 28016 in open_set else 28082
+                    game_entries.append({"type": "Rust Server", "port": rport, "game": "Rust Dedicated Server", "name": "Rust Server"})
+
+                if game_entries:
+                    host.game_server = merge_game_server_entries(game_entries)
+                elif 10011 in open_set:
+                    host.game_server = probe_teamspeak(host.ip, 10011)
 
         # Unauthenticated high-risk service checks (Redis, Docker, VNC, MQTT, FTP)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []

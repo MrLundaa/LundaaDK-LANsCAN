@@ -469,45 +469,332 @@ def _read_cstr(data: bytes, pos: int) -> tuple[str, int]:
     return data[pos:nul].decode("utf-8", errors="ignore"), nul + 1
 
 
-def probe_valve_a2s(ip: str, ports: list[int]) -> dict[str, Any] | None:
-    """Query Valve Source/GoldSrc A2S_INFO (supports modern challenge-response for CS2, HL2DM, TF2, Rust, etc.)."""
+GAME_UDP_A2S_PORTS: tuple[int, ...] = (
+    2303, 2305,              # Bohemia Interactive (Arma 3, Arma Reforger, DayZ)
+    2457, 2458,              # Valheim / Steam query
+    7777, 7778,              # Unreal Engine (ARK, Conan Exiles, Satisfactory, Terraria, etc.)
+    8211,                    # Palworld
+    15637, 15777,            # Enshrouded, Satisfactory legacy query
+    16261, 16262,            # Project Zomboid
+    17777, 17778,            # Icarus / Unreal query
+    26900, 26901, 26902,     # 7 Days to Die
+    27015, 27016, 27017, 27018, 27019, 27020, 27030,  # Valve Source / Steamworks standard query range
+    27165, 27166,            # Squad, V Rising, Steamworks
+    28015, 28016,            # Rust
+)
+QUAKE_UDP_PORTS: tuple[int, ...] = (26000, 27960, 28960)   # Quake 3 / id Tech / CoD / Wolfenstein:ET / Xonotic
+BEDROCK_UDP_PORTS: tuple[int, ...] = (19132, 19133)        # Minecraft Bedrock / PocketMine / Nukkit
+GAMESPY1_UDP_PORTS: tuple[int, ...] = (7778, 27900)        # Classic Unreal / UT / Battlefield / GameSpy1
+
+
+def _friendly_a2s_label(srv_name: str, game_name: str, folder: str, map_name: str, players: str, port: int) -> dict[str, Any]:
+    """Derive a clean human-readable game title dynamically from any Valve/Steam A2S_INFO response."""
+    g = game_name.strip()
+    f = folder.strip()
+    s = srv_name.strip()
+    generic_status = {"waiting", "dedicated", "unknown", "none", "server", "default", "playing", "lobby"}
+    if g and g.lower() not in generic_status:
+        game_lbl = g
+    elif f and f.lower() not in generic_status:
+        # Format folder names like 'arma3' -> 'Arma3', 'valheim' -> 'Valheim', 'zomboid' -> 'Zomboid'
+        game_lbl = f[0].upper() + f[1:] if f.islower() else f
+    elif s:
+        game_lbl = s[:48]
+    else:
+        game_lbl = f"Game Server (:{port})"
+    return {
+        "type": "Valve A2S",
+        "port": port,
+        "name": s,
+        "game": game_lbl,
+        "map": map_name.strip(),
+        "players": players,
+    }
+
+
+def _parse_quake_status(data: bytes, port: int) -> dict[str, Any] | None:
+    """Parse Quake 3 / id Tech / CoD / Xonotic '\\xff\\xff\\xff\\xffstatusResponse\\n\\key\\val...' packet."""
+    try:
+        lines = data[4:].decode("utf-8", errors="ignore").splitlines()
+        if len(lines) < 2 or "statusresponse" not in lines[0].lower():
+            return None
+        tokens = lines[1].lstrip("\\").split("\\")
+        kv: dict[str, str] = {}
+        for i in range(0, len(tokens) - 1, 2):
+            kv[tokens[i].lower()] = re.sub(r"\^[0-9a-zA-Z]", "", tokens[i + 1]).strip()
+        game = kv.get("gamename") or kv.get("fs_game") or "Quake / id Tech Server"
+        hostname = kv.get("sv_hostname") or game
+        mapname = kv.get("mapname", "")
+        max_p = kv.get("sv_maxclients", "")
+        cur_p = max(0, len([l for l in lines[2:] if l.strip()]))
+        players = f"{cur_p}/{max_p}" if max_p else (str(cur_p) if cur_p else "")
+        return {
+            "type": "Quake/idTech",
+            "port": port,
+            "name": hostname[:60],
+            "game": game[:48],
+            "map": mapname[:40],
+            "players": players,
+        }
+    except Exception:
+        return None
+
+
+def _parse_gamespy1_status(data: bytes, port: int) -> dict[str, Any] | None:
+    """Parse classic GameSpy1 '\\key\\value\\...\\final\\' response (Unreal, UT, Battlefield, Halo)."""
+    try:
+        txt = data.decode("utf-8", errors="ignore")
+        if "\\" not in txt or ("gamename" not in txt.lower() and "hostname" not in txt.lower()):
+            return None
+        tokens = txt.lstrip("\\").split("\\")
+        kv: dict[str, str] = {}
+        for i in range(0, len(tokens) - 1, 2):
+            kv[tokens[i].lower()] = tokens[i + 1].strip()
+        game = kv.get("gamename") or kv.get("gametype") or "GameSpy Server"
+        hostname = kv.get("hostname") or game
+        mapname = kv.get("mapname", "")
+        num_p = kv.get("numplayers", "")
+        max_p = kv.get("maxplayers", "")
+        players = f"{num_p}/{max_p}" if num_p and max_p else ""
+        return {
+            "type": "GameSpy",
+            "port": port,
+            "name": hostname[:60],
+            "game": game[:48],
+            "map": mapname[:40],
+            "players": players,
+        }
+    except Exception:
+        return None
+
+
+def probe_game_servers_udp(ip: str, extra_ports: list[int] | None = None, duration: float = 0.38) -> dict[str, Any] | None:
+    """Universal single-socket multi-protocol UDP game server discovery (zero root required).
+    Probes Valve/Steam A2S_INFO (hundreds of Steam games + dynamic open ports), Minecraft Bedrock/RakNet,
+    Quake 3/id Tech/CoD/Xonotic getstatus, and GameSpy1 — discovering multiple games per host."""
+    a2s_ports = list(dict.fromkeys(list(GAME_UDP_A2S_PORTS) + list(extra_ports or [])))
     query = b"\xff\xff\xff\xffTSource Engine Query\x00"
-    for port in ports:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.settimeout(1.0)
-        try:
-            sock.sendto(query, (ip, port))
-            data, _ = sock.recvfrom(2048)
-            # Handle challenge response (0x41 'A')
-            if len(data) >= 9 and data[:5] == b"\xff\xff\xff\xffA":
-                challenge = data[5:9]
-                sock.sendto(query + challenge, (ip, port))
-                data, _ = sock.recvfrom(2048)
-            # Parse A2S_INFO response (0x49 'I')
-            if len(data) > 10 and data[:5] == b"\xff\xff\xff\xffI":
-                pos = 6  # skip header + protocol byte
-                srv_name, pos = _read_cstr(data, pos)
-                map_name, pos = _read_cstr(data, pos)
-                folder, pos = _read_cstr(data, pos)
-                game_name, pos = _read_cstr(data, pos)
-                players = max_players = 0
-                if pos + 4 <= len(data):
-                    pos += 2  # app_id
-                    players = data[pos]
-                    max_players = data[pos + 1]
-                return {
-                    "type": "Valve A2S",
-                    "port": port,
-                    "name": srv_name.strip(),
-                    "game": game_name.strip() or folder.strip(),
-                    "map": map_name.strip(),
-                    "players": f"{players}/{max_players}",
-                }
-        except Exception:
-            pass
-        finally:
-            sock.close()
+    quake_q = b"\xff\xff\xff\xffgetstatus\n"
+    gs1_q = b"\\status\\"
+    bedrock_ping = (
+        b"\x01"
+        + struct.pack("!Q", int(time.time() * 1000))
+        + b"\x00\xff\xff\x00\xfe\xfe\xfe\xfe\xfd\xfd\xfd\xfd\x12\x34\x56\x78"
+        + b"\x00\x00\x00\x00\x12\x34\x56\x78"
+    )
+    found: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    challenged_ports: set[int] = set()
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(0.08)
+    try:
+        for p in a2s_ports:
+            try:
+                sock.sendto(query, (ip, p))
+            except Exception:
+                pass
+        for p in BEDROCK_UDP_PORTS:
+            try:
+                sock.sendto(bedrock_ping, (ip, p))
+            except Exception:
+                pass
+        for p in QUAKE_UDP_PORTS:
+            try:
+                sock.sendto(quake_q, (ip, p))
+            except Exception:
+                pass
+        for p in GAMESPY1_UDP_PORTS:
+            try:
+                sock.sendto(gs1_q, (ip, p))
+            except Exception:
+                pass
+
+        end = time.monotonic() + duration
+        while time.monotonic() < end:
+            try:
+                data, addr = sock.recvfrom(4096)
+                if addr[0] != ip or len(data) < 5:
+                    continue
+                sport = addr[1]
+                # 1) A2S Challenge response (0x41 'A') -> immediately reply with challenge token
+                if data[:5] == b"\xff\xff\xff\xffA" and len(data) >= 9 and sport not in challenged_ports:
+                    challenged_ports.add(sport)
+                    try:
+                        sock.sendto(query + data[5:9], (ip, sport))
+                        end = max(end, time.monotonic() + 0.18)
+                    except Exception:
+                        pass
+                # 2) A2S_INFO response (0x49 'I')
+                elif data[:5] == b"\xff\xff\xff\xffI" and len(data) > 10:
+                    pos = 6
+                    srv_name, pos = _read_cstr(data, pos)
+                    map_name, pos = _read_cstr(data, pos)
+                    folder, pos = _read_cstr(data, pos)
+                    game_name, pos = _read_cstr(data, pos)
+                    players = ""
+                    if pos + 4 <= len(data):
+                        pos += 2  # app_id
+                        players = f"{data[pos]}/{data[pos + 1]}"
+                    entry = _friendly_a2s_label(srv_name, game_name, folder, map_name, players, sport)
+                    dedup_key = (entry["game"].lower(), entry["name"].lower())
+                    if dedup_key not in seen_keys:
+                        seen_keys.add(dedup_key)
+                        found.append(entry)
+                # 3) Source Engine explicit status/ban reply (0x6C 'l') -> confirmed Source server!
+                elif data[:5] == b"\xff\xff\xff\xffl":
+                    dedup_key = ("valve/source", str(sport))
+                    if dedup_key not in seen_keys:
+                        seen_keys.add(dedup_key)
+                        found.append({
+                            "type": "Valve A2S",
+                            "port": sport,
+                            "name": f"Valve/Source Server (:{sport})",
+                            "game": "Valve/Source Game Server",
+                            "map": "",
+                            "players": "",
+                        })
+                # 4) Quake 3 / id Tech / CoD / Xonotic statusResponse
+                elif data[:4] == b"\xff\xff\xff\xff" and b"statusResponse" in data[:32]:
+                    qentry = _parse_quake_status(data, sport)
+                    if qentry:
+                        dedup_key = (qentry["game"].lower(), qentry["name"].lower())
+                        if dedup_key not in seen_keys:
+                            seen_keys.add(dedup_key)
+                            found.append(qentry)
+                # 5) Minecraft Bedrock / RakNet Unconnected Pong (0x1C)
+                elif sport in BEDROCK_UDP_PORTS and data[0] == 0x1C and len(data) > 35:
+                    try:
+                        slen = struct.unpack("!H", data[33:35])[0]
+                        payload = data[35:35 + slen].decode("utf-8", errors="ignore")
+                        parts = payload.split(";")
+                        if len(parts) >= 6 and parts[0] in ("MCPE", "MCEE"):
+                            entry = {
+                                "type": "Minecraft Bedrock",
+                                "port": sport,
+                                "name": parts[1].strip() or "Minecraft Bedrock",
+                                "game": f"Minecraft Bedrock {parts[3]}".strip(),
+                                "map": parts[7].strip() if len(parts) > 7 else "",
+                                "players": f"{parts[4]}/{parts[5]}",
+                            }
+                            dedup_key = ("minecraft bedrock", entry["name"].lower())
+                            if dedup_key not in seen_keys:
+                                seen_keys.add(dedup_key)
+                                found.append(entry)
+                    except Exception:
+                        pass
+                # 6) Classic GameSpy1 response
+                elif data.startswith(b"\\") and (b"gamename" in data.lower() or b"hostname" in data.lower()):
+                    gentry = _parse_gamespy1_status(data, sport)
+                    if gentry:
+                        dedup_key = (gentry["game"].lower(), gentry["name"].lower())
+                        if dedup_key not in seen_keys:
+                            seen_keys.add(dedup_key)
+                            found.append(gentry)
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+    except Exception:
+        pass
+    finally:
+        sock.close()
+
+    if not found:
+        return None
+    return merge_game_server_entries(found)
+
+
+def merge_game_server_entries(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Merge multiple detected game server entries on one host into a unified record."""
+    if not entries:
+        return None
+    dedup: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for e in entries:
+        key = (str(e.get("game", "")).lower(), int(e.get("port", 0) or 0))
+        if key not in seen:
+            seen.add(key)
+            dedup.append(e)
+    primary = dict(dedup[0])
+    primary["servers"] = dedup
+    primary["ports"] = sorted({int(s["port"]) for s in dedup if s.get("port")})
+    if len(dedup) > 1:
+        primary["game"] = ", ".join(str(s.get("game") or "Game") for s in dedup[:5])
+    return primary
+
+
+def probe_fivem(ip: str, port: int = 30120) -> dict[str, Any] | None:
+    """Probe Cfx.re FiveM / RedM dedicated server HTTP /info.json endpoint."""
+    try:
+        req = urllib.request.Request(f"http://{ip}:{port}/info.json", headers={"User-Agent": "LANsCAN/2.0"})
+        with urllib.request.urlopen(req, timeout=1.3) as r:
+            data = json.loads(r.read(32768).decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and ("vars" in data or "server" in data or "resources" in data):
+            v = data.get("vars") if isinstance(data.get("vars"), dict) else {}
+            game_raw = str(v.get("gamename", "")).lower()
+            game = "RedM" if "rdr" in game_raw else "FiveM (GTA V)"
+            name = str(v.get("sv_projectName") or v.get("sv_hostname") or game).strip()[:60]
+            max_p = str(v.get("sv_maxClients", "")).strip()
+            return {"type": "FiveM/Cfx", "port": port, "name": name, "game": game, "players": f"max {max_p}" if max_p else ""}
+    except Exception:
+        pass
     return None
+
+
+def probe_satisfactory(ip: str, port: int = 7777) -> dict[str, Any] | None:
+    """Probe Satisfactory 1.0+ HTTPS Dedicated Server API (POST /api/v1 HealthCheck)."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    payload = json.dumps({"function": "HealthCheck", "data": {"clientCustomData": ""}}).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://{ip}:{port}/api/v1",
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "LANsCAN/2.0"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=1.3, context=ctx) as r:
+            data = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and isinstance(data.get("data"), dict) and "health" in data["data"]:
+            health = str(data["data"].get("health", "")).strip()
+            return {
+                "type": "Satisfactory API",
+                "port": port,
+                "name": "Satisfactory Dedicated Server",
+                "game": "Satisfactory",
+                "map": health,
+                "players": "",
+            }
+    except Exception:
+        pass
+    return None
+
+
+def probe_assetto_corsa(ip: str, port: int = 8081) -> dict[str, Any] | None:
+    """Probe Assetto Corsa dedicated server HTTP /INFO endpoint."""
+    try:
+        req = urllib.request.Request(f"http://{ip}:{port}/INFO", headers={"User-Agent": "LANsCAN/2.0"})
+        with urllib.request.urlopen(req, timeout=1.2) as r:
+            data = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and "track" in data and "clients" in data and "maxclients" in data:
+            return {
+                "type": "Assetto Corsa",
+                "port": port,
+                "name": str(data.get("name") or "Assetto Corsa Server")[:60],
+                "game": "Assetto Corsa",
+                "map": str(data.get("track", ""))[:40],
+                "players": f"{data.get('clients', 0)}/{data.get('maxclients', 0)}",
+            }
+    except Exception:
+        pass
+    return None
+
+
+def probe_valve_a2s(ip: str, ports: list[int]) -> dict[str, Any] | None:
+    """Backwards-compatible wrapper querying Valve A2S on the given UDP ports."""
+    return probe_game_servers_udp(ip, extra_ports=ports)
 
 
 def _encode_varint(val: int) -> bytes:

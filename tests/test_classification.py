@@ -11,7 +11,7 @@ from netscan.models import CATEGORIES, HostRecord, ServiceInfo, normalize_catego
 
 class TestClassification(unittest.TestCase):
     def test_builtin_categories_count_and_legacy_migration(self) -> None:
-        self.assertEqual(len(CATEGORIES), 17)
+        self.assertEqual(len(CATEGORIES), 18)
         self.assertEqual(normalize_category_key("network"), "router_gw")
         self.assertEqual(normalize_category_key("iot_printer"), "printer")
         self.assertEqual(normalize_category_key("dns_server"), "dns_server")
@@ -188,6 +188,64 @@ class TestClassification(unittest.TestCase):
         )
         enrich_host_classification(sw, gateway_ip="10.10.0.1")
         self.assertEqual(sw.category, "switch_ap")
+
+    def test_game_server_category_and_policy_advisory(self) -> None:
+        from netscan.security import evaluate_host_security
+
+        multi_host = HostRecord(
+            ip="10.10.0.210",
+            vendor="Proxmox Server Solutions GmbH",
+            game_server={
+                "type": "Valve A2S",
+                "port": 2457,
+                "ports": [2457, 16261, 27018],
+                "game": "Valheim, Project Zomboid, Icarus",
+                "servers": [
+                    {"game": "Valheim", "port": 2457},
+                    {"game": "Project Zomboid", "port": 16261},
+                    {"game": "Icarus", "port": 27018},
+                ],
+            },
+            services=[ServiceInfo(port=22), ServiceInfo(port=3389)],
+        )
+        enrich_host_classification(multi_host, gateway_ip="10.10.0.1")
+        evaluate_host_security(multi_host)
+        self.assertEqual(multi_host.category, "game_server")
+        self.assertIn("Valheim", multi_host.summary)
+        self.assertIn("Project Zomboid", multi_host.summary)
+        self.assertTrue(any("game server" in f["title"].lower() for f in multi_host.security_findings))
+
+        arma = HostRecord(
+            ip="10.10.0.217",
+            game_server={"type": "Valve A2S", "port": 2303, "ports": [2303], "game": "Arma3", "players": "0/32"},
+            services=[ServiceInfo(port=22), ServiceInfo(port=9090)],
+        )
+        enrich_host_classification(arma, gateway_ip="10.10.0.1")
+        self.assertEqual(arma.category, "game_server")
+
+        # Game server management panel (Pterodactyl / CubeCoders AMP / Crafty Controller)
+        panel = HostRecord(
+            ip="10.10.0.230",
+            services=[ServiceInfo(port=443, http={"scheme": "https", "title": "Pterodactyl", "hints": ["Pterodactyl Game Panel"]})],
+        )
+        enrich_host_classification(panel, gateway_ip="10.10.0.1")
+        self.assertEqual(panel.category, "game_server")
+
+        # Universal Quake 3 / id Tech and GameSpy1 packet parsers
+        from netscan.probes_extra import _parse_gamespy1_status, _parse_quake_status
+
+        q_pkt = b"\xff\xff\xff\xffstatusResponse\n\\gamename\\Quake3Arena\\sv_hostname\\^2LAN Arena\\mapname\\q3dm17\\sv_maxclients\\16\n10 42 \"Player1\"\n"
+        q_parsed = _parse_quake_status(q_pkt, 27960)
+        self.assertIsNotNone(q_parsed)
+        self.assertEqual(q_parsed["game"], "Quake3Arena")
+        self.assertEqual(q_parsed["map"], "q3dm17")
+        self.assertEqual(q_parsed["players"], "1/16")
+
+        gs_pkt = b"\\gamename\\ut2004\\hostname\\UT Server\\mapname\\DM-Rankin\\numplayers\\4\\maxplayers\\16\\final\\"
+        gs_parsed = _parse_gamespy1_status(gs_pkt, 7778)
+        self.assertIsNotNone(gs_parsed)
+        self.assertEqual(gs_parsed["game"], "ut2004")
+        self.assertEqual(gs_parsed["players"], "4/16")
 
     def test_multi_app_dashboard_server_not_misclassified(self) -> None:
         host = HostRecord(

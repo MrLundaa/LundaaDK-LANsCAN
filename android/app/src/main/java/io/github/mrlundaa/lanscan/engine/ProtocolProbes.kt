@@ -126,6 +126,15 @@ object ProtocolProbes {
         Regex("Tasmota", RegexOption.IGNORE_CASE) to "Tasmota",
         Regex("Shelly", RegexOption.IGNORE_CASE) to "Shelly",
         Regex("WireGuard|wg-easy", RegexOption.IGNORE_CASE) to "WireGuard",
+        Regex("Pterodactyl", RegexOption.IGNORE_CASE) to "Pterodactyl Game Panel",
+        Regex("Pelican Panel", RegexOption.IGNORE_CASE) to "Pelican Game Panel",
+        Regex("CubeCoders|AMP Instance Manager", RegexOption.IGNORE_CASE) to "CubeCoders AMP",
+        Regex("Crafty Controller", RegexOption.IGNORE_CASE) to "Crafty Controller",
+        Regex("MCSManager", RegexOption.IGNORE_CASE) to "MCSManager",
+        Regex("PufferPanel", RegexOption.IGNORE_CASE) to "PufferPanel",
+        Regex("FiveM|FXServer|Cfx\\.re", RegexOption.IGNORE_CASE) to "FiveM / FXServer",
+        Regex("Foundry Virtual Tabletop|Foundry VTT", RegexOption.IGNORE_CASE) to "Foundry VTT",
+        Regex("Dynmap|BlueMap", RegexOption.IGNORE_CASE) to "Minecraft Map Server",
         Regex("CUPS", RegexOption.IGNORE_CASE) to "CUPS Print Server",
         Regex("Embedded Web Server|HP LaserJet|ColorLaserJet|Brother|Epson|Canon", RegexOption.IGNORE_CASE) to "Printer Web UI"
     )
@@ -318,11 +327,13 @@ object ProtocolProbes {
             }
 
             // Stage 2b: Active Resolution — send TXT (16) + SRV (33) queries for discovered instances
-            // that didn't already include TXT records in Stage 1 (critical for Google Home/Nest Mini `md=`!).
+            // that didn't already include TXT records in Stage 1 (critical for Google Home/Nest Mini `md=`
+            // AND stereo-pair secondary speakers advertising `_gmultichannel._tcp` `n=`/`m=`!).
             val toResolve = discoveredInstances.filter { inst ->
                 val ip = instanceToIp[inst]
                 val kv = if (ip != null) txtByIp[ip] else null
-                val needsCastModel = "_googlecast" in inst.lowercase() && kv?.get("cast_md").isNullOrBlank()
+                val instL = inst.lowercase()
+                val needsCastModel = ("_googlecast" in instL || "_gmultichannel" in instL) && kv?.get("cast_md").isNullOrBlank()
                 val needsAnyTxt = kv.isNullOrEmpty()
                 needsCastModel || needsAnyTxt
             }.take(45)
@@ -1751,47 +1762,229 @@ object ProtocolProbes {
         if (host.isNotBlank() || app.isNotBlank()) host to "$app ($st)" else null
     } catch (_: Exception) { null }
 
-    fun probeValveA2s(ip: String, ports: List<Int>): String {
-        val query = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()) + "TSource Engine Query\u0000".toByteArray()
-        for (port in ports) {
-            var sock: DatagramSocket? = null
-            try {
-                sock = DatagramSocket().apply { soTimeout = 850 }
-                val addr = InetAddress.getByName(ip)
-                sock.send(DatagramPacket(query, query.size, addr, port))
-                val buf = ByteArray(2048)
-                var pkt = DatagramPacket(buf, buf.size)
-                sock.receive(pkt)
-                if (pkt.length >= 9 && buf[4] == 0x41.toByte()) {
-                    val ch = buf.copyOfRange(5, 9)
-                    val q2 = query + ch
-                    sock.send(DatagramPacket(q2, q2.size, addr, port))
-                    pkt = DatagramPacket(buf, buf.size)
-                    sock.receive(pkt)
-                }
-                if (pkt.length > 10 && buf[4] == 0x49.toByte()) {
-                    var p = 6
-                    fun cstr(): String {
-                        val s = p
-                        while (p < pkt.length && buf[p].toInt() != 0) p++
-                        val out = String(buf, s, p - s, Charsets.UTF_8)
-                        if (p < pkt.length) p++
-                        return out
-                    }
-                    cstr() // server name
-                    val map = cstr()
-                    val folder = cstr()
-                    val game = cstr().ifBlank { folder }
-                    val players = if (p + 4 <= pkt.length) "${buf[p + 2].toInt() and 0xFF}/${buf[p + 3].toInt() and 0xFF}" else ""
-                    return "$game ($map${if (players.isNotBlank()) ", $players" else ""})"
-                }
-            } catch (_: Exception) {
-            } finally {
-                sock?.close()
-            }
+    private val GAME_UDP_A2S_PORTS = listOf(
+        2303, 2305,              // Bohemia Interactive (Arma 3, Reforger, DayZ)
+        2457, 2458,              // Valheim / Steam query
+        7777, 7778,              // Unreal Engine (ARK, Conan, Satisfactory, Terraria, etc.)
+        8211,                    // Palworld
+        15637, 15777,            // Enshrouded, Satisfactory Legacy
+        16261, 16262,            // Project Zomboid
+        17777, 17778,            // Icarus / Unreal query
+        26900, 26901, 26902,     // 7 Days to Die
+        27015, 27016, 27017, 27018, 27019, 27020, 27030,  // Valve Source / Steamworks standard range
+        27165, 27166,            // Squad / V Rising / Steamworks
+        28015, 28016             // Rust
+    )
+    private val QUAKE_UDP_PORTS = listOf(26000, 27960, 28960)
+    private val BEDROCK_UDP_PORTS = listOf(19132, 19133)
+    private val GAMESPY1_UDP_PORTS = listOf(7778, 27900)
+
+    private fun friendlyA2sGameName(srvName: String, gameName: String, folder: String, port: Int): String {
+        val g = gameName.trim()
+        val f = folder.trim()
+        val s = srvName.trim()
+        val generic = setOf("waiting", "dedicated", "unknown", "none", "server", "default", "playing", "lobby")
+        return when {
+            g.isNotBlank() && g.lowercase() !in generic -> g
+            f.isNotBlank() && f.lowercase() !in generic -> if (f == f.lowercase()) f.replaceFirstChar { it.uppercase() } else f
+            s.isNotBlank() -> s.take(48)
+            else -> "Game Server (:$port)"
         }
-        return ""
     }
+
+    internal fun parseQuakeStatus(data: ByteArray, len: Int, port: Int): String {
+        val text = String(data, 4, (len - 4).coerceAtLeast(0), Charsets.UTF_8)
+        val lines = text.lines()
+        if (lines.size < 2 || "statusresponse" !in lines[0].lowercase()) return ""
+        val tokens = lines[1].trimStart('\\').split("\\")
+        val kv = mutableMapOf<String, String>()
+        var i = 0
+        while (i + 1 < tokens.size) {
+            kv[tokens[i].lowercase()] = tokens[i + 1].replace(Regex("\\^[0-9a-zA-Z]"), "").trim()
+            i += 2
+        }
+        val game = kv["gamename"].orEmpty().ifBlank { kv["fs_game"].orEmpty() }.ifBlank { "Quake / id Tech Server" }
+        val map = kv["mapname"].orEmpty()
+        val maxP = kv["sv_maxclients"].orEmpty()
+        val curP = lines.drop(2).count { it.isNotBlank() }
+        val players = if (maxP.isNotBlank()) "$curP/$maxP" else ""
+        val meta = listOf(map, players).filter { it.isNotBlank() }.joinToString(", ")
+        return if (meta.isNotBlank()) "$game ($meta, :$port)" else "$game (:$port)"
+    }
+
+    internal fun parseGameSpy1Status(data: ByteArray, len: Int, port: Int): String {
+        val txt = String(data, 0, len, Charsets.UTF_8)
+        if ("\\" !in txt || ("gamename" !in txt.lowercase() && "hostname" !in txt.lowercase())) return ""
+        val tokens = txt.trimStart('\\').split("\\")
+        val kv = mutableMapOf<String, String>()
+        var i = 0
+        while (i + 1 < tokens.size) {
+            kv[tokens[i].lowercase()] = tokens[i + 1].trim()
+            i += 2
+        }
+        val game = kv["gamename"].orEmpty().ifBlank { kv["gametype"].orEmpty() }.ifBlank { "GameSpy Server" }
+        val map = kv["mapname"].orEmpty()
+        val meta = listOf(map, if (!kv["numplayers"].isNullOrBlank() && !kv["maxplayers"].isNullOrBlank()) "${kv["numplayers"]}/${kv["maxplayers"]}" else "")
+            .filter { it.isNotBlank() }.joinToString(", ")
+        return if (meta.isNotBlank()) "$game ($meta, :$port)" else "$game (:$port)"
+    }
+
+    /**
+     * Universal single-socket multi-protocol UDP game server discovery (zero root):
+     * Speaks Valve/Steam A2S_INFO (hundreds of Steam games + dynamic open_port ± 1),
+     * Minecraft Bedrock/RakNet (:19132/:19133), Quake 3/id Tech/CoD/Xonotic getstatus (:26000/:27960/:28960),
+     * and GameSpy1 (:7778/:27900) — discovering multiple game servers hosted on one machine.
+     */
+    fun probeGameServersUdp(ip: String, extraPorts: List<Int> = emptyList(), durationMs: Long = 380L): List<String> {
+        val ports = (GAME_UDP_A2S_PORTS + extraPorts).distinct()
+        val query = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()) + "TSource Engine Query\u0000".toByteArray()
+        val quakeQ = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()) + "getstatus\n".toByteArray()
+        val gs1Q = "\\status\\".toByteArray()
+        val nowMs = System.currentTimeMillis()
+        val bedrockPing = ByteArrayOutputStream().apply {
+            write(0x01)
+            for (shift in 56 downTo 0 step 8) write(((nowMs ushr shift) and 0xFF).toInt())
+            write(byteArrayOf(0x00, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0xFE.toByte(), 0xFE.toByte(), 0xFE.toByte(), 0xFE.toByte(), 0xFD.toByte(), 0xFD.toByte(), 0xFD.toByte(), 0xFD.toByte(), 0x12, 0x34, 0x56, 0x78))
+            write(byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78))
+        }.toByteArray()
+
+        val found = mutableListOf<String>()
+        val seenKeys = mutableSetOf<String>()
+        val challenged = mutableSetOf<Int>()
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply { soTimeout = 80 }
+            val addr = InetAddress.getByName(ip)
+            for (p in ports) {
+                try { sock.send(DatagramPacket(query, query.size, addr, p)) } catch (_: Exception) {}
+            }
+            for (p in BEDROCK_UDP_PORTS) {
+                try { sock.send(DatagramPacket(bedrockPing, bedrockPing.size, addr, p)) } catch (_: Exception) {}
+            }
+            for (p in QUAKE_UDP_PORTS) {
+                try { sock.send(DatagramPacket(quakeQ, quakeQ.size, addr, p)) } catch (_: Exception) {}
+            }
+            for (p in GAMESPY1_UDP_PORTS) {
+                try { sock.send(DatagramPacket(gs1Q, gs1Q.size, addr, p)) } catch (_: Exception) {}
+            }
+
+            var end = System.currentTimeMillis() + durationMs
+            val buf = ByteArray(4096)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    if (pkt.address.hostAddress != ip || pkt.length < 5) continue
+                    val sport = pkt.port
+                    val isFfHdr = buf[0] == 0xFF.toByte() && buf[1] == 0xFF.toByte() && buf[2] == 0xFF.toByte() && buf[3] == 0xFF.toByte()
+                    when {
+                        isFfHdr && buf[4] == 0x41.toByte() && pkt.length >= 9 && sport !in challenged -> {
+                            challenged.add(sport)
+                            val q2 = query + buf.copyOfRange(5, 9)
+                            try {
+                                sock.send(DatagramPacket(q2, q2.size, addr, sport))
+                                end = maxOf(end, System.currentTimeMillis() + 180L)
+                            } catch (_: Exception) {}
+                        }
+                        isFfHdr && buf[4] == 0x49.toByte() && pkt.length > 10 -> {
+                            var p = 6
+                            fun cstr(): String {
+                                val s = p
+                                while (p < pkt.length && buf[p].toInt() != 0) p++
+                                val out = String(buf, s, p - s, Charsets.UTF_8)
+                                if (p < pkt.length) p++
+                                return out
+                            }
+                            val srvName = cstr()
+                            val map = cstr()
+                            val folder = cstr()
+                            val gameRaw = cstr()
+                            val players = if (p + 4 <= pkt.length) "${buf[p + 2].toInt() and 0xFF}/${buf[p + 3].toInt() and 0xFF}" else ""
+                            val game = friendlyA2sGameName(srvName, gameRaw, folder, sport)
+                            val key = "${game.lowercase()}|${srvName.lowercase()}"
+                            if (seenKeys.add(key)) {
+                                val meta = listOf(map, players).filter { it.isNotBlank() }.joinToString(", ")
+                                found.add(if (meta.isNotBlank()) "$game ($meta, :$sport)" else "$game (:$sport)")
+                            }
+                        }
+                        isFfHdr && buf[4] == 0x6C.toByte() -> {
+                            if (seenKeys.add("source|$sport")) found.add("Valve/Source Game Server (:$sport)")
+                        }
+                        isFfHdr && pkt.length > 18 && String(buf, 4, minOf(20, pkt.length - 4), Charsets.US_ASCII).contains("statusResponse", true) -> {
+                            val qStr = parseQuakeStatus(buf, pkt.length, sport)
+                            if (qStr.isNotBlank() && seenKeys.add("quake|$sport")) found.add(qStr)
+                        }
+                        sport in BEDROCK_UDP_PORTS && buf[0] == 0x1C.toByte() && pkt.length > 35 -> {
+                            val slen = ((buf[33].toInt() and 0xFF) shl 8) or (buf[34].toInt() and 0xFF)
+                            if (35 + slen <= pkt.length) {
+                                val parts = String(buf, 35, slen, Charsets.UTF_8).split(";")
+                                if (parts.size >= 6 && (parts[0] == "MCPE" || parts[0] == "MCEE")) {
+                                    val lbl = "Minecraft Bedrock ${parts[3]} (${parts[4]}/${parts[5]}, :$sport)".trim()
+                                    if (seenKeys.add("mcpe|${parts[1]}")) found.add(lbl)
+                                }
+                            }
+                        }
+                        buf[0] == '\\'.code.toByte() -> {
+                            val gsStr = parseGameSpy1Status(buf, pkt.length, sport)
+                            if (gsStr.isNotBlank() && seenKeys.add("gs1|$sport")) found.add(gsStr)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // timeout tick — keep listening until window expires
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            sock?.close()
+        }
+        return found
+    }
+
+    fun probeFiveM(ip: String, port: Int = 30120): String = try {
+        val body = fetchUrlText("http://$ip:$port/info.json", 1200) ?: ""
+        if (body.trimStart().startsWith("{")) {
+            val j = JSONObject(body)
+            if (j.has("vars") || j.has("server") || j.has("resources")) {
+                val vars = j.optJSONObject("vars")
+                val gRaw = vars?.optString("gamename", "").orEmpty().lowercase()
+                val game = if ("rdr" in gRaw) "RedM" else "FiveM (GTA V)"
+                val maxP = vars?.optString("sv_maxClients", "").orEmpty()
+                if (maxP.isNotBlank()) "$game (max $maxP, :$port)" else "$game (:$port)"
+            } else ""
+        } else ""
+    } catch (_: Exception) { "" }
+
+    fun probeSatisfactory(ip: String, port: Int = 7777): String = try {
+        val conn = (URL("https://$ip:$port/api/v1").openConnection() as HttpsURLConnection).apply {
+            connectTimeout = 1200
+            readTimeout = 1200
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", "LANsCAN")
+            sslSocketFactory = insecureSslContext.socketFactory
+            setHostnameVerifier { _, _ -> true }
+        }
+        conn.outputStream.use { it.write("""{"function":"HealthCheck","data":{"clientCustomData":""}}""".toByteArray()) }
+        val body = try {
+            val stream = if (conn.responseCode < 400) conn.inputStream else conn.errorStream
+            stream?.bufferedReader()?.readText()?.take(4096).orEmpty()
+        } catch (_: Exception) { "" }
+        conn.disconnect()
+        if ("\"health\"" in body) "Satisfactory (:$port)" else ""
+    } catch (_: Exception) { "" }
+
+    fun probeAssettoCorsa(ip: String, port: Int = 8081): String = try {
+        val body = fetchUrlText("http://$ip:$port/INFO", 1100) ?: ""
+        if (body.trimStart().startsWith("{")) {
+            val j = JSONObject(body)
+            if (j.has("track") && j.has("clients") && j.has("maxclients")) {
+                "Assetto Corsa (${j.optString("track", "")}, ${j.optInt("clients", 0)}/${j.optInt("maxclients", 0)}, :$port)"
+            } else ""
+        } else ""
+    } catch (_: Exception) { "" }
+
+    fun probeValveA2s(ip: String, ports: List<Int>): String = probeGameServersUdp(ip, extraPorts = ports).joinToString(" · ")
 
     fun checkUnauthServices(ip: String, openPorts: Set<Int>): List<SecurityFinding> {
         val findings = mutableListOf<SecurityFinding>()

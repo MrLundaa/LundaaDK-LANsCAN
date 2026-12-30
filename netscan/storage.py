@@ -81,6 +81,7 @@ class StorageManager:
             "skipped_update_version": "",
             "subnet_profiles": [],         # list of {"id": "...", "name": "...", "target_range": "...", "gateway_ip": "...", "mode": "full"}
             "watch_interval_min": 0,       # 0 = Off, else rescan interval in minutes
+            "disclaimer_accepted_version": 0,
         }
         if os.path.exists(SETTINGS_PATH):
             try:

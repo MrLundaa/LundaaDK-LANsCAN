@@ -324,6 +324,8 @@ class MainWindow(QMainWindow):
         self._populate_interfaces()
         self._load_initial_snapshot()
         self._refresh_all_views()
+        if int(self.storage.settings.get("disclaimer_accepted_version", 0) or 0) < 1:
+            QTimer.singleShot(150, self._show_authorized_use_disclaimer)
         if self.storage.settings.get("check_updates_on_startup", True):
             QTimer.singleShot(2000, lambda: self._start_update_check(manual=False))
             self._update_periodic_timer.start(4 * 60 * 60 * 1000)  # Re-check every 4 hours while running
@@ -768,6 +770,36 @@ class MainWindow(QMainWindow):
         self.table_model.set_hosts(self.hosts)
         ts = meta.get("timestamp", "").replace("T", " ")
         self.last_scan_info = f"Loaded last scan ({ts}, {len(hosts)} hosts)"
+
+    def _show_authorized_use_disclaimer(self) -> None:
+        """One-time first-launch Authorized Use & Defensive Ethics acknowledgment."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(f"{__app_name__} — Authorized Use Notice")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            f"<h3>Welcome to {__app_name__} v{__version__}</h3>"
+            "<p><b>LANsCAN</b> is a defensive network visibility, inventory, and security auditing tool "
+            "built for system administrators and homelab owners.</p>"
+            "<p>Before using LANsCAN, please acknowledge and agree to the following:</p>"
+            "<ul>"
+            "<li><b>Authorized Networks Only:</b> You will only scan networks, subnets, and devices that you own "
+            "or have explicit written permission to administer or audit.</li>"
+            "<li><b>Defensive Purpose:</b> This tool is intended for network control, troubleshooting, "
+            "spotting unauthorized guests or shadow-IT services, and hardening your own LAN — never for unauthorized access.</li>"
+            "<li><b>100% Local & Private:</b> All scanning runs locally on your machine with zero telemetry.</li>"
+            "<li><b>Your Responsibility:</b> You are solely responsible for complying with applicable laws and organizational IT policies.</li>"
+            "</ul>"
+        )
+        agree_btn = box.addButton("I Understand && Agree (Authorized Use Only)", QMessageBox.ButtonRole.AcceptRole)
+        decline_btn = box.addButton("Decline && Exit", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(agree_btn)
+        box.exec()
+        if box.clickedButton() == agree_btn:
+            self.storage.settings["disclaimer_accepted_version"] = 1
+            self.storage.save_settings()
+        else:
+            QApplication.quit()
 
     def _current_dns_domain(self) -> str:
         info: NetworkInterfaceInfo | None = self.iface_combo.currentData()

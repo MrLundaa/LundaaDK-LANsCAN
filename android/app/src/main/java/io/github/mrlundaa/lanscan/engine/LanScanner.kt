@@ -40,11 +40,11 @@ class LanScanner(private val context: Context) {
             5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467,
             6680, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878,
             8000, 8001, 8002, 8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088,
-            8090, 8095, 8096, 8112, 8123, 8181, 8188, 8200, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
+            8090, 8095, 8096, 8112, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
             8840, 8880, 8883, 8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117,
             9200, 9443, 9696, 9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672,
-            16000, 16509, 19999, 21115, 21116, 25565, 26000, 27015, 27016, 27017, 27018, 27019, 27020,
-            28016, 28082, 30033, 32400, 32469, 37777, 49152, 50000, 60128, 62078, 64738
+            16000, 16509, 19999, 21115, 21116, 25565, 25566, 25575, 26000, 27015, 27016, 27017, 27018, 27019, 27020,
+            28016, 28082, 30033, 30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 60128, 62078, 64738
         )
         private val TLS_LIKELY = setOf(443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250)
         private val TLS_BANNER = setOf(465, 993, 995)
@@ -307,15 +307,24 @@ class LanScanner(private val context: Context) {
                     combinedArp[r.ip].orEmpty()
                 ).firstOrNull { it.isNotBlank() }.orEmpty()
 
+                val castNameFinal = r.cast?.name.orEmpty().ifBlank { mdTxt["cast_fn"].orEmpty() }
+                val castModelRaw = r.cast?.model.orEmpty().ifBlank { mdTxt["cast_md"].orEmpty() }
+                val isStereoSecondary = mdTxt["l"] == "0" && md?.services.orEmpty().any { "_gmultichannel" in it.lowercase() }
+                val castModelFinal = if (isStereoSecondary && castModelRaw.isNotBlank() && "secondary" !in castModelRaw.lowercase()) {
+                    "$castModelRaw (Stereo Secondary)"
+                } else {
+                    castModelRaw
+                }
+                val inferredGoogleVendor = if (castModelRaw.startsWith("Google ", true) || castModelRaw.startsWith("Nest ", true) || "chromecast" in castModelRaw.lowercase()) {
+                    "Google, Inc."
+                } else ""
                 val vendor = h.vendor
                     .ifBlank { OuiLookup.lookupVendor(bestMac) }
                     .ifBlank { r.cast?.manufacturer.orEmpty() }
+                    .ifBlank { inferredGoogleVendor }
                     .ifBlank { r.snmp?.enterpriseVendor.orEmpty() }
                     .ifBlank { if (u != null) "Ubiquiti Inc." else "" }
                     .ifBlank { if (rm != null) "iRobot Corporation" else "" }
-
-                val castNameFinal = r.cast?.name.orEmpty().ifBlank { mdTxt["cast_fn"].orEmpty() }
-                val castModelFinal = r.cast?.model.orEmpty().ifBlank { mdTxt["cast_md"].orEmpty() }
                 val ippFromMdns = mdTxt["ty"].orEmpty()
                 val roombaSmart = rm?.let {
                     if (it.name.isNotBlank()) "${it.name} (${it.model})" else it.model
@@ -617,17 +626,48 @@ class LanScanner(private val context: Context) {
             }
         }
 
-        val a2sPorts = listOf(27015, 27016, 27017, 27018, 27019, 27020, 28016).filter { it in openSet }
-        var game = if (a2sPorts.isNotEmpty() && host.ubntHostname.isBlank()) ProtocolProbes.probeValveA2s(host.ip, a2sPorts) else ""
-        if (game.isBlank() && 25565 in openSet) {
-            game = ProtocolProbes.probeMinecraft(host.ip, 25565)
+        val skipGameCats = setOf(
+            DeviceCategory.ROUTER_GW, DeviceCategory.SWITCH_AP, DeviceCategory.SMARTHOME,
+            DeviceCategory.AUDIO_AV, DeviceCategory.TV_STREAMING, DeviceCategory.PRINTER,
+            DeviceCategory.PRINTER_3D, DeviceCategory.CAMERA_SEC, DeviceCategory.VOIP_COMM,
+            DeviceCategory.POWER_IOT, DeviceCategory.MOBILE
+        )
+        val nonGameCommonPorts = setOf(
+            3000, 3128, 3260, 3306, 3389, 5432, 5900, 6379, 8000, 8006, 8008, 8009,
+            8080, 8090, 8123, 8443, 9000, 9090, 9091, 9200, 10001, 11434, 19999, 32400
+        )
+        val gameEntries = mutableListOf<String>()
+        if (host.category !in skipGameCats && host.ubntHostname.isBlank() && castName.isBlank()) {
+            val dynUdpPorts = openSet.filter { it in 2300..35000 && it !in nonGameCommonPorts }
+                .flatMap { listOf(it, it + 1) }.take(16)
+            gameEntries.addAll(ProtocolProbes.probeGameServersUdp(host.ip, extraPorts = dynUdpPorts))
+
+            for (mcPort in listOf(25565, 25566, 25567, 25568, 25569, 25570).filter { it in openSet }) {
+                val mc = ProtocolProbes.probeMinecraft(host.ip, mcPort)
+                if (mc.isNotBlank()) gameEntries.add("$mc (:$mcPort)")
+            }
+            if (30120 in openSet) {
+                val fm = ProtocolProbes.probeFiveM(host.ip, 30120)
+                if (fm.isNotBlank()) gameEntries.add(fm)
+            }
+            if (7777 in openSet && gameEntries.none { ":7777" in it }) {
+                val stf = ProtocolProbes.probeSatisfactory(host.ip, 7777)
+                gameEntries.add(stf.ifBlank { "Unreal / Game Server (:7777)" })
+            }
+            if (8081 in openSet) {
+                val ac = ProtocolProbes.probeAssettoCorsa(host.ip, 8081)
+                if (ac.isNotBlank()) gameEntries.add(ac)
+            }
+            if ((28016 in openSet || 28082 in openSet) && gameEntries.none { "rust" in it.lowercase() }) {
+                val rport = if (28016 in openSet) 28016 else 28082
+                gameEntries.add("Rust Dedicated Server (:$rport)")
+            }
+            if (gameEntries.isEmpty() && 10011 in openSet) {
+                val ts = ProtocolProbes.probeTeamSpeak(host.ip, 10011)
+                if (ts.isNotBlank()) gameEntries.add(ts)
+            }
         }
-        if (game.isBlank() && 10011 in openSet && castName.isBlank()) {
-            game = ProtocolProbes.probeTeamSpeak(host.ip, 10011)
-        }
-        if (game.isBlank() && a2sPorts.isNotEmpty() && host.ubntHostname.isBlank()) {
-            game = "Valve/Source Game Server"
-        }
+        val game = gameEntries.distinct().joinToString(" · ")
 
         var rtsp = host.rtspInfo
         if (rtsp.isBlank()) {

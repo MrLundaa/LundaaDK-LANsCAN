@@ -222,6 +222,11 @@ class HostDetailPanel(QWidget):
         meta_grid.setColumnStretch(1, 1)
         hc_lay.addLayout(meta_grid)
 
+        self.game_banner = QLabel()
+        self.game_banner.setWordWrap(True)
+        self.game_banner.setVisible(False)
+        hc_lay.addWidget(self.game_banner)
+
         self.diff_banner = QLabel()
         self.diff_banner.setWordWrap(True)
         self.diff_banner.setVisible(False)
@@ -489,6 +494,28 @@ class HostDetailPanel(QWidget):
         else:
             self.status_pill.setVisible(False)
             self.diff_banner.setVisible(False)
+
+        # Dedicated Game Server Banner (visible sysadmin / shadow-IT callout)
+        gs = host.game_server or {}
+        gs_type_l = str(gs.get("type", "")).lower()
+        if gs and "teamspeak" not in gs_type_l:
+            srv_list = gs.get("servers") or []
+            if len(srv_list) > 1:
+                gs_desc = " · ".join(
+                    f"{x.get('game', 'Game')} (:{x.get('port', '')})" for x in srv_list[:5]
+                )
+            else:
+                gs_desc = str(gs.get("game") or gs.get("name") or "Dedicated Game Server")
+                if gs.get("port"):
+                    gs_desc += f" (:{gs['port']})"
+                if gs.get("players"):
+                    gs_desc += f" · {gs['players']} players"
+            gs_hex = colors["categories"].get("game_server", "#d946ef")
+            self.game_banner.setText(f"🎮 GAME SERVER DETECTED — {gs_desc}")
+            self.game_banner.setStyleSheet(pill_stylesheet(gs_hex, subtle=True))
+            self.game_banner.setVisible(True)
+        else:
+            self.game_banner.setVisible(False)
 
         # Quick Action states
         urls = host.web_urls()

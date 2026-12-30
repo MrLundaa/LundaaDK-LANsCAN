@@ -43,6 +43,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getString("skipped_update_version", "") ?: ""
         set(value) = prefs.edit().putString("skipped_update_version", value.trim()).apply()
 
+    var disclaimerAcceptedVersion: Int
+        get() = prefs.getInt("disclaimer_accepted_version", 0)
+        set(value) = prefs.edit().putInt("disclaimer_accepted_version", value).apply()
+
     fun getAnnotation(key: String): HostAnnotation {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
         return try {

@@ -77,7 +77,7 @@ class LanScanUnitTests {
 
     @Test
     fun deviceCategory_countLegacyMigrationAndEffectiveKey() {
-        assertEquals(17, DeviceCategory.entries.size)
+        assertEquals(18, DeviceCategory.entries.size)
         assertEquals(DeviceCategory.ROUTER_GW, DeviceCategory.fromKey("network"))
         assertEquals(DeviceCategory.PRINTER, DeviceCategory.fromKey("iot_printer"))
         assertEquals(DeviceCategory.DNS_SERVER, DeviceCategory.fromKey("dns_server"))
@@ -296,6 +296,19 @@ class LanScanUnitTests {
             gatewayIp = "10.10.0.1"
         )
         assertEquals(DeviceCategory.SERVER, debianVm.category)
+
+        // 10) Dedicated Game Servers (Arma 3 / Valheim / Icarus / Zomboid) -> GAME_SERVER + LOW Policy advisory
+        val gameHost = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.210",
+                gameServer = "Valheim (:2457) · Project Zomboid (Muldraugh, KY, :16261) · Icarus (:27018)",
+                services = listOf(ServiceInfo(port = 22), ServiceInfo(port = 3389))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.GAME_SERVER, gameHost.category)
+        assertEquals(RiskLevel.LOW, gameHost.riskLevel)
+        assertTrue(gameHost.securityFindings.any { "game server" in it.title.lowercase() })
     }
 
     @Test
@@ -316,5 +329,17 @@ class LanScanUnitTests {
         assertEquals("USW-Lite-8", parsed?.hostname)
         assertEquals("USL8P", parsed?.model)
         assertEquals("68:d7:9a:4d:f1:7e", parsed?.mac)
+
+        // Universal Quake/idTech & GameSpy1 packet parsers
+        val qPkt = byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()) +
+            "statusResponse\n\\gamename\\Quake3Arena\\sv_hostname\\^2LAN Arena\\mapname\\q3dm17\\sv_maxclients\\16\n10 42 \"Player1\"\n".toByteArray()
+        val qRes = ProtocolProbes.parseQuakeStatus(qPkt, qPkt.size, 27960)
+        assertTrue(qRes.contains("Quake3Arena"))
+        assertTrue(qRes.contains("q3dm17"))
+
+        val gsPkt = "\\gamename\\ut2004\\hostname\\UT Server\\mapname\\DM-Rankin\\numplayers\\4\\maxplayers\\16\\final\\".toByteArray()
+        val gsRes = ProtocolProbes.parseGameSpy1Status(gsPkt, gsPkt.size, 7778)
+        assertTrue(gsRes.contains("ut2004"))
+        assertTrue(gsRes.contains("4/16"))
     }
 }

@@ -148,6 +148,31 @@ internal fun HostDetailInspector(
             }
         }
 
+        // Dedicated Game Server Banner (visible sysadmin/policy callout)
+        if (host.gameServer.isNotBlank() && "teamspeak" !in host.gameServer.lowercase()) {
+            val gsColor = palette.categoryColor(io.github.mrlundaa.lanscan.model.DeviceCategory.GAME_SERVER)
+            Surface(
+                color = gsColor.copy(alpha = 0.15f),
+                border = BorderStroke(1.2.dp, gsColor.copy(alpha = 0.75f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BadgePill("GAME SERVER", gsColor)
+                    Text(
+                        host.gameServer,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         // Change Monitor Callout Card in Host Detail (for NEW / CHANGED / OFFLINE hosts)
         if (host.diffStatus != DiffStatus.ONLINE) {
             val dc = palette.statusColor(host.diffStatus)

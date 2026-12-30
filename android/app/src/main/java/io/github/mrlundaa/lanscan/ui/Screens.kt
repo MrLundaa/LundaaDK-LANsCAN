@@ -110,6 +110,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.model.DiffStatus
@@ -157,6 +158,53 @@ fun LanScanApp(vm: MainViewModel) {
     val hasActiveHostFilters = state.searchQuery.isNotBlank() ||
         state.categoryFilterKey != null ||
         state.onlyWeb || state.onlySsh || state.onlyRisks || state.onlyDnsMismatch || state.onlyChanges
+
+    // First-launch Authorized Use & Defensive Ethics Agreement (shown once until accepted)
+    if (!state.disclaimerAccepted) {
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            icon = { Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Authorized Use Notice", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "LANsCAN is a defensive network visibility and sysadmin auditing tool designed to help you inventory and protect your own network.",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "• Authorized Networks Only: Only scan networks and devices you own or have explicit written authorization to administer.",
+                        fontSize = 12.5.sp
+                    )
+                    Text(
+                        "• Defensive Purpose: Intended for troubleshooting, spotting unauthorized guests or shadow-IT services, and hardening your LAN — never for unauthorized access.",
+                        fontSize = 12.5.sp
+                    )
+                    Text(
+                        "• 100% Local & Private: All scanning runs locally on your device with zero telemetry.",
+                        fontSize = 12.5.sp
+                    )
+                    Text(
+                        "• User Responsibility: You are solely responsible for complying with applicable laws and IT policies.",
+                        fontSize = 12.5.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.acceptDisclaimer() }) {
+                    Text("I Understand & Agree")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { (context as? Activity)?.finish() }) {
+                    Text("Decline & Exit")
+                }
+            }
+        )
+    }
 
     // On phones, if a host is selected in tab 0, show dedicated Host Detail screen
     if (!isTablet && activeTab == 0 && state.selectedHost() != null) {

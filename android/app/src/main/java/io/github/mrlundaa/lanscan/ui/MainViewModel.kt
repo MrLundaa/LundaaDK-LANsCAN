@@ -61,6 +61,7 @@ data class MainUiState(
     val checkingUpdates: Boolean = false,
     val availableUpdate: UpdateInfo? = null,
     val updateBannerDismissed: Boolean = false,
+    val disclaimerAccepted: Boolean = true,
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
@@ -127,6 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             palettePreset = prefs.palettePreset,
             subtleRowTint = prefs.subtleRowTint,
             autoCheckUpdates = prefs.autoCheckUpdates,
+            disclaimerAccepted = prefs.disclaimerAcceptedVersion >= 1,
             customCategories = prefs.getCustomCategories(),
             rememberedNetworks = prefs.getRememberedNetworks()
         )
@@ -197,6 +199,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleShowOffline() = _state.update { it.copy(showOffline = !it.showOffline) }
     fun selectHost(ip: String?) = _state.update { it.copy(selectedIp = ip) }
     fun clearMessages() = _state.update { it.copy(errorMessage = null, toastMessage = null) }
+
+    fun acceptDisclaimer() {
+        prefs.disclaimerAcceptedVersion = 1
+        _state.update { it.copy(disclaimerAccepted = true) }
+    }
 
     fun acceptCurrentAsBaseline() {
         val st = _state.value

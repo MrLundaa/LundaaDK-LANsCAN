@@ -7,6 +7,21 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.7.0] - 2026-12-30
+
+### Added (Universal Multi-Protocol Game Server Discovery & Authorized Use Notice)
+- **Universal Multi-Engine Game Server Discovery Engine (Desktop & Android, zero root):**
+  - **Single-Socket Multi-Protocol UDP Sweep:** Dynamically discovers dedicated game servers across **Valve / Steamworks `A2S_INFO`** (hundreds of Steam games + dynamic `open_port` / `open_port + 1` probing for custom ports), **Minecraft Bedrock / RakNet (`UDP 19132–19133`)**, **Quake 3 / id Tech / Call of Duty / Wolfenstein: ET / Xonotic (`UDP 26000 / 27960 / 28960`)**, and **GameSpy1 (`UDP 7778 / 27900`)** — merging **multiple game servers** hosted on the same machine.
+  - **Protocol-Verified TCP / HTTP Game Probes & Management Panels:** Added **FiveM / RedM (`/info.json` on `:30120`)**, **Satisfactory 1.0+ HTTPS API (`POST /api/v1` on `:7777`)**, **Assetto Corsa (`/INFO` on `:8081`)**, expanded **Minecraft Java SLP (`:25565–25570`)**, and HTTP signatures for **Pterodactyl**, **Pelican**, **CubeCoders AMP**, **Crafty Controller**, **MCSManager**, **PufferPanel**, **Foundry VTT**, and **Dynmap / BlueMap**.
+- **New 18th Built-in Category — `Game Servers` (`game_server`) + Banner & Policy Advisory:**
+  - Added dedicated **`Game Servers`** category across all 4 color palettes on Desktop and Android, a vivid **`GAME SERVER`** callout banner in Host Detail, and an automatic **`LOW` Game Server / Policy** advisory finding in Security & Health dashboards to help sysadmins spot unauthorized shadow-IT game hosts.
+- **First-Launch Authorized Use & Defensive Ethics Disclaimer (Desktop & Android):**
+  - Added a one-time first-launch acknowledgment dialog requiring users to agree to authorized-networks-only, defensive LAN administration before using LANsCAN (with a **Decline & Exit** option).
+
+### Fixed & Improved
+- **Google Nest / Home Stereo-Pair Secondary Speakers (`_gmultichannel._tcp`):** Added `_gmultichannel` to Android's Stage 2b active mDNS `SRV`/`TXT` resolution, labeled secondary stereo speakers (`l=0`) clearly as `(Stereo Secondary)`, and inferred `Google, Inc.` vendor from Google/Nest Cast models even without ARP.
+- **Cloud-Only Nest Labs Summary:** Added a clear `"Nest Labs (Cloud-only Camera / Protect / Thermostat)"` summary hint on Desktop when a Nest Labs device exposes zero LAN ports.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added & Improved (Android Deep Scan Engine, Large `/16` Subnets & Swipe UX)
