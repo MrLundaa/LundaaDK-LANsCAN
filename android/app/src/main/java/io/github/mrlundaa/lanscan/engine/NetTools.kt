@@ -11,6 +11,9 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -439,5 +442,176 @@ object NetTools {
             jitterMs = jitter,
             samples = samples
         )
+    }
+
+    // -------------------- 7. Mail Security Diagnostics (DKIM + SMTP STARTTLS / TLS 1.3) --------------------
+    data class DkimRecordInfo(val selector: String, val qname: String, val keyType: String, val record: String)
+    data class DkimResult(val domain: String, val found: List<DkimRecordInfo>, val summary: String)
+    data class SmtpTlsResult(
+        val host: String,
+        val port: Int,
+        val banner: String,
+        val startTlsSupported: Boolean,
+        val tlsVersion: String,
+        val tls13Supported: Boolean,
+        val cipher: String,
+        val certCn: String,
+        val error: String = ""
+    )
+
+    private val COMMON_DKIM_SELECTORS = listOf("default", "google", "selector1", "selector2", "k1", "s1", "dkim", "mail")
+
+    fun checkDkim(domain: String, server: String = "1.1.1.1", selectors: List<String> = COMMON_DKIM_SELECTORS): DkimResult {
+        val dom = domain.trim().trimEnd('.')
+        if (dom.isBlank()) return DkimResult("", emptyList(), "Empty domain")
+        val found = mutableListOf<DkimRecordInfo>()
+        val kRx = Regex("k=([a-z0-9\\-]+)", RegexOption.IGNORE_CASE)
+        for (sel in selectors) {
+            val qname = "$sel._domainkey.$dom"
+            val recs = queryDnsSingle(qname, "TXT", server, 1800)
+            for (r in recs) {
+                if ("v=dkim1" in r.value.lowercase() || "p=" in r.value.lowercase()) {
+                    val kt = kRx.find(r.value)?.groupValues?.get(1)?.uppercase() ?: "RSA"
+                    found.add(DkimRecordInfo(sel, qname, kt, r.value.take(160)))
+                }
+            }
+        }
+        val summary = if (found.isNotEmpty()) {
+            "DKIM: Found ${found.size} selector(s) (${found.joinToString(", ") { it.selector }})"
+        } else {
+            "DKIM: No record matched common selectors (${selectors.take(5).joinToString(", ")})"
+        }
+        return DkimResult(dom, found, summary)
+    }
+
+    fun checkSmtpStartTls(host: String, port: Int = 587, timeoutMs: Int = 4500): SmtpTlsResult {
+        val target = host.trim()
+        if (target.isBlank()) return SmtpTlsResult("", port, "", false, "", false, "", "", "Empty mail server host")
+        var sock: Socket? = null
+        return try {
+            sock = Socket()
+            sock.connect(InetSocketAddress(target, port), timeoutMs)
+            sock.soTimeout = timeoutMs
+            val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+            val out = sock.getOutputStream()
+
+            fun readReply(): String {
+                val sb = StringBuilder()
+                while (true) {
+                    val ln = reader.readLine() ?: break
+                    sb.appendLine(ln)
+                    if (ln.length >= 4 && ln[3] == ' ') break
+                }
+                return sb.toString().trim()
+            }
+
+            val banner = readReply().lines().firstOrNull().orEmpty().take(120)
+            out.write("EHLO lanscan.local\r\n".toByteArray())
+            out.flush()
+            val ehlo = readReply()
+            val hasStartTls = "STARTTLS" in ehlo.uppercase()
+            var tlsVer = ""
+            var cipher = ""
+            var certCn = ""
+            if (hasStartTls) {
+                out.write("STARTTLS\r\n".toByteArray())
+                out.flush()
+                val stRep = readReply()
+                if (stRep.startsWith("220")) {
+                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    val sslSock = factory.createSocket(sock, target, port, true) as SSLSocket
+                    sslSock.soTimeout = timeoutMs
+                    sslSock.startHandshake()
+                    tlsVer = sslSock.session.protocol.orEmpty()
+                    cipher = sslSock.session.cipherSuite.orEmpty()
+                    val cert = sslSock.session.peerCertificates.firstOrNull() as? X509Certificate
+                    certCn = cert?.subjectX500Principal?.name?.substringAfter("CN=")?.substringBefore(",")?.trim().orEmpty()
+                    try { sslSock.close() } catch (_: Exception) {}
+                    sock = null
+                }
+            }
+            SmtpTlsResult(target, port, banner, hasStartTls, tlsVer, tlsVer == "TLSv1.3", cipher, certCn)
+        } catch (e: Exception) {
+            SmtpTlsResult(target, port, "", false, "", false, "", "", e.message ?: "SMTP connection failed")
+        } finally {
+            try { sock?.close() } catch (_: Exception) {}
+        }
+    }
+
+    // -------------------- 8. Opt-In WAN Speed & Bufferbloat Test --------------------
+    data class WanSpeedResult(
+        val downloadMbps: Double,
+        val durationSec: Double,
+        val idleLatencyMs: Double?,
+        val loadedLatencyMs: Double?,
+        val bufferbloatGrade: String,
+        val bufferbloatNote: String,
+        val error: String = ""
+    )
+
+    fun gradeBufferbloat(idleMs: Double?, loadedMs: Double?): Pair<String, String> {
+        if (idleMs == null || loadedMs == null) return "—" to "Insufficient latency samples"
+        val delta = (loadedMs - idleMs).coerceAtLeast(0.0)
+        return when {
+            delta < 5.0 -> "A+" to "+${"%.1f".format(delta)} ms under load (Ultra-low latency)"
+            delta < 30.0 -> "A" to "+${"%.1f".format(delta)} ms under load (Excellent)"
+            delta < 60.0 -> "B" to "+${"%.1f".format(delta)} ms under load (Good)"
+            delta < 200.0 -> "C" to "+${"%.1f".format(delta)} ms under load (Moderate bufferbloat)"
+            delta < 400.0 -> "D" to "+${"%.1f".format(delta)} ms under load (Noticeable bufferbloat)"
+            else -> "F" to "+${"%.1f".format(delta)} ms under load (Severe bufferbloat)"
+        }
+    }
+
+    private fun tcpRttMs(host: String, port: Int = 443, timeoutMs: Int = 1800): Double? {
+        val t0 = System.nanoTime()
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+                (System.nanoTime() - t0) / 1_000_000.0
+            }
+        } catch (_: Exception) { null }
+    }
+
+    fun runOptInWanSpeedTest(downloadBytes: Int = 10_000_000): WanSpeedResult {
+        val idleSamples = (1..4).mapNotNull { tcpRttMs("1.1.1.1", 443) }
+        val idleMs = if (idleSamples.isNotEmpty()) idleSamples.average() else null
+        val loadedSamples = java.util.Collections.synchronizedList(mutableListOf<Double>())
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val probeThread = Thread {
+            while (running.get()) {
+                tcpRttMs("1.1.1.1", 443, 1400)?.let { loadedSamples.add(it) }
+                try { Thread.sleep(250) } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true; start() }
+
+        var totalRead = 0L
+        var err = ""
+        val t0 = System.nanoTime()
+        try {
+            val conn = (URL("https://speed.cloudflare.com/__down?bytes=$downloadBytes").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 15000
+                setRequestProperty("User-Agent", "LANsCAN-Android-WAN-Test")
+            }
+            val buf = ByteArray(65536)
+            conn.inputStream.use { ins ->
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    totalRead += n
+                }
+            }
+            conn.disconnect()
+        } catch (e: Exception) {
+            err = e.message ?: "WAN download test failed"
+        } finally {
+            running.set(false)
+            try { probeThread.join(1000) } catch (_: Exception) {}
+        }
+        val elapsedSec = ((System.nanoTime() - t0) / 1_000_000_000.0).coerceAtLeast(0.001)
+        val mbps = if (totalRead > 0) (totalRead * 8.0) / (elapsedSec * 1_000_000.0) else 0.0
+        val loadedMs = if (loadedSamples.isNotEmpty()) loadedSamples.average() else idleMs
+        val (grade, note) = gradeBufferbloat(idleMs, loadedMs)
+        return WanSpeedResult(mbps, elapsedSec, idleMs, loadedMs, grade, note, err)
     }
 }

@@ -16,6 +16,7 @@ import random
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -504,3 +505,135 @@ def measure_latency_jitter(target: str, count: int = 10, timeout_sec: float = 1.
         "jitter_ms": round(jitter_ms, 2) if jitter_ms is not None else None,
         "samples": samples,
     }
+
+
+# ------------------------------------------------------------------
+# 7. Mail Server Diagnostics (DKIM Selector Check & SMTP STARTTLS / TLS 1.3)
+# ------------------------------------------------------------------
+COMMON_DKIM_SELECTORS = ("default", "google", "selector1", "selector2", "k1", "s1", "dkim", "mail")
+
+
+def check_dkim_records(
+    domain: str,
+    selectors: list[str] | None = None,
+    server: str = "1.1.1.1",
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Query `<selector>._domainkey.<domain>` TXT records to verify DKIM signing keys."""
+    dom = (domain or "").strip().rstrip(".")
+    if not dom:
+        return {"domain": "", "found": [], "checked": [], "summary": "Empty domain"}
+    sels = [s.strip() for s in (selectors or list(COMMON_DKIM_SELECTORS)) if s.strip()]
+    found: list[dict[str, str]] = []
+    for sel in sels:
+        qname = f"{sel}._domainkey.{dom}"
+        recs = _query_dns_single(qname, "TXT", server, timeout=timeout)
+        for r in recs:
+            val = str(r.get("value", ""))
+            if "v=dkim1" in val.lower() or "p=" in val.lower():
+                key_type = "RSA"
+                m = re.search(r"k=([a-z0-9\-]+)", val, re.IGNORECASE)
+                if m:
+                    key_type = m.group(1).upper()
+                found.append({"selector": sel, "qname": qname, "key_type": key_type, "record": val[:160]})
+    summary = (
+        f"DKIM: Found {len(found)} selector(s) ({', '.join(x['selector'] for x in found)})"
+        if found
+        else f"DKIM: No record matched selectors ({', '.join(sels[:5])})"
+    )
+    return {"domain": dom, "checked": sels, "found": found, "summary": summary}
+
+
+def check_smtp_starttls(
+    host: str,
+    port: int = 587,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Connect to an SMTP server (port 25/587), verify EHLO + STARTTLS, upgrade to TLS, and inspect TLS 1.3 & cert."""
+    target = (host or "").strip()
+    if not target:
+        return {"host": "", "port": port, "error": "Empty mail server host"}
+
+    def _read_smtp_reply(sock: socket.socket) -> str:
+        buf = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            lines = buf.decode("utf-8", errors="ignore").splitlines()
+            if lines and len(lines[-1]) >= 4 and lines[-1][3] == " ":
+                break
+        return buf.decode("utf-8", errors="ignore").strip()
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((target, int(port)))
+        banner = _read_smtp_reply(sock)
+        sock.sendall(b"EHLO lanscan.local\r\n")
+        ehlo = _read_smtp_reply(sock)
+        has_starttls = "STARTTLS" in ehlo.upper()
+        tls_version = ""
+        cipher_name = ""
+        cert_cn = ""
+        cert_not_after = ""
+        if has_starttls:
+            sock.sendall(b"STARTTLS\r\n")
+            st_rep = _read_smtp_reply(sock)
+            if st_rep.startswith("220"):
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                tls_sock = ctx.wrap_socket(sock, server_hostname=target)
+                tls_version = tls_sock.version() or ""
+                c = tls_sock.cipher()
+                cipher_name = c[0] if c else ""
+                cert = tls_sock.getpeercert() or {}
+                for rdn in cert.get("subject", ()):
+                    for k, v in rdn:
+                        if k == "commonName":
+                            cert_cn = str(v)
+                cert_not_after = str(cert.get("notAfter") or "")
+                try:
+                    tls_sock.sendall(b"QUIT\r\n")
+                    tls_sock.close()
+                except Exception:
+                    pass
+                sock = None  # type: ignore[assignment]
+        if sock is not None:
+            try:
+                sock.sendall(b"QUIT\r\n")
+            except Exception:
+                pass
+        return {
+            "host": target,
+            "port": int(port),
+            "banner": banner.splitlines()[0][:140] if banner else "",
+            "starttls_supported": has_starttls,
+            "tls_version": tls_version,
+            "tls13_supported": tls_version == "TLSv1.3",
+            "cipher": cipher_name,
+            "cert_cn": cert_cn,
+            "cert_not_after": cert_not_after,
+            "error": "",
+        }
+    except Exception as e:
+        return {
+            "host": target,
+            "port": int(port),
+            "banner": "",
+            "starttls_supported": False,
+            "tls_version": "",
+            "tls13_supported": False,
+            "cipher": "",
+            "cert_cn": "",
+            "cert_not_after": "",
+            "error": str(e),
+        }
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass

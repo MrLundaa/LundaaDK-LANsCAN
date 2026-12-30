@@ -132,6 +132,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional Bearer / ?token= auth secret for --web dashboard & API.",
     )
     cli.add_argument(
+        "--passive-sniffer",
+        action="store_true",
+        help="Enable real-time zero-packet Passive Traffic Sensor (ARP/mDNS/SSDP) standalone or inside --web.",
+    )
+    cli.add_argument(
+        "--isp-monitor",
+        action="store_true",
+        help="Enable opt-in WAN ISP outage monitor inside --web (logs ISP_OUTAGE/ISP_RESTORED to Timeline).",
+    )
+    cli.add_argument(
+        "--sync-to",
+        metavar="HUB_URL",
+        default="",
+        help="Push scan results to a central LANsCAN --web Hub (e.g. http://10.10.0.5:8765) for Multi-Site/VLAN visibility.",
+    )
+    cli.add_argument(
+        "--site-name",
+        default="",
+        help="Site or VLAN label used with --sync-to (e.g. 'Office-VLAN20').",
+    )
+    cli.add_argument(
+        "--sync-token",
+        default="",
+        help="Optional Bearer token for authenticating to --sync-to Hub.",
+    )
+    cli.add_argument(
         "--mcp",
         action="store_true",
         help="Run the local Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.",
@@ -158,6 +184,7 @@ def has_cli_action(args: argparse.Namespace) -> bool:
         or args.web
         or args.mcp
         or args.speedtest_server
+        or args.passive_sniffer
     )
 
 
@@ -261,18 +288,60 @@ def run_cli(args: argparse.Namespace) -> int:
             mode=args.mode,
             interval_sec=args.interval,
             auth_token=args.token,
+            enable_passive=bool(args.passive_sniffer),
+            enable_isp_monitor=bool(args.isp_monitor),
+            sync_to=args.sync_to,
+            site_name=args.site_name,
+            sync_token=args.sync_token,
         )
         httpd = create_web_server(agent, host=args.host, port=args.port)
         agent.start_background_loop()
+        extras = []
+        if args.passive_sniffer:
+            extras.append("passive-sensor=ON")
+        if args.isp_monitor:
+            extras.append("isp-monitor=ON")
+        if args.sync_to:
+            extras.append(f"sync-to={args.sync_to}")
+        extra_s = (", " + ", ".join(extras)) if extras else ""
         print(
             f"{__app_name__} v{__version__} 24/7 Web Dashboard running at http://{args.host}:{args.port}/ "
-            f"(target={args.target}, interval={args.interval}s; Ctrl+C to stop)"
+            f"(target={args.target}, interval={args.interval}s{extra_s}; Ctrl+C to stop)"
         )
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             agent.stop()
             httpd.shutdown()
+        return 0
+
+    if args.passive_sniffer and not args.scan:
+        from .passive_sensor import PassiveTrafficSensor
+        ifaces = detect_interfaces()
+        net_lbl = ifaces[0].range_str if ifaces else "LAN"
+        rem = storage.get_network_baseline(net_lbl, ifaces[0].gateway if ifaces else "")
+        known = rem[1] if rem else []
+
+        def _on_ev(ev: dict[str, Any]) -> None:
+            storage.append_custom_timeline_event(
+                event_type=str(ev.get("event_type", "HOST_JOINED")),
+                severity=str(ev.get("severity", "medium")),
+                ip=str(ev.get("ip", "")),
+                name=str(ev.get("name", "")),
+                detail=str(ev.get("detail", "")),
+                mac=str(ev.get("mac", "")),
+                network=net_lbl,
+            )
+            print(f"[{ev['timestamp']}] {ev['event_type']} {ev['ip']} ({ev.get('mac') or '—'}) — {ev['detail']}", flush=True)
+
+        sensor = PassiveTrafficSensor(network_label=net_lbl, known_hosts=known, on_event=_on_ev)
+        sensor.start()
+        print(f"{__app_name__} v{__version__} Passive Traffic Sensor watching {net_lbl} (ARP/mDNS/SSDP; Ctrl+C to stop)")
+        try:
+            while True:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            sensor.stop()
         return 0
 
     if args.wol:
@@ -373,6 +442,19 @@ def run_cli(args: argparse.Namespace) -> int:
         hosts=hosts,
         dns_servers=dns_servers,
     )
+
+    if args.sync_to:
+        from .web_server import push_sync_snapshot
+        ok, msg = push_sync_snapshot(
+            args.sync_to,
+            site_name=args.site_name or target,
+            target=target,
+            gateway=gw,
+            hosts=hosts,
+            auth_token=args.sync_token or args.token,
+        )
+        if not args.quiet:
+            print(f"Sync to {args.sync_to}: {'OK' if ok else 'FAILED'} ({msg})", file=sys.stderr)
 
     rendered = _render_output(
         hosts=hosts,

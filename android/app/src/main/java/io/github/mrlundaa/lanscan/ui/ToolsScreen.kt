@@ -29,11 +29,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import io.github.mrlundaa.lanscan.engine.NetTools
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.SnmpTelemetry
 import io.github.mrlundaa.lanscan.engine.SpeedTest
 import io.github.mrlundaa.lanscan.engine.SpyCheck
+import io.github.mrlundaa.lanscan.engine.WifiHeatmap
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
@@ -92,9 +96,14 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
     var community by remember { mutableStateOf("public") }
     var v3User by remember { mutableStateOf("") }
     var v3Pass by remember { mutableStateOf("") }
+    var v3PrivPass by remember { mutableStateOf("") }
     var v3Proto by remember { mutableStateOf("SHA256") }
     var busy by remember { mutableStateOf(false) }
     var res by remember { mutableStateOf<SnmpTelemetry.SwitchFrontPanelResult?>(null) }
+    var hwRes by remember { mutableStateOf<SnmpTelemetry.HardwareHealthResult?>(null) }
+    var oidInput by remember { mutableStateOf(SnmpTelemetry.OID_PRESETS.first().second) }
+    var oidBusy by remember { mutableStateOf(false) }
+    var oidRows by remember { mutableStateOf<List<SnmpTelemetry.OidWalkRow>>(emptyList()) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (switches.isNotEmpty()) {
@@ -126,28 +135,43 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
                 } else {
                     OutlinedTextField(value = v3User, onValueChange = { v3User = it }, label = { Text("SNMPv3 Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = v3Pass, onValueChange = { v3Pass = it }, label = { Text("Auth Password (optional)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = v3PrivPass, onValueChange = { v3PrivPass = it }, label = { Text("AES-128 Priv Password (authPriv, optional)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 Button(
                     enabled = !busy && switchIp.isNotBlank(),
                     onClick = {
                         busy = true
                         scope.launch {
+                            val ver = if (useV3) "3" else "2c"
+                            val comm = community.ifBlank { "public" }
                             res = withContext(Dispatchers.IO) {
                                 SnmpTelemetry.querySwitchFrontPanel(
                                     switchIp = switchIp.trim(),
                                     hosts = state.hosts,
-                                    snmpVersion = if (useV3) "3" else "2c",
-                                    community = community.ifBlank { "public" },
+                                    snmpVersion = ver,
+                                    community = comm,
                                     v3User = v3User.trim(),
                                     v3Pass = v3Pass,
-                                    v3Proto = v3Proto
+                                    v3Proto = v3Proto,
+                                    v3PrivPass = v3PrivPass
+                                )
+                            }
+                            hwRes = withContext(Dispatchers.IO) {
+                                SnmpTelemetry.querySwitchHardwareHealth(
+                                    switchIp = switchIp.trim(),
+                                    snmpVersion = ver,
+                                    community = comm,
+                                    v3User = v3User.trim(),
+                                    v3Pass = v3Pass,
+                                    v3Proto = v3Proto,
+                                    v3PrivPass = v3PrivPass
                                 )
                             }
                             busy = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(if (busy) "Querying Switch Ports..." else "Query Switch Front-Panel (IF-MIB + PoE)") }
+                ) { Text(if (busy) "Querying Switch Ports & Sensors..." else "Query Switch Front-Panel (IF-MIB + PoE + Health)") }
             }
         }
 
@@ -183,6 +207,58 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
                                 repeat(4 - rowPorts.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        hwRes?.let { hw ->
+            Card(shape = RoundedCornerShape(10.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Hardware Health — ${hw.summary}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    hw.sensors.take(12).forEach { s ->
+                        Text("• ${s.name} (${s.category}): ${s.display}", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        // Interactive SNMP OID Subtree Explorer
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Interactive SNMP OID Explorer", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SnmpTelemetry.OID_PRESETS.forEach { (lbl, oid) ->
+                        FilterChip(selected = oidInput == oid, onClick = { oidInput = oid }, label = { Text(lbl, fontSize = 11.sp) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = oidInput, onValueChange = { oidInput = it }, label = { Text("Root OID") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(
+                        enabled = !oidBusy && switchIp.isNotBlank() && oidInput.isNotBlank(),
+                        onClick = {
+                            oidBusy = true
+                            scope.launch {
+                                oidRows = withContext(Dispatchers.IO) {
+                                    SnmpTelemetry.walkOidSubtree(
+                                        switchIp = switchIp.trim(),
+                                        rootOid = oidInput.trim(),
+                                        snmpVersion = if (useV3) "3" else "2c",
+                                        community = community.ifBlank { "public" },
+                                        v3User = v3User.trim(),
+                                        v3Pass = v3Pass,
+                                        v3Proto = v3Proto,
+                                        v3PrivPass = v3PrivPass
+                                    )
+                                }
+                                oidBusy = false
+                            }
+                        }
+                    ) { Text(if (oidBusy) "..." else "Walk") }
+                }
+                if (oidRows.isNotEmpty()) {
+                    oidRows.take(30).forEach { r ->
+                        Text("${r.oid} = ${r.value}", fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
                     }
                 }
             }
@@ -443,7 +519,7 @@ private fun NetToolsTab(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("DNS + SPF", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN Speed", "Wi-Fi Signal").forEachIndexed { idx, lbl ->
+            listOf("DNS + Mail", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN & WAN Speed", "Wi-Fi & Heatmap").forEachIndexed { idx, lbl ->
                 FilterChip(selected = toolMode == idx, onClick = { toolMode = idx }, label = { Text(lbl, fontSize = 12.sp) })
             }
         }
@@ -452,8 +528,11 @@ private fun NetToolsTab(
             0 -> {
                 var query by remember { mutableStateOf("cloudflare.com") }
                 var server by remember { mutableStateOf(state.env?.dnsServers?.firstOrNull() ?: "1.1.1.1") }
+                var smtpHost by remember { mutableStateOf("") }
                 var busy by remember { mutableStateOf(false) }
                 var res by remember { mutableStateOf<NetTools.DnsResult?>(null) }
+                var dkimRes by remember { mutableStateOf<NetTools.DkimResult?>(null) }
+                var smtpRes by remember { mutableStateOf<NetTools.SmtpTlsResult?>(null) }
 
                 OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Domain or IP (PTR)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -468,6 +547,50 @@ private fun NetToolsTab(
                             }
                         }
                     ) { Text(if (busy) "..." else "Query") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        enabled = !busy && query.isNotBlank(),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                dkimRes = withContext(Dispatchers.IO) { NetTools.checkDkim(query, server = server) }
+                                busy = false
+                            }
+                        }
+                    ) { Text("Check DKIM", fontSize = 11.5.sp) }
+                    OutlinedTextField(value = smtpHost, onValueChange = { smtpHost = it }, label = { Text("SMTP Host (:587)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        enabled = !busy && (smtpHost.isNotBlank() || query.isNotBlank()),
+                        onClick = {
+                            busy = true
+                            val h = smtpHost.ifBlank { query }
+                            scope.launch {
+                                smtpRes = withContext(Dispatchers.IO) { NetTools.checkSmtpStartTls(h, 587) }
+                                busy = false
+                            }
+                        }
+                    ) { Text("SMTP TLS", fontSize = 11.5.sp) }
+                }
+                dkimRes?.let { d ->
+                    Card(shape = RoundedCornerShape(10.dp)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(d.summary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            d.found.forEach { f -> Text("• ${f.qname} (${f.keyType})", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                        }
+                    }
+                }
+                smtpRes?.let { s ->
+                    Card(shape = RoundedCornerShape(10.dp)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            if (s.error.isNotBlank()) {
+                                Text("SMTP ${s.host}:${s.port} error: ${s.error}", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            } else {
+                                Text("SMTP ${s.host}:${s.port} · STARTTLS: ${if (s.startTlsSupported) "Yes" else "No"} · ${s.tlsVersion.ifBlank { "Plain" }}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                if (s.cipher.isNotBlank()) Text("Cipher: ${s.cipher} · CN: ${s.certCn.ifBlank { "—" }}", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
                 res?.let { r ->
                     if (r.health.isNotEmpty()) {
@@ -668,11 +791,13 @@ private fun NetToolsTab(
                 var portStr by remember { mutableStateOf(SpeedTest.DEFAULT_PORT.toString()) }
                 var busy by remember { mutableStateOf(false) }
                 var stRes by remember { mutableStateOf<SpeedTest.SpeedTestResult?>(null) }
+                var wanBusy by remember { mutableStateOf(false) }
+                var wanRes by remember { mutableStateOf<NetTools.WanSpeedResult?>(null) }
 
                 Card(shape = RoundedCornerShape(10.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Zero-Cloud Local LAN Throughput Test", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        Text("Start the LAN SpeedTest Server on your LANsCAN Desktop (Tools → Toolbox → LAN Speed Test) or run `lanscan --speedtest-server`, then enter that machine's IP here.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Start the LAN SpeedTest Server on your LANsCAN Desktop (Tools → Toolbox → LAN & WAN Speed) or run `lanscan --speedtest-server`, then enter that machine's IP here.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(value = srvIp, onValueChange = { srvIp = it }, label = { Text("Server IP") }, singleLine = true, modifier = Modifier.weight(2f))
                             OutlinedTextField(value = portStr, onValueChange = { portStr = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -704,11 +829,41 @@ private fun NetToolsTab(
                         }
                     }
                 }
+
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Opt-In WAN Speed & Bufferbloat Test", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        Text("Zero background traffic — only contacts speed.cloudflare.com when you tap below.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(
+                            enabled = !wanBusy,
+                            onClick = {
+                                wanBusy = true
+                                scope.launch {
+                                    wanRes = withContext(Dispatchers.IO) { NetTools.runOptInWanSpeedTest(10_000_000) }
+                                    wanBusy = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (wanBusy) "Measuring WAN & Bufferbloat..." else "Run WAN Speed & Bufferbloat Test") }
+                        wanRes?.let { w ->
+                            if (w.error.isNotBlank()) {
+                                Text(w.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            } else {
+                                Text("↓ WAN: ${"%.1f".format(w.downloadMbps)} Mbps  •  Bufferbloat Grade: ${w.bufferbloatGrade}", fontWeight = FontWeight.ExtraBold, color = Color(0xFF38BDF8), fontSize = 13.5.sp)
+                                Text("${w.bufferbloatNote} (Idle ${w.idleLatencyMs?.let { "%.1f ms".format(it) } ?: "—"} → Loaded ${w.loadedLatencyMs?.let { "%.1f ms".format(it) } ?: "—"})", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
             }
             6 -> {
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 var samples by remember { mutableStateOf<List<Int>>(emptyList()) }
                 var liveEnv by remember { mutableStateOf(state.env) }
+                var heatmapPins by remember { mutableStateOf<List<WifiHeatmap.HeatmapSample>>(emptyList()) }
+                val hmGrid = remember(heatmapPins) { WifiHeatmap.interpolateGrid(heatmapPins, cols = 28, rows = 20) }
+                val hmSummary = remember(heatmapPins) { WifiHeatmap.summarize(heatmapPins) }
+
                 LaunchedEffect(Unit) {
                     while (true) {
                         val cur = NetworkEnv.detectActiveNetwork(ctx)
@@ -728,7 +883,7 @@ private fun NetToolsTab(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.5.sp
                         )
-                        Canvas(modifier = Modifier.fillMaxWidth().height(120.dp).background(Color(0xFF0B1120), RoundedCornerShape(8.dp))) {
+                        Canvas(modifier = Modifier.fillMaxWidth().height(110.dp).background(Color(0xFF0B1120), RoundedCornerShape(8.dp))) {
                             if (samples.isNotEmpty()) {
                                 val padX = 16f; val padY = 16f
                                 val w = (size.width - 2 * padX).coerceAtLeast(1f)
@@ -745,7 +900,68 @@ private fun NetToolsTab(
                                 pts.forEach { pt -> drawCircle(Color(0xFF4ADE80), radius = 5f, center = pt) }
                             }
                         }
-                        Text("Walk around rooms to watch live Wi-Fi dBm drop-offs and find dead zones with zero location permissions required.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                // Vendor-Neutral 2D Wi-Fi Floorplan Signal Heatmap Painter
+                Card(shape = RoundedCornerShape(10.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("2D Wi-Fi Floorplan Heatmap Painter", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = heatmapPins.dropLast(1) }) { Text("Undo", fontSize = 11.sp) }
+                                TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = emptyList() }) { Text("Clear", fontSize = 11.sp) }
+                            }
+                        }
+                        Text(
+                            if (hmSummary.sampleCount == 0) hmSummary.advice
+                            else "${hmSummary.sampleCount} pins · Strong ${"%.0f".format(hmSummary.strongPct)}% · Fair ${"%.0f".format(hmSummary.fairPct)}% · Weak ${"%.0f".format(hmSummary.weakPct)}%\n${hmSummary.advice}",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .background(Color(0xFF0B1120), RoundedCornerShape(10.dp))
+                                .pointerInput(liveEnv?.wifiRssiDbm) {
+                                    detectTapGestures { pos ->
+                                        val nx = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        val ny = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        val curRssi = liveEnv?.wifiRssiDbm ?: -62
+                                        heatmapPins = heatmapPins + WifiHeatmap.HeatmapSample(nx, ny, curRssi, "R${heatmapPins.size + 1}")
+                                    }
+                                }
+                        ) {
+                            // Room grid lines
+                            val gx = size.width / 6f
+                            val gy = size.height / 4f
+                            for (i in 1..5) drawLine(Color(0xFF1E293B), Offset(gx * i, 0f), Offset(gx * i, size.height), 1.5f)
+                            for (j in 1..3) drawLine(Color(0xFF1E293B), Offset(0f, gy * j), Offset(size.width, gy * j), 1.5f)
+
+                            if (hmGrid.isNotEmpty()) {
+                                val rows = hmGrid.size
+                                val cols = hmGrid[0].size
+                                val cw = size.width / cols
+                                val ch = size.height / rows
+                                for (r in 0 until rows) {
+                                    for (c in 0 until cols) {
+                                        drawRect(
+                                            color = Color(WifiHeatmap.rssiToArgb(hmGrid[r][c], alpha = 155)),
+                                            topLeft = Offset(c * cw, r * ch),
+                                            size = Size(cw + 1f, ch + 1f)
+                                        )
+                                    }
+                                }
+                            }
+                            heatmapPins.forEach { pin ->
+                                val cx = pin.x * size.width
+                                val cy = pin.y * size.height
+                                drawCircle(Color.White, radius = 9f, center = Offset(cx, cy))
+                                drawCircle(Color(WifiHeatmap.rssiToArgb(pin.rssiDbm.toDouble(), alpha = 255)), radius = 6.5f, center = Offset(cx, cy))
+                            }
+                        }
+                        Text("Walk room-to-room and tap your position on the floorplan grid above to pin live Wi-Fi dBm (vendor-neutral — works with any router/AP).", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

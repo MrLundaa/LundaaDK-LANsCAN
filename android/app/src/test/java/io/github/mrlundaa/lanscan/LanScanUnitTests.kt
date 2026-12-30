@@ -14,6 +14,7 @@ import io.github.mrlundaa.lanscan.engine.SpeedTest
 import io.github.mrlundaa.lanscan.engine.SpyCheck
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
+import io.github.mrlundaa.lanscan.engine.WifiHeatmap
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
@@ -832,5 +833,36 @@ class LanScanUnitTests {
         assertEquals(32, k256.size)
         assertEquals(20, k1.size)
         assertEquals(5209, SpeedTest.DEFAULT_PORT)
+    }
+
+    @Test
+    fun wave5_snmpv3Aes128Cfb_wifiHeatmap_andBufferbloatGrade() {
+        val key = ByteArray(16) { (it + 1).toByte() }
+        val iv = ByteArray(16) { (0xA0 + it).toByte() }
+        val plain = "SNMPv3 authPriv AES-128-CFB ScopedPDU test".toByteArray()
+        val enc = SnmpTelemetry.aes128Cfb(key, iv, plain, encrypt = true)
+        assertFalse(enc.contentEquals(plain))
+        val dec = SnmpTelemetry.aes128Cfb(key, iv, enc, encrypt = false)
+        assertTrue(dec.contentEquals(plain))
+
+        val pins = listOf(
+            WifiHeatmap.HeatmapSample(0.1f, 0.2f, -42, "AP"),
+            WifiHeatmap.HeatmapSample(0.9f, 0.85f, -86, "Garage")
+        )
+        val grid = WifiHeatmap.interpolateGrid(pins, cols = 16, rows = 12)
+        assertEquals(12, grid.size)
+        assertTrue(grid[1][1] > grid[10][14])
+        val sum = WifiHeatmap.summarize(pins)
+        assertEquals(2, sum.sampleCount)
+        assertEquals(-86, sum.minDbm)
+
+        assertEquals("A+", NetTools.gradeBufferbloat(12.0, 14.0).first)
+        assertEquals("F", NetTools.gradeBufferbloat(12.0, 450.0).first)
+
+        // Printer safety invariant after adding Shadow-AI ports (1234, 7860)
+        assertTrue(1234 in LanScanner.CURATED_PORTS)
+        assertTrue(7860 in LanScanner.CURATED_PORTS)
+        assertFalse(515 in LanScanner.CURATED_PORTS)
+        for (p in 9100..9107) assertFalse(p in LanScanner.CURATED_PORTS)
     }
 }

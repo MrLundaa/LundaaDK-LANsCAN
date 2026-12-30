@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -22,7 +23,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..dhcp_monitor import fetch_dhcp_pool_status
 from ..models import DEFAULT_COLORS, HostRecord
+
+
+class _DhcpWorker(QThread):
+    done = Signal(dict)
+
+    def __init__(self, kwargs: dict) -> None:
+        super().__init__()
+        self._kwargs = kwargs
+
+    def run(self) -> None:
+        self.done.emit(fetch_dhcp_pool_status(**self._kwargs))
 
 
 class IpamDialog(QDialog):
@@ -43,6 +56,8 @@ class IpamDialog(QDialog):
         self._cat_colors = category_colors or DEFAULT_COLORS["categories"]
         self._on_select = on_select_host
         self._by_ip: dict[str, HostRecord] = {h.ip: h for h in self._hosts}
+        self._dhcp_leases: dict[str, dict[str, str]] = {}
+        self._dhcp_worker: _DhcpWorker | None = None
 
         # Discover all /24 prefixes present across hosts and target_range
         prefixes: list[str] = []
@@ -104,6 +119,35 @@ class IpamDialog(QDialog):
         self.kpi_lbl = QLabel("")
         self.kpi_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
         layout.addWidget(self.kpi_lbl)
+
+        # Opt-in Live DHCP Pool Utilization Sync Strip
+        dhcp_row = QHBoxLayout()
+        dhcp_row.addWidget(QLabel("<b>DHCP Pool Sync:</b>"))
+        self.dhcp_prov = QComboBox()
+        self.dhcp_prov.addItem("AdGuard Home", "adguard")
+        self.dhcp_prov.addItem("Pi-hole v6", "pihole")
+        self.dhcp_prov.addItem("OPNsense", "opnsense")
+        self.dhcp_prov.addItem("UniFi", "unifi")
+        dhcp_row.addWidget(self.dhcp_prov)
+        self.dhcp_url = QLineEdit()
+        self.dhcp_url.setPlaceholderText("Server URL (e.g. http://192.168.1.2:3000)")
+        dhcp_row.addWidget(self.dhcp_url, 2)
+        self.dhcp_user = QLineEdit()
+        self.dhcp_user.setPlaceholderText("User / Key (opt)")
+        dhcp_row.addWidget(self.dhcp_user, 1)
+        self.dhcp_secret = QLineEdit()
+        self.dhcp_secret.setPlaceholderText("Pass / API Token")
+        self.dhcp_secret.setEchoMode(QLineEdit.Password)
+        dhcp_row.addWidget(self.dhcp_secret, 1)
+        self.dhcp_btn = QPushButton("Fetch DHCP Pool")
+        self.dhcp_btn.clicked.connect(self._fetch_dhcp)
+        dhcp_row.addWidget(self.dhcp_btn)
+        layout.addLayout(dhcp_row)
+
+        self.dhcp_status_lbl = QLabel("")
+        self.dhcp_status_lbl.setVisible(False)
+        self.dhcp_status_lbl.setStyleSheet("padding: 5px 10px; background: #0f172a; border: 1px solid #334155; border-radius: 6px;")
+        layout.addWidget(self.dhcp_status_lbl)
 
         # Legend
         legend = QLabel(
@@ -186,12 +230,14 @@ class IpamDialog(QDialog):
                     f"QPushButton {{ background: {bg}; color: {fg}; border: {border}; border-radius: 5px; }}"
                     f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
                 )
+                lease = self._dhcp_leases.get(ip)
+                lease_tip = f"\nDHCP Lease: {lease.get('hostname') or '—'} ({lease.get('expires') or 'active'})" if lease else ""
                 tip = (
                     f"{ip} — {h.display_name()}\n"
                     f"Status: {'OFFLINE (baseline)' if is_off else 'ONLINE'}\n"
                     f"MAC: {h.mac or '—'} ({h.vendor or 'Unknown'})\n"
                     f"Switch Port: {h.switch_port or '—'}\n"
-                    f"Risk: {h.risk_level.upper()} ({len(h.security_findings)} finding(s))"
+                    f"Risk: {h.risk_level.upper()} ({len(h.security_findings)} finding(s)){lease_tip}"
                 )
                 btn.setToolTip(tip)
                 btn.clicked.connect(lambda _=False, target_ip=ip: self._pick_host(target_ip))
@@ -238,6 +284,36 @@ class IpamDialog(QDialog):
     def _copy_ip(self, ip: str) -> None:
         QApplication.clipboard().setText(ip)
         self.copy_suggest_btn.setText(f"Copied {ip}!")
+
+    def _fetch_dhcp(self) -> None:
+        url = self.dhcp_url.text().strip()
+        if not url:
+            return
+        self.dhcp_btn.setEnabled(False)
+        self.dhcp_btn.setText("Fetching...")
+        self.dhcp_status_lbl.setVisible(True)
+        self.dhcp_status_lbl.setText(f"Querying {self.dhcp_prov.currentText()} at {url}...")
+        self._dhcp_worker = _DhcpWorker({
+            "provider": str(self.dhcp_prov.currentData() or "adguard"),
+            "base_url": url,
+            "username": self.dhcp_user.text().strip(),
+            "secret": self.dhcp_secret.text(),
+        })
+        self._dhcp_worker.done.connect(self._on_dhcp_done)
+        self._dhcp_worker.start()
+
+    def _on_dhcp_done(self, res: dict) -> None:
+        self.dhcp_btn.setEnabled(True)
+        self.dhcp_btn.setText("Fetch DHCP Pool")
+        self.dhcp_status_lbl.setVisible(True)
+        if res.get("error"):
+            self.dhcp_status_lbl.setText(f"<span style='color:#f59e0b;'>{res['error']}</span>")
+            return
+        self._dhcp_leases = dict(res.get("lease_by_ip") or {})
+        pool_s = f"{res['pool_start']}–{res['pool_end']} ({res['utilization_pct']}% used, {res['remaining_ips']} free)" if res.get("pool_size") else f"{res.get('active_leases', 0)} active leases"
+        warn = f" &nbsp;|&nbsp; <span style='color:#ef4444;'><b>{res['warning']}</b></span>" if res.get("warning") else ""
+        self.dhcp_status_lbl.setText(f"<b>{res.get('provider', 'DHCP')}:</b> {pool_s}{warn}")
+        self._render_grid()
 
     def _pick_host(self, ip: str) -> None:
         if self._on_select:

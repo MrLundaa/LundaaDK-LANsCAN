@@ -16,7 +16,7 @@ from typing import Any
 from . import __app_name__, __version__
 from .engine import NetworkScanner
 from .models import ScanConfig
-from .net_tools import calculate_subnet, dns_lookup
+from .net_tools import calculate_subnet, check_dkim_records, check_smtp_starttls, dns_lookup
 from .network_env import detect_interfaces
 from .security import analyze_network_health
 from .spy_check import analyze_hidden_cameras
@@ -70,6 +70,24 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "server": {"type": "string"},
             },
             "required": ["target"],
+        },
+    },
+    {
+        "name": "list_remote_sites",
+        "description": "List all remote VLAN / branch sites synced to this LANsCAN Hub.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "check_mail_security",
+        "description": "Run DKIM selector check for a domain and optional SMTP STARTTLS/TLS 1.3 test.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string"},
+                "smtp_host": {"type": "string"},
+                "smtp_port": {"type": "integer"},
+            },
+            "required": ["domain"],
         },
     },
 ]
@@ -163,6 +181,14 @@ def handle_mcp_request(req: dict[str, Any], storage: StorageManager | None = Non
                 payload = calculate_subnet(str(args.get("cidr") or ""))
             elif name == "dns_lookup":
                 payload = dns_lookup(str(args.get("target") or ""), server=str(args.get("server") or "1.1.1.1"))
+            elif name == "list_remote_sites":
+                payload = st.list_remote_sites()
+            elif name == "check_mail_security":
+                dom = str(args.get("domain") or "")
+                dkim = check_dkim_records(dom)
+                smtp_h = str(args.get("smtp_host") or "")
+                smtp_res = check_smtp_starttls(smtp_h, int(args.get("smtp_port") or 587)) if smtp_h else None
+                payload = {"dkim": dkim, "smtp": smtp_res}
             else:
                 return {
                     "jsonrpc": "2.0",

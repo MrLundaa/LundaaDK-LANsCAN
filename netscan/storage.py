@@ -29,6 +29,7 @@ ANNOTATIONS_PATH = os.path.join(CONFIG_DIR, "annotations.json")
 NETWORKS_PATH = os.path.join(CONFIG_DIR, "networks.json")
 TIMELINE_PATH = os.path.join(CONFIG_DIR, "timeline.json")
 UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
+SITES_PATH = os.path.join(CONFIG_DIR, "remote_sites.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
 
 
@@ -686,6 +687,72 @@ class StorageManager:
 
     def clear_timeline_events(self) -> None:
         self._save_timeline([])
+
+    def append_custom_timeline_event(
+        self,
+        event_type: str,
+        severity: str,
+        ip: str,
+        name: str,
+        detail: str,
+        mac: str = "",
+        network: str = "",
+    ) -> dict[str, Any]:
+        """Append a single custom timeline event (passive sensor arrival, ISP outage/recovery, sync node alert)."""
+        ev = {
+            "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+            "network": network,
+            "event_type": event_type.upper(),
+            "severity": severity.lower(),
+            "ip": ip,
+            "mac": mac,
+            "name": name,
+            "detail": detail,
+        }
+        existing = self._load_timeline()
+        self._save_timeline([ev] + existing)
+        return ev
+
+    # ------------------------------------------------------------------
+    # Multi-Site / Multi-VLAN Sync Node Registry
+    # ------------------------------------------------------------------
+    def _load_remote_sites(self) -> dict[str, Any]:
+        if os.path.exists(SITES_PATH):
+            try:
+                with open(SITES_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {}
+
+    def save_remote_site_snapshot(self, site_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist a synced scan snapshot pushed from a remote LANsCAN VLAN/branch node."""
+        clean_name = re.sub(r"[^A-Za-z0-9._\-\s:/]", "", (site_name or "remote-node").strip())[:64] or "remote-node"
+        sites = self._load_remote_sites()
+        hosts = payload.get("hosts") if isinstance(payload.get("hosts"), list) else []
+        online = [h for h in hosts if isinstance(h, dict) and h.get("diff_status") != "offline"]
+        rec = {
+            "site_name": clean_name,
+            "target": str(payload.get("target") or ""),
+            "gateway": str(payload.get("gateway") or ""),
+            "last_sync_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "host_count": len(online),
+            "total_count": len(hosts),
+            "risk_count": sum(1 for h in online if str(h.get("risk_level", "clean")) in ("medium", "high", "critical")),
+            "grade": str(payload.get("grade") or ""),
+            "hosts": hosts[:512],
+        }
+        sites[clean_name] = rec
+        _ensure_dirs()
+        with open(SITES_PATH, "w", encoding="utf-8") as f:
+            json.dump(sites, f, indent=2, ensure_ascii=False)
+        return rec
+
+    def list_remote_sites(self) -> list[dict[str, Any]]:
+        sites = self._load_remote_sites()
+        return sorted(sites.values(), key=lambda x: str(x.get("last_sync_at", "")), reverse=True)
 
     def record_timeline_events(
         self,

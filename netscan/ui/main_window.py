@@ -44,7 +44,14 @@ from ..exporters import export_csv, export_executive_html, export_json, export_m
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
 from ..security import evaluate_host_security
-from ..ssh_inspector import format_custom_command, inspect_host_via_ssh, parse_ip_list_file
+from ..passive_sensor import PassiveTrafficSensor
+from ..ssh_inspector import (
+    format_custom_command,
+    inspect_host_via_ssh,
+    inspect_host_windows,
+    parse_ip_list_file,
+    remote_power_action,
+)
 from ..storage import StorageManager
 from ..tools import launch_rdp, launch_sftp, launch_smb, launch_vnc, send_desktop_notification, send_wake_on_lan
 from ..watchdog import evaluate_watchdog_alerts, send_webhook_alert
@@ -67,6 +74,7 @@ from .switch_panel_dialog import SwitchPanelDialog
 from .timeline_dialog import TimelineDialog
 from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
+from .heatmap_dialog import WifiHeatmapDialog
 from .wifi_dialog import WifiAnalyzerDialog
 from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
 
@@ -439,7 +447,10 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("Visual /24 IPAM Utilization Grid...", self._on_open_ipam)
         tools_menu.addAction("Visual Switch Front-Panel (SNMPv2c/v3 & PoE)...", lambda: self._on_open_switch_panel(""))
         tools_menu.addAction("Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer...", self._on_open_wifi_analyzer)
+        tools_menu.addAction("2D Wi-Fi Floorplan Signal Heatmap Painter...", self._on_open_wifi_heatmap)
         tools_menu.addAction("Network Event Timeline & Uptime History...", self._on_open_timeline)
+        self.passive_sensor_action = tools_menu.addAction("Start Real-Time Passive Traffic Sensor (Zero-Packet)")
+        self.passive_sensor_action.triggered.connect(self._on_toggle_passive_sensor)
         tools_menu.addSeparator()
         tools_menu.addAction("Sysadmin Diagnostic Toolbox (DNS / Trace / WHOIS / Subnet / Jitter / Speed)...", self._on_open_toolbox)
         tools_menu.addAction("Travel / Hidden Camera & Spy-Device Check...", self._on_open_spy_check)
@@ -722,6 +733,8 @@ class MainWindow(QMainWindow):
         self.detail_panel.open_url_requested.connect(self._open_url)
         self.detail_panel.ssh_requested.connect(self._launch_ssh)
         self.detail_panel.ssh_inspect_requested.connect(self._on_ssh_inspect_host)
+        self.detail_panel.win_inspect_requested.connect(self._on_win_inspect_host)
+        self.detail_panel.remote_power_requested.connect(self._on_remote_power_host)
         self.detail_panel.switch_panel_requested.connect(lambda h: self._on_open_switch_panel(h.ip))
         self.detail_panel.custom_action_requested.connect(self._on_custom_action_host)
         self.detail_panel.rdp_requested.connect(self._launch_rdp)
@@ -1910,6 +1923,98 @@ class MainWindow(QMainWindow):
     def _on_open_wifi_analyzer(self) -> None:
         dlg = WifiAnalyzerDialog(parent=self)
         dlg.exec()
+
+    def _on_open_wifi_heatmap(self) -> None:
+        dlg = WifiHeatmapDialog(parent=self)
+        dlg.exec()
+
+    def _on_toggle_passive_sensor(self) -> None:
+        sensor = getattr(self, "_passive_sensor", None)
+        if sensor and sensor.running:
+            sensor.stop()
+            self._passive_sensor = None
+            self.passive_sensor_action.setText("Start Real-Time Passive Traffic Sensor (Zero-Packet)")
+            self.status_bar.showMessage("Passive Traffic Sensor stopped.", 4000)
+            return
+        net_lbl = self.target_edit.text().strip() or "LAN"
+
+        def _on_ev(ev: dict[str, Any]) -> None:
+            self.storage.append_custom_timeline_event(
+                event_type=str(ev.get("event_type", "HOST_JOINED")),
+                severity=str(ev.get("severity", "medium")),
+                ip=str(ev.get("ip", "")),
+                name=str(ev.get("name", "")),
+                detail=str(ev.get("detail", "")),
+                mac=str(ev.get("mac", "")),
+                network=net_lbl,
+            )
+
+        sensor = PassiveTrafficSensor(network_label=net_lbl, known_hosts=self.hosts, on_event=_on_ev)
+        sensor.start()
+        self._passive_sensor = sensor
+        self.passive_sensor_action.setText("Stop Real-Time Passive Traffic Sensor (ACTIVE)")
+        self.status_bar.showMessage("Passive Traffic Sensor ACTIVE — watching ARP/mDNS/SSDP for instant arrivals.", 6000)
+
+    def _on_win_inspect_host(self, host: HostRecord) -> None:
+        user, ok = QInputDialog.getText(
+            self,
+            f"Opt-In Windows PowerShell / WinRM Inspection — {host.ip}",
+            f"Optional username for {host.ip} (uses Kerberos/NTLM WinRM on Windows or ssh-agent OpenSSH — zero stored passwords):",
+            text=os.environ.get("USER") or os.environ.get("USERNAME") or "",
+        )
+        if not ok:
+            return
+        self.status_bar.showMessage(f"Inspecting Windows host {host.ip}...", 4000)
+        QApplication.processEvents()
+        res = inspect_host_windows(host.ip, username=user.strip(), port=host.ssh_port())
+        if res.get("error"):
+            QMessageBox.warning(self, "Windows Inspection Failed", str(res["error"]))
+            return
+        body = (
+            f"Target     : {res.get('target', host.ip)} ({res.get('transport', '')})\n"
+            f"OS         : {res.get('os') or 'Unknown'}\n"
+            f"Logged User: {res.get('logged_on_user') or '—'}\n"
+            f"CPU        : {res.get('cpu') or '—'}\n"
+            f"Memory     : {res.get('memory') or '—'}\n"
+            f"System Disk: {res.get('system_disk') or '—'}\n"
+            f"BitLocker  : {res.get('bitlocker') or 'Unknown'}\n"
+            f"Uptime     : {res.get('uptime') or '—'}"
+        )
+        QMessageBox.information(self, f"Windows System Inventory — {host.display_name()} ({host.ip})", body)
+
+    def _on_remote_power_host(self, host: HostRecord) -> None:
+        act_choice, ok = QInputDialog.getItem(
+            self,
+            f"Authorized Remote Power Action — {host.ip}",
+            f"Select power action for {host.display_name()} ({host.ip}):",
+            ["Reboot (Linux SSH)", "Shutdown (Linux SSH)", "Reboot (Windows)", "Shutdown (Windows)"],
+            0,
+            False,
+        )
+        if not ok or not act_choice:
+            return
+        action = "reboot" if act_choice.startswith("Reboot") else "shutdown"
+        os_kind = "windows" if "Windows" in act_choice else "linux"
+        confirm_ip, ok2 = QInputDialog.getText(
+            self,
+            f"Confirm Remote {action.upper()}",
+            f"Safety Check: Type the exact target IP ({host.ip}) to authorize remote {action.upper()}:",
+        )
+        if not ok2:
+            return
+        user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
+        success, msg = remote_power_action(
+            host.ip,
+            action=action,
+            target_os=os_kind,
+            username=user,
+            port=host.ssh_port(),
+            confirm_ip=confirm_ip.strip(),
+        )
+        if success:
+            QMessageBox.information(self, "Remote Power Action", msg)
+        else:
+            QMessageBox.warning(self, "Remote Power Action Failed", msg)
 
     def _on_import_ip_list(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

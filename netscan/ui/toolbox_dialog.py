@@ -36,7 +36,9 @@ from PySide6.QtWidgets import (
 from ..models import HostRecord
 from ..net_tools import (
     calculate_subnet,
+    check_dkim_records,
     check_public_ip_and_cgnat,
+    check_smtp_starttls,
     dns_lookup,
     measure_latency_jitter,
     run_traceroute,
@@ -44,6 +46,7 @@ from ..net_tools import (
 )
 from ..probes_wave2 import get_upnp_external_ip
 from ..speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer, run_lan_speed_test
+from ..wan_diagnostics import run_opt_in_wan_speedtest
 
 
 class _FnWorker(QThread):
@@ -207,6 +210,28 @@ class ToolboxDialog(QDialog):
         self.dns_health_lbl.setWordWrap(True)
         lay.addWidget(self.dns_health_lbl)
 
+        # Mail Security Row (DKIM Selector + SMTP STARTTLS / TLS 1.3 Check)
+        mail_row = QHBoxLayout()
+        self.dkim_btn = QPushButton("Check DKIM Selectors")
+        self.dkim_btn.clicked.connect(self._run_dkim)
+        mail_row.addWidget(self.dkim_btn)
+        self.smtp_host = QLineEdit()
+        self.smtp_host.setPlaceholderText("SMTP Host (e.g. smtp.gmail.com)")
+        self.smtp_port = QLineEdit("587")
+        self.smtp_port.setFixedWidth(60)
+        self.smtp_btn = QPushButton("Test SMTP STARTTLS / TLS 1.3")
+        self.smtp_btn.clicked.connect(self._run_smtp)
+        mail_row.addWidget(self.smtp_host, 1)
+        mail_row.addWidget(self.smtp_port)
+        mail_row.addWidget(self.smtp_btn)
+        lay.addLayout(mail_row)
+
+        self.mail_result_lbl = QLabel("")
+        self.mail_result_lbl.setWordWrap(True)
+        self.mail_result_lbl.setVisible(False)
+        self.mail_result_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 6px;")
+        lay.addWidget(self.mail_result_lbl)
+
         self.dns_table = QTableWidget(0, 4)
         self.dns_table.setHorizontalHeaderLabels(["Name", "Type", "TTL", "Value"])
         self.dns_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
@@ -234,6 +259,48 @@ class ToolboxDialog(QDialog):
             self.dns_table.setItem(i, 3, QTableWidgetItem(str(r.get("value", ""))))
         health = res.get("health") or []
         self.dns_health_lbl.setText("<b>Email / Domain Health:</b> " + " &nbsp;|&nbsp; ".join(health) if health else "")
+
+    def _run_dkim(self) -> None:
+        dom = self.dns_query.text().strip()
+        srv = self.dns_srv.currentText().strip() or "1.1.1.1"
+        if not dom:
+            return
+        self.dkim_btn.setEnabled(False)
+        self.dkim_btn.setText("Checking DKIM...")
+        self._run_bg(check_dkim_records, self._on_dkim_done, dom, None, srv)
+
+    def _on_dkim_done(self, res: dict[str, Any]) -> None:
+        self.dkim_btn.setEnabled(True)
+        self.dkim_btn.setText("Check DKIM Selectors")
+        self.mail_result_lbl.setVisible(True)
+        found = res.get("found") or []
+        details = "<br>".join(f"• <code>{f['qname']}</code> ({f['key_type']}): <code>{f['record'][:90]}...</code>" for f in found)
+        self.mail_result_lbl.setText(f"<b>{res.get('summary', '')}</b>" + (f"<br>{details}" if details else ""))
+
+    def _run_smtp(self) -> None:
+        host = self.smtp_host.text().strip() or self.dns_query.text().strip()
+        try:
+            port = int(self.smtp_port.text().strip())
+        except ValueError:
+            port = 587
+        if not host:
+            return
+        self.smtp_btn.setEnabled(False)
+        self.smtp_btn.setText("Testing SMTP...")
+        self._run_bg(check_smtp_starttls, self._on_smtp_done, host, port)
+
+    def _on_smtp_done(self, res: dict[str, Any]) -> None:
+        self.smtp_btn.setEnabled(True)
+        self.smtp_btn.setText("Test SMTP STARTTLS / TLS 1.3")
+        self.mail_result_lbl.setVisible(True)
+        if res.get("error"):
+            self.mail_result_lbl.setText(f"<span style='color:#ef4444;'>SMTP {res.get('host')}:{res.get('port')} failed: {res['error']}</span>")
+            return
+        tls_badge = f"<span style='color:#4ade80;'><b>{res['tls_version']}</b> ({res['cipher']})</span>" if res.get("tls_version") else "<span style='color:#f59e0b;'>No STARTTLS</span>"
+        self.mail_result_lbl.setText(
+            f"<b>SMTP {res['host']}:{res['port']}</b> · Banner: <code>{res.get('banner', '')}</code><br>"
+            f"STARTTLS: {'Yes' if res.get('starttls_supported') else 'No'} · TLS: {tls_badge} · Cert CN: <code>{res.get('cert_cn') or '—'}</code>"
+        )
 
     # ---------------- Tab 2: Traceroute ----------------
     def _build_trace_tab(self) -> None:
@@ -477,8 +544,24 @@ class ToolboxDialog(QDialog):
         self.st_result_lbl.setWordWrap(True)
         self.st_result_lbl.setStyleSheet("padding: 12px; background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; font-size: 13px;")
         lay.addWidget(self.st_result_lbl)
+
+        # Opt-In WAN Speed Test & Bufferbloat Grader
+        wan_box = QFrame()
+        wan_box.setFrameShape(QFrame.Shape.StyledPanel)
+        wb_lay = QVBoxLayout(wan_box)
+        wb_top = QHBoxLayout()
+        wb_top.addWidget(QLabel("<b>Opt-In WAN Internet Speed &amp; Bufferbloat Test</b> <small>(zero background traffic — only runs when clicked)</small>"))
+        wb_top.addStretch(1)
+        self.wan_btn = QPushButton("Run WAN Speed & Bufferbloat Test")
+        self.wan_btn.clicked.connect(self._run_wan_speedtest)
+        wb_top.addWidget(self.wan_btn)
+        wb_lay.addLayout(wb_top)
+        self.wan_result_lbl = QLabel("Compare your ISP internet speed & latency under load (Bufferbloat A+..F) against your local LAN speed above.")
+        self.wan_result_lbl.setWordWrap(True)
+        wb_lay.addWidget(self.wan_result_lbl)
+        lay.addWidget(wan_box)
         lay.addStretch(1)
-        self.tabs.addTab(tab, "LAN Speed Test")
+        self.tabs.addTab(tab, "LAN & WAN Speed")
 
     def _toggle_speed_server(self) -> None:
         if self._speed_srv and self._speed_srv.running:
@@ -521,6 +604,26 @@ class ToolboxDialog(QDialog):
             f"<span style='font-size:18px;color:#38bdf8;'><b>↓ Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
             f"<span style='font-size:18px;color:#4ade80;'><b>↑ Upload: {res.get('upload_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
             f"<b>RTT:</b> {rtt_s}"
+        )
+
+    def _run_wan_speedtest(self) -> None:
+        self.wan_btn.setEnabled(False)
+        self.wan_btn.setText("Testing WAN & Bufferbloat...")
+        self.wan_result_lbl.setText("Measuring idle latency, download throughput (10 MB), and loaded latency against speed.cloudflare.com...")
+        self._run_bg(run_opt_in_wan_speedtest, self._on_wan_done, 10_000_000)
+
+    def _on_wan_done(self, res: dict[str, Any]) -> None:
+        self.wan_btn.setEnabled(True)
+        self.wan_btn.setText("Run WAN Speed & Bufferbloat Test")
+        if res.get("error"):
+            self.wan_result_lbl.setText(f"<span style='color:#ef4444;'>WAN test failed: {res['error']}</span>")
+            return
+        idle_s = f"{res['idle_latency_ms']:.1f} ms" if res.get("idle_latency_ms") is not None else "—"
+        load_s = f"{res['loaded_latency_ms']:.1f} ms" if res.get("loaded_latency_ms") is not None else "—"
+        self.wan_result_lbl.setText(
+            f"<span style='font-size:16px;color:#38bdf8;'><b>↓ WAN Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;|&nbsp; "
+            f"<b>Bufferbloat Grade: {res.get('bufferbloat_grade', '—')}</b> ({res.get('bufferbloat_note', '')})<br>"
+            f"Idle RTT: {idle_s} · Loaded RTT: {load_s} · Duration: {res.get('duration_sec', 0)}s"
         )
 
     def closeEvent(self, event) -> None:

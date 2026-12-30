@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.NetworkEnvInfo
+import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.ServiceInfo
@@ -38,11 +39,11 @@ class LanScanner(private val context: Context) {
         // Full Desktop-parity curated homelab + enterprise + mail + smart-home + game ports (~185 ports; excludes 515 & 9100-9107!)
         val CURATED_PORTS = listOf(
             21, 22, 23, 25, 53, 80, 81, 88, 102, 104, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
-            502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1080, 1255, 1400, 1433, 1521, 1880, 1883,
+            502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1080, 1234, 1255, 1400, 1433, 1521, 1880, 1883,
             2022, 2049, 2222, 2283, 2323, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3333, 3389,
             3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 4786, 5000, 5001, 5055, 5060, 51821, 5357,
             5432, 5540, 5555, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467,
-            6667, 6680, 6697, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7547, 7575, 7687, 7777, 7878,
+            6667, 6680, 6697, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7547, 7575, 7687, 7777, 7860, 7878,
             8000, 8001, 8002, 8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088,
             8090, 8095, 8096, 8112, 8118, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
             8840, 8880, 8883, 8888, 8920, 8989, 9000, 9001, 9002, 9042, 9050, 9051, 9080, 9090, 9091, 9092, 9117,
@@ -975,11 +976,27 @@ class LanScanner(private val context: Context) {
             else -> ""
         }
 
-        // Wave-2 per-host HTTP/BMC probes (Shelly, WLED, Hue, Ollama AI, Redfish, IPMI)
-        if (smartDev.isBlank() && (80 in openSet || 11434 in openSet)) {
+        // Wave-2 per-host HTTP/BMC probes (Shadow-AI: Ollama/LM Studio/vLLM/Open WebUI/ComfyUI/SD, Shelly, WLED, Hue, Redfish, IPMI)
+        val shadowAiFindings = mutableListOf<SecurityFinding>()
+        val aiIotTrigger = setOf(80, 1234, 3000, 7860, 8000, 8080, 8188, 11434)
+        if (smartDev.isBlank() && openSet.any { it in aiIotTrigger }) {
             Wave2Probes.probeIotAndAiHttp(host.ip, openSet)?.let { w2 ->
                 smartDev = if (w2.name.isNotBlank() && !w2.name.equals(w2.model, true)) "${w2.name} (${w2.model})" else w2.model
                 if (harvestedMac.isBlank() && w2.mac.isNotBlank()) harvestedMac = w2.mac
+                if (w2.aiUnauth) {
+                    shadowAiFindings.add(
+                        SecurityFinding(
+                            severity = RiskLevel.MEDIUM,
+                            category = "Shadow AI",
+                            title = "Unauthenticated AI/LLM API exposed (${w2.type})",
+                            detail = "${w2.model} accepts unauthenticated LAN requests on TCP/${w2.aiPort}.",
+                            port = w2.aiPort,
+                            explanation = "This host exposes a local AI inference API (${w2.type}) directly on the LAN without authentication.",
+                            impact = "Any device on the network can run prompts, abuse GPU resources, or inspect loaded models without credentials.",
+                            recommendation = "Bind ${w2.type} to 127.0.0.1 if only used locally, or place it behind an authenticated reverse proxy / VPN."
+                        )
+                    )
+                }
             }
         }
         val bmcVendorHint = listOf("dell", "super micro", "supermicro", "hewlett", "hpe", "lenovo", "ibm", "aspeed", "raritan", "aten")
@@ -995,7 +1012,7 @@ class LanScanner(private val context: Context) {
             }
         }
 
-        val unauth = ProtocolProbes.checkUnauthServices(host.ip, openSet) + Wave2Probes.checkWave2SecurityProbes(host.ip, openSet)
+        val unauth = ProtocolProbes.checkUnauthServices(host.ip, openSet) + Wave2Probes.checkWave2SecurityProbes(host.ip, openSet) + shadowAiFindings
         val merged = host.copy(
             mac = harvestedMac,
             vendor = finalVendor,

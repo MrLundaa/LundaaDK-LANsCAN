@@ -19,6 +19,7 @@ import json
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -27,13 +28,49 @@ from .engine import NetworkScanner
 from .exporters import _build_topology_svg, compute_security_grade
 from .models import HostRecord, ScanConfig
 from .network_env import detect_interfaces
+from .passive_sensor import PassiveTrafficSensor
 from .security import analyze_network_health
 from .storage import StorageManager
+from .wan_diagnostics import IspOutageMonitor
 from .watchdog import evaluate_watchdog_alerts, send_webhook_alert
 
 
+def push_sync_snapshot(
+    hub_url: str,
+    site_name: str,
+    target: str,
+    gateway: str,
+    hosts: list[HostRecord],
+    auth_token: str = "",
+    timeout: float = 6.0,
+) -> tuple[bool, str]:
+    """Push a local scan snapshot to a central LANsCAN `--web` Hub (`/api/nodes/sync`) for Multi-Site / VLAN visibility."""
+    base = (hub_url or "").strip().rstrip("/")
+    if not base:
+        return False, "Empty hub URL"
+    if not base.startswith(("http://", "https://")):
+        base = "http://" + base
+    grade, _, _ = compute_security_grade(hosts)
+    body = json.dumps({
+        "site_name": site_name or target or "remote-node",
+        "target": target,
+        "gateway": gateway,
+        "grade": grade,
+        "hosts": [h.to_dict() for h in hosts],
+    }, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json", "User-Agent": f"LANsCAN-Sync/{__version__}"}
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token.strip()}"
+    req = urllib.request.Request(f"{base}/api/nodes/sync", data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (200 <= resp.status < 300), f"HTTP {resp.status}"
+    except Exception as e:
+        return False, str(e)
+
+
 class WebAgentState:
-    """Thread-safe state shared between background Watchdog scanner and HTTP dashboard."""
+    """Thread-safe state shared between background Watchdog scanner, Passive Sensor, ISP Monitor, and HTTP dashboard."""
 
     def __init__(
         self,
@@ -42,12 +79,22 @@ class WebAgentState:
         mode: str = "full",
         interval_sec: int = 300,
         auth_token: str = "",
+        enable_passive: bool = False,
+        enable_isp_monitor: bool = False,
+        sync_to: str = "",
+        site_name: str = "",
+        sync_token: str = "",
     ) -> None:
         self.storage = storage
         self.target_range = target_range
         self.mode = mode
         self.interval_sec = max(0, int(interval_sec))
         self.auth_token = auth_token.strip()
+        self.enable_passive = bool(enable_passive)
+        self.enable_isp_monitor = bool(enable_isp_monitor)
+        self.sync_to = sync_to.strip()
+        self.site_name = site_name.strip()
+        self.sync_token = sync_token.strip()
         self.lock = threading.Lock()
         self.hosts: list[HostRecord] = []
         self.scanning = False
@@ -56,6 +103,8 @@ class WebAgentState:
         self.gateway_ip = ""
         self.resolved_target = target_range
         self._stop_event = threading.Event()
+        self.passive_sensor: PassiveTrafficSensor | None = None
+        self.isp_monitor: IspOutageMonitor | None = None
 
         # Load remembered baseline immediately so dashboard has data before first scan completes
         ifaces = detect_interfaces()
@@ -67,6 +116,47 @@ class WebAgentState:
         rem = self.storage.get_network_baseline(self.resolved_target, self.gateway_ip)
         if rem:
             self.hosts = rem[1]
+
+        if self.enable_passive:
+            self.passive_sensor = PassiveTrafficSensor(
+                network_label=self.resolved_target,
+                known_hosts=self.hosts,
+                on_event=self._on_passive_event,
+            )
+        if self.enable_isp_monitor:
+            self.isp_monitor = IspOutageMonitor(on_transition=self._on_isp_transition)
+
+    def _on_passive_event(self, ev: dict[str, Any]) -> None:
+        self.storage.append_custom_timeline_event(
+            event_type=str(ev.get("event_type", "HOST_JOINED")),
+            severity=str(ev.get("severity", "medium")),
+            ip=str(ev.get("ip", "")),
+            name=str(ev.get("name", "")),
+            detail=str(ev.get("detail", "")),
+            mac=str(ev.get("mac", "")),
+            network=str(ev.get("network", self.resolved_target)),
+        )
+        wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
+        if wh_url:
+            send_webhook_alert(
+                wh_url,
+                f"LANsCAN Passive Sensor — {ev.get('event_type')}",
+                [f"• {ev.get('ip')} ({ev.get('mac') or 'no MAC'}) — {ev.get('detail')}"],
+                str(ev.get("severity", "medium")),
+            )
+
+    def _on_isp_transition(self, event_type: str, severity: str, detail: str) -> None:
+        self.storage.append_custom_timeline_event(
+            event_type=event_type,
+            severity=severity,
+            ip="WAN",
+            name="Internet / ISP",
+            detail=detail,
+            network=self.resolved_target,
+        )
+        wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
+        if wh_url and event_type == "ISP_RESTORED":
+            send_webhook_alert(wh_url, "LANsCAN ISP Outage Recovered", [f"• {detail}"], "medium")
 
     def run_scan_once(self) -> list[HostRecord]:
         with self.lock:
@@ -126,6 +216,17 @@ class WebAgentState:
             with self.lock:
                 self.hosts = results
                 self.last_scan_at = datetime.datetime.now().isoformat(timespec="seconds")
+            if self.passive_sensor:
+                self.passive_sensor.seed_known_hosts(results)
+            if self.sync_to:
+                push_sync_snapshot(
+                    self.sync_to,
+                    site_name=self.site_name or target,
+                    target=target,
+                    gateway=gw,
+                    hosts=results,
+                    auth_token=self.sync_token or self.auth_token,
+                )
             return results
         except Exception as e:
             with self.lock:
@@ -136,6 +237,11 @@ class WebAgentState:
                 self.scanning = False
 
     def start_background_loop(self) -> None:
+        if self.passive_sensor:
+            self.passive_sensor.start()
+        if self.isp_monitor:
+            self.isp_monitor.start()
+
         def _loop() -> None:
             self.run_scan_once()
             if self.interval_sec <= 0:
@@ -147,6 +253,10 @@ class WebAgentState:
 
     def stop(self) -> None:
         self._stop_event.set()
+        if self.passive_sensor:
+            self.passive_sensor.stop()
+        if self.isp_monitor:
+            self.isp_monitor.stop()
 
 
 def build_web_dashboard_html(state: WebAgentState) -> str:
@@ -192,6 +302,33 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
             f"<td>{html.escape(ev.get('detail', ''))}</td></tr>"
         )
 
+    remote_sites = state.storage.list_remote_sites()
+    site_rows = []
+    for s in remote_sites:
+        site_rows.append(
+            f"<tr><td><b>{html.escape(str(s.get('site_name', '')))}</b></td>"
+            f"<td><code>{html.escape(str(s.get('target', '')))}</code></td>"
+            f"<td>{int(s.get('host_count', 0))} online</td>"
+            f"<td>{int(s.get('risk_count', 0))}</td>"
+            f"<td><b>{html.escape(str(s.get('grade', '—')))}</b></td>"
+            f"<td><code>{html.escape(str(s.get('last_sync_at', '')))}</code></td></tr>"
+        )
+    sites_section = (
+        f"<h2>Synced Multi-Site / VLAN Nodes ({len(site_rows)})</h2>"
+        f"<div class='card'><table><thead><tr><th>Site / VLAN</th><th>Subnet</th><th>Online</th><th>Risk Alerts</th><th>Grade</th><th>Last Sync</th></tr></thead>"
+        f"<tbody>{''.join(site_rows)}</tbody></table></div>"
+    ) if site_rows else ""
+
+    passive_badge = (
+        f" | Passive Sensor: <b style='color:#22c55e;'>ACTIVE</b> ({state.passive_sensor.status_dict()['packets_observed']} obs)"
+        if state.passive_sensor else ""
+    )
+    isp_badge = ""
+    if state.isp_monitor:
+        ist = state.isp_monitor.status_dict()
+        icol = "#22c55e" if ist["online"] else "#ef4444"
+        isp_badge = f" | ISP: <b style='color:{icol};'>{'ONLINE' if ist['online'] else 'OUTAGE'}</b>"
+
     err_banner = f"<div class='card' style='border-color:#ef4444;color:#fca5a5;'>Last scan error: {html.escape(err)}</div>" if err else ""
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -222,7 +359,7 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
       <button class="btn" style="background:#0f172a;border:1px solid #334155;" onclick="location.reload()">Refresh</button>
     </span>
   </h1>
-  <div class="meta">Target: <code>{html.escape(target)}</code> | Gateway: <code>{html.escape(gw or 'Auto')}</code> | Last scan: <b>{html.escape(last_scan)}</b> | Auto-interval: {state.interval_sec}s</div>
+  <div class="meta">Target: <code>{html.escape(target)}</code> | Gateway: <code>{html.escape(gw or 'Auto')}</code> | Last scan: <b>{html.escape(last_scan)}</b> | Auto-interval: {state.interval_sec}s{passive_badge}{isp_badge}</div>
   {err_banner}
   <div class="kpis">
     <div class="card" style="display:flex;align-items:center;gap:12px;"><div class="grade" style="background:{gcol};">{grade}</div><div><b>Security Grade</b><br><small style="color:#94a3b8;">{html.escape(gdesc)}</small></div></div>
@@ -232,6 +369,7 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
   </div>
   <h2>Active Hosts ({len(online)})</h2>
   <div class="card"><table><thead><tr><th>IP</th><th>Name</th><th>Category</th><th>MAC / Vendor</th><th>Switch Port</th><th>Open Ports</th><th>Uptime</th><th>Risk</th></tr></thead><tbody>{''.join(host_rows) or '<tr><td colspan="8">No hosts scanned yet.</td></tr>'}</tbody></table></div>
+  {sites_section}
   <h2>Visual Network Topology</h2>
   <div class="card">{topo_svg or '<p>No active hosts yet.</p>'}</div>
   <h2>Chronological Network Event Timeline (Latest {len(ev_rows)})</h2>
@@ -302,6 +440,12 @@ def create_web_server(
                 grade, _, desc = compute_security_grade(hosts)
                 hdata = analyze_network_health(hosts)
                 self._send_json({"grade": grade, "summary": desc, **hdata})
+            elif path == "/api/passive":
+                self._send_json(state.passive_sensor.status_dict() if state.passive_sensor else {"running": False})
+            elif path == "/api/isp":
+                self._send_json(state.isp_monitor.status_dict() if state.isp_monitor else {"running": False})
+            elif path == "/api/nodes":
+                self._send_json(state.storage.list_remote_sites())
             else:
                 self._send_json({"error": "Not found"}, 404)
 
@@ -313,6 +457,18 @@ def create_web_server(
             if path == "/api/scan":
                 threading.Thread(target=state.run_scan_once, daemon=True).start()
                 self._send_json({"status": "scan_started"}, 202)
+            elif path == "/api/nodes/sync":
+                try:
+                    clen = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(min(clen, 4_000_000))
+                    payload = json.loads(raw.decode("utf-8", errors="ignore"))
+                    if not isinstance(payload, dict):
+                        self._send_json({"error": "JSON object expected"}, 400)
+                        return
+                    rec = state.storage.save_remote_site_snapshot(str(payload.get("site_name") or "remote-node"), payload)
+                    self._send_json({"status": "synced", "site": rec["site_name"], "host_count": rec["host_count"]}, 200)
+                except Exception as e:
+                    self._send_json({"error": str(e)}, 400)
             else:
                 self._send_json({"error": "Not found"}, 404)
 

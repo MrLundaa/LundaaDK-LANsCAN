@@ -735,6 +735,28 @@ def evaluate_host_security(
                 recommendation="Periodically review your NFS export list and keep root_squash enabled where possible.",
             )
 
+    # 3b) Shadow-AI / Unauthenticated Local LLM Inference Endpoint Exposure
+    if host.smart_device and host.smart_device.get("ai_unauth"):
+        ai_type = str(host.smart_device.get("type") or "Local AI Server")
+        ai_model = str(host.smart_device.get("model") or ai_type)
+        ai_port = int(host.smart_device.get("ai_port") or 11434)
+        add(
+            "medium",
+            "Shadow AI",
+            f"Unauthenticated AI/LLM API exposed ({ai_type})",
+            f"{ai_model} accepts unauthenticated LAN requests on TCP/{ai_port}.",
+            ai_port,
+            explanation=(
+                f"This host exposes a local AI inference API ({ai_type}) directly on the LAN without authentication."
+            ),
+            impact=(
+                "Any device on the network can run prompts, abuse GPU resources, inspect loaded models, or exfiltrate AI workflows without credentials."
+            ),
+            recommendation=(
+                f"Bind {ai_type} to 127.0.0.1 if only used locally, or place it behind an authenticated reverse proxy / VPN."
+            ),
+        )
+
     # 4) SNMP default community string
     if host.snmp:
         comm = host.snmp.get("community", "public")

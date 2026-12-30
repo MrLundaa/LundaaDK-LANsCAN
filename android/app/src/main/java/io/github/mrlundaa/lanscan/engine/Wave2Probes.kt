@@ -47,7 +47,9 @@ object Wave2Probes {
         val name: String,
         val model: String,
         val vendor: String = "",
-        val mac: String = ""
+        val mac: String = "",
+        val aiUnauth: Boolean = false,
+        val aiPort: Int = 0
     )
 
     // ------------------------------------------------------------------
@@ -414,8 +416,55 @@ object Wave2Probes {
                 return Wave2DeviceResult(
                     type = "Ollama AI Server",
                     name = "",
-                    model = if (mStr.isNotBlank()) "Ollama LLM ($mStr)" else "Ollama LLM API"
+                    model = if (mStr.isNotBlank()) "Ollama LLM ($mStr)" else "Ollama LLM API",
+                    aiUnauth = true,
+                    aiPort = 11434
                 )
+            }
+        }
+        if (1234 in openPorts) {
+            getJson("http://$ip:1234/v1/models")?.let { j ->
+                val arr = j.optJSONArray("data")
+                if (arr != null) {
+                    val names = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id")?.takeIf { s -> s.isNotBlank() } }
+                    val mStr = names.take(2).joinToString(", ")
+                    return Wave2DeviceResult("LM Studio AI Server", "", if (mStr.isNotBlank()) "LM Studio ($mStr)" else "LM Studio LLM API", aiUnauth = true, aiPort = 1234)
+                }
+            }
+        }
+        if (8188 in openPorts) {
+            getJson("http://$ip:8188/system_stats")?.let { j ->
+                if (j.has("system") || j.has("devices")) {
+                    return Wave2DeviceResult("ComfyUI AI Server", "", "ComfyUI Diffusion Server", aiUnauth = true, aiPort = 8188)
+                }
+            }
+        }
+        if (7860 in openPorts) {
+            try {
+                val conn = (URL("http://$ip:7860/sdapi/v1/sd-models").openConnection() as HttpURLConnection).apply { connectTimeout = 1000; readTimeout = 1000 }
+                if (conn.responseCode in 200..299) {
+                    val txt = conn.inputStream.bufferedReader().readText().trim()
+                    conn.disconnect()
+                    if (txt.startsWith("[")) {
+                        return Wave2DeviceResult("Stable Diffusion WebUI", "", "Automatic1111/Forge Diffusion API", aiUnauth = true, aiPort = 7860)
+                    }
+                } else conn.disconnect()
+            } catch (_: Exception) {}
+        }
+        for (p in listOf(8000, 8080)) {
+            if (p in openPorts) {
+                getJson("http://$ip:$p/v1/models")?.let { j ->
+                    if (j.optString("object") == "list" && j.has("data")) {
+                        return Wave2DeviceResult("OpenAI-Compatible LLM", "", "vLLM / LocalAI Inference API", aiUnauth = true, aiPort = p)
+                    }
+                }
+            }
+        }
+        if (3000 in openPorts) {
+            getJson("http://$ip:3000/api/config")?.let { j ->
+                if ("ollama" in j.toString().lowercase() || "open webui" in j.optString("name").lowercase()) {
+                    return Wave2DeviceResult("Open WebUI AI Hub", j.optString("name", "Open WebUI"), "Open WebUI ${j.optString("version")}".trim(), aiUnauth = false, aiPort = 3000)
+                }
             }
         }
 

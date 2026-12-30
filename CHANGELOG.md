@@ -7,6 +7,30 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.3.0] - 2026-12-30
+
+### Major Release — Passive Real-Time Traffic Sensor, SNMPv3 AES-128 & OID Explorer, Windows WinRM Inspector, 2D Wi-Fi Floorplan Heatmap, DHCP Pool Monitor, Multi-Site Sync Nodes, WAN Bufferbloat/ISP Outage & Shadow-AI Audit
+
+#### Added
+- **Continuous Passive Real-Time Traffic Sensor (`--passive-sniffer`, `netscan/passive_sensor.py`):**
+  - Zero-transmit real-time observer watching OS ARP/neighbor caches, multicast mDNS (`224.0.0.251:5353`), and SSDP (`239.255.255.250:1900`) — detects unseen arrivals (`HOST_JOINED`) and real-time IP→MAC swaps (`MAC_CHANGED` critical) within seconds between scheduled scans, logging to the Event Timeline and firing webhooks immediately.
+  - Available standalone via `--passive-sniffer`, inside `--web` (`/api/passive`), and in the Desktop GUI (`Tools → Start Real-Time Passive Traffic Sensor`).
+- **SNMPv3 `authPriv` (AES-128-CFB, RFC 3826) + Hardware Health & Interactive OID Explorer (`snmp_telemetry.py`, `switch_panel_dialog.py`, Android `SnmpTelemetry.kt` & `ToolsScreen.kt`):**
+  - Pure-stdlib FIPS-197 AES-128-CFB on Desktop and `javax.crypto` AES/CFB/NoPadding on Android (zero external dependencies).
+  - Queries RFC 2790/3433 switch hardware health sensors (CPU %, Temp °C, Fan RPM, PSU, SFP optical dBm) and provides an interactive SNMP OID subtree walker with sysadmin presets.
+- **Opt-In Windows WinRM / PowerShell Inspector & Double-Confirmed Safe Remote Power Actions (`ssh_inspector.py`, `host_detail.py`, `main_window.py`):**
+  - Read-only Windows host inspection (OS build, logged-on user, CPU/RAM/Disk, BitLocker status, uptime) via local WinRM or OpenSSH-for-Windows with zero stored passwords.
+  - Authorized Remote Reboot / Shutdown for Linux (SSH) and Windows guarded by exact target-IP confirmation.
+- **Vendor-Neutral 2D Wi-Fi Floorplan Signal Heatmap Painter (`wifi_heatmap.py`, `heatmap_dialog.py`, Android `WifiHeatmap.kt` & `ToolsScreen.kt`):**
+  - Load any PNG/JPG floorplan image or room grid, click/tap rooms while recording live Wi-Fi RSSI dBm (zero location permission on Android), render a smooth IDW Green→Yellow→Red signal & dead-zone heatmap, and export to PNG on Desktop.
+- **Live DHCP Pool Utilization Monitor & Multi-Site / Multi-VLAN Sync Nodes (`dhcp_monitor.py`, `ipam_dialog.py`, `web_server.py`, `cli.py`, `mcp_server.py`):**
+  - Opt-in read-only DHCP connectors for AdGuard Home, Pi-hole v6, OPNsense, and UniFi showing pool utilization %, exhaustion warnings, and lease hostnames right inside the `/24` IPAM Grid.
+  - Multi-Site/VLAN Sync Nodes (`--sync-to http://hub:8765 --site-name "VLAN20"`, `POST /api/nodes/sync`, `GET /api/nodes`, MCP `list_remote_sites`) streaming remote agents into one unified `--web` Hub dashboard.
+- **Opt-In WAN Speed & Bufferbloat Grader, ISP Outage Monitor & Expanded Shadow-AI Discovery (`wan_diagnostics.py`, `probes_wave2.py`, `security.py`, `NetTools.kt`, `Wave2Probes.kt`, `LanScanner.kt`):**
+  - 100% opt-in WAN download throughput + idle/loaded Bufferbloat grade (`A+`–`F`), plus optional `--isp-monitor` in `--web` logging `ISP_OUTAGE` / `ISP_RESTORED` timeline events.
+  - Detects local Shadow-AI inference servers (**Ollama `:11434`, LM Studio `:1234`, ComfyUI `:8188`, Stable Diffusion `:7860`, vLLM/LocalAI `:8000/:8080`, Open WebUI `:3000`**) and flags unauthenticated LAN-exposed AI APIs in the Security Audit.
+- **Mail Server Diagnostics — DKIM Selector Lookup & SMTP STARTTLS / TLS 1.3 (`net_tools.py`, `toolbox_dialog.py`, `mcp_server.py`, Android `NetTools.kt` & `ToolsScreen.kt`).**
+
 ## [1.2.2] - 2026-12-30
 
 ### Changed

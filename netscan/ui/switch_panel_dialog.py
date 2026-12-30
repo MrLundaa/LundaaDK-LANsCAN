@@ -18,13 +18,19 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QHeaderView,
     QVBoxLayout,
     QWidget,
 )
 
 from ..models import HostRecord
-from ..snmp_telemetry import query_switch_front_panel
+from ..snmp_telemetry import (
+    SNMP_OID_PRESETS,
+    explore_snmp_oid,
+    query_switch_front_panel,
+    query_switch_hardware_health,
+)
 
 
 class _SwitchQueryWorker(QThread):
@@ -36,7 +42,20 @@ class _SwitchQueryWorker(QThread):
 
     def run(self) -> None:
         res = query_switch_front_panel(**self._kwargs)
+        hw_kwargs = {k: v for k, v in self._kwargs.items() if k != "hosts"}
+        res["hardware"] = query_switch_hardware_health(**hw_kwargs)
         self.done.emit(res)
+
+
+class _OidWalkWorker(QThread):
+    done = Signal(list)
+
+    def __init__(self, kwargs: dict[str, Any]) -> None:
+        super().__init__()
+        self._kwargs = kwargs
+
+    def run(self) -> None:
+        self.done.emit(explore_snmp_oid(**self._kwargs))
 
 
 class SwitchPanelDialog(QDialog):
@@ -53,6 +72,7 @@ class SwitchPanelDialog(QDialog):
         self.resize(1040, 680)
         self._hosts = list(hosts)
         self._worker: _SwitchQueryWorker | None = None
+        self._oid_worker: _OidWalkWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -100,16 +120,27 @@ class SwitchPanelDialog(QDialog):
         self.v3_proto.setVisible(False)
         row1.addWidget(self.v3_proto)
 
+        self.v3_priv = QLineEdit()
+        self.v3_priv.setPlaceholderText("AES-128 Priv Pass (authPriv)")
+        self.v3_priv.setEchoMode(QLineEdit.Password)
+        self.v3_priv.setVisible(False)
+        row1.addWidget(self.v3_priv, 1)
+
         self.query_btn = QPushButton("Query Switch")
         self.query_btn.clicked.connect(self._run_query)
         row1.addWidget(self.query_btn)
         layout.addLayout(row1)
 
-        self.summary_lbl = QLabel("Select a managed switch and click <b>Query Switch</b> to render live physical port LEDs, speeds, PoE status, and connected devices.")
+        self.summary_lbl = QLabel("Select a managed switch and click <b>Query Switch</b> to render live physical port LEDs, speeds, PoE status, hardware sensors, and connected devices.")
         self.summary_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
         layout.addWidget(self.summary_lbl)
 
-        # Visual Chassis Faceplate (scroll area with RJ45/SFP port blocks!)
+        tabs = QTabWidget()
+        layout.addWidget(tabs, 1)
+
+        # ---- Tab 1: Visual Front-Panel & Ports ----
+        panel_tab = QWidget()
+        pt_lay = QVBoxLayout(panel_tab)
         face_frame = QFrame()
         face_frame.setStyleSheet("QFrame { background: #0b1120; border: 2px solid #334155; border-radius: 10px; }")
         ff_lay = QVBoxLayout(face_frame)
@@ -122,15 +153,53 @@ class SwitchPanelDialog(QDialog):
         self.port_grid.setSpacing(6)
         self.port_scroll.setWidget(self.port_holder)
         ff_lay.addWidget(self.port_scroll)
-        layout.addWidget(face_frame)
+        pt_lay.addWidget(face_frame)
 
-        # Detailed Port Table
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Port", "Link", "Speed", "PoE", "RX / TX (MB)", "Description", "Connected Host(s)"])
         self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.table, 1)
+        pt_lay.addWidget(self.table, 1)
+        tabs.addTab(panel_tab, "Front-Panel & PoE Ports")
+
+        # ---- Tab 2: Hardware Health & Interactive SNMP OID Explorer ----
+        hw_tab = QWidget()
+        hw_lay = QVBoxLayout(hw_tab)
+        self.hw_summary_lbl = QLabel("Hardware Health (CPU %, Temp °C, Fans, PSU, SFP Optical dBm) populates automatically when you query a switch.")
+        self.hw_summary_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        hw_lay.addWidget(self.hw_summary_lbl)
+
+        self.sensor_table = QTableWidget(0, 4)
+        self.sensor_table.setHorizontalHeaderLabels(["Sensor", "Category", "Reading", "Status"])
+        self.sensor_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.sensor_table.verticalHeader().setVisible(False)
+        self.sensor_table.setMaximumHeight(180)
+        hw_lay.addWidget(self.sensor_table)
+
+        oid_row = QHBoxLayout()
+        oid_row.addWidget(QLabel("<b>Interactive OID Walker:</b>"))
+        self.oid_preset = QComboBox()
+        for lbl, oid_str in SNMP_OID_PRESETS:
+            self.oid_preset.addItem(f"{lbl} ({oid_str})", oid_str)
+        self.oid_preset.currentIndexChanged.connect(lambda: self.oid_edit.setText(str(self.oid_preset.currentData() or "")))
+        oid_row.addWidget(self.oid_preset, 2)
+
+        self.oid_edit = QLineEdit(SNMP_OID_PRESETS[0][1])
+        self.oid_edit.setPlaceholderText("Root OID e.g. 1.3.6.1.2.1.1")
+        oid_row.addWidget(self.oid_edit, 2)
+
+        self.oid_walk_btn = QPushButton("Walk OID Subtree")
+        self.oid_walk_btn.clicked.connect(self._run_oid_walk)
+        oid_row.addWidget(self.oid_walk_btn)
+        hw_lay.addLayout(oid_row)
+
+        self.oid_table = QTableWidget(0, 3)
+        self.oid_table.setHorizontalHeaderLabels(["OID", "Type", "Value"])
+        self.oid_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.oid_table.verticalHeader().setVisible(False)
+        hw_lay.addWidget(self.oid_table, 1)
+        tabs.addTab(hw_tab, "Hardware Health & OID Explorer")
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.7;'>Legend: 🟢 Green = Link UP · ⚡ Amber Bolt = Delivering PoE · ⬛ Slate = Link DOWN / Admin Disabled</small>"))
@@ -146,11 +215,15 @@ class SwitchPanelDialog(QDialog):
         self.v3_user.setVisible(is_v3)
         self.v3_pass.setVisible(is_v3)
         self.v3_proto.setVisible(is_v3)
+        self.v3_priv.setVisible(is_v3)
 
-    def _run_query(self) -> None:
+    def _current_switch_ip(self) -> str:
         idx = self.sw_combo.currentIndex()
         data = self.sw_combo.itemData(idx) if idx >= 0 and self.sw_combo.currentText() == self.sw_combo.itemText(idx) else None
-        sw_ip = str(data or self.sw_combo.currentText()).split()[0].strip()
+        return str(data or self.sw_combo.currentText()).split()[0].strip()
+
+    def _run_query(self) -> None:
+        sw_ip = self._current_switch_ip()
         if not sw_ip:
             return
         self.query_btn.setEnabled(False)
@@ -164,10 +237,41 @@ class SwitchPanelDialog(QDialog):
             "v3_user": self.v3_user.text().strip(),
             "v3_auth_pass": self.v3_pass.text(),
             "v3_auth_proto": self.v3_proto.currentText(),
+            "v3_priv_pass": self.v3_priv.text(),
         }
         self._worker = _SwitchQueryWorker(kwargs)
         self._worker.done.connect(self._on_done)
         self._worker.start()
+
+    def _run_oid_walk(self) -> None:
+        sw_ip = self._current_switch_ip()
+        root_oid = self.oid_edit.text().strip()
+        if not sw_ip or not root_oid:
+            return
+        self.oid_walk_btn.setEnabled(False)
+        self.oid_walk_btn.setText("Walking...")
+        kwargs = {
+            "ip": sw_ip,
+            "root_oid": root_oid,
+            "snmp_version": str(self.ver_combo.currentData() or "2c"),
+            "community": self.comm_edit.text().strip() or "public",
+            "v3_user": self.v3_user.text().strip(),
+            "v3_auth_pass": self.v3_pass.text(),
+            "v3_auth_proto": self.v3_proto.currentText(),
+            "v3_priv_pass": self.v3_priv.text(),
+        }
+        self._oid_worker = _OidWalkWorker(kwargs)
+        self._oid_worker.done.connect(self._on_oid_done)
+        self._oid_worker.start()
+
+    def _on_oid_done(self, rows: list[dict[str, str]]) -> None:
+        self.oid_walk_btn.setEnabled(True)
+        self.oid_walk_btn.setText("Walk OID Subtree")
+        self.oid_table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            self.oid_table.setItem(i, 0, QTableWidgetItem(str(r.get("oid", ""))))
+            self.oid_table.setItem(i, 1, QTableWidgetItem(str(r.get("type", ""))))
+            self.oid_table.setItem(i, 2, QTableWidgetItem(str(r.get("value", ""))))
 
     def _on_done(self, res: dict[str, Any]) -> None:
         self.query_btn.setEnabled(True)
@@ -217,3 +321,14 @@ class SwitchPanelDialog(QDialog):
             self.table.setItem(i, 4, QTableWidgetItem(f"{p['in_mb']} / {p['out_mb']}"))
             self.table.setItem(i, 5, QTableWidgetItem(p["descr"]))
             self.table.setItem(i, 6, QTableWidgetItem(", ".join(p["connected_hosts"]) or "—"))
+
+        hw = res.get("hardware") or {}
+        if hw:
+            self.hw_summary_lbl.setText(f"<b>{res.get('switch_ip', '')} Hardware Health:</b> {hw.get('summary', '')}")
+            sensors = hw.get("sensors") or []
+            self.sensor_table.setRowCount(len(sensors))
+            for i, s in enumerate(sensors):
+                self.sensor_table.setItem(i, 0, QTableWidgetItem(str(s.get("name", ""))))
+                self.sensor_table.setItem(i, 1, QTableWidgetItem(str(s.get("category", ""))))
+                self.sensor_table.setItem(i, 2, QTableWidgetItem(str(s.get("display", ""))))
+                self.sensor_table.setItem(i, 3, QTableWidgetItem("OK" if s.get("ok") else "FAULT"))

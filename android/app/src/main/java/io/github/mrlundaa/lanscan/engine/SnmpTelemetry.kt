@@ -5,13 +5,18 @@ import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Rich Managed Switch Front-Panel SNMP Telemetry (SNMPv2c & SNMPv3 USM SHA-256/SHA-1).
- * Pure Kotlin stdlib — reads IF-MIB port status/speed/traffic + RFC 3621 POWER-ETHERNET-MIB PoE state.
+ * Rich Managed Switch Front-Panel SNMP Telemetry (SNMPv2c & SNMPv3 USM authNoPriv / authPriv AES-128).
+ * Pure Kotlin stdlib — reads IF-MIB port status/speed/traffic, RFC 3621 POWER-ETHERNET-MIB PoE state,
+ * RFC 2790/3433 Hardware Health Sensors (CPU/Temp/Fan/PSU/Optical), and Interactive OID Walker.
  */
 object SnmpTelemetry {
     private const val OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
@@ -26,6 +31,25 @@ object SnmpTelemetry {
     private const val OID_POE_STATUS = "1.3.6.1.2.1.105.1.1.1.6"
     private const val OID_POE_CLASS = "1.3.6.1.2.1.105.1.1.1.10"
     private const val OID_POE_CISCO_MW = "1.3.6.1.4.1.9.9.402.1.2.1.7"
+    private const val OID_HR_PROC_LOAD = "1.3.6.1.2.1.25.3.3.1.2"
+    private const val OID_ENT_PHYS_NAME = "1.3.6.1.2.1.47.1.1.1.1.7"
+    private const val OID_ENT_SENSOR_TYPE = "1.3.6.1.2.1.99.1.1.1.1"
+    private const val OID_ENT_SENSOR_SCALE = "1.3.6.1.2.1.99.1.1.1.2"
+    private const val OID_ENT_SENSOR_PREC = "1.3.6.1.2.1.99.1.1.1.3"
+    private const val OID_ENT_SENSOR_VAL = "1.3.6.1.2.1.99.1.1.1.4"
+
+    val OID_PRESETS = listOf(
+        "System Info" to "1.3.6.1.2.1.1",
+        "Interfaces (IF-MIB)" to "1.3.6.1.2.1.2.2.1.2",
+        "PoE Port Status" to "1.3.6.1.2.1.105.1.1.1.6",
+        "Hardware Sensors" to "1.3.6.1.2.1.99.1.1.1",
+        "CPU Load" to "1.3.6.1.2.1.25.3.3.1.2",
+        "Bridge MAC Table" to "1.3.6.1.2.1.17.4.3.1.2"
+    )
+
+    data class OidWalkRow(val oid: String, val value: String)
+    data class HardwareSensor(val name: String, val category: String, val display: String)
+    data class HardwareHealthResult(val cpuAvgPct: Int?, val sensors: List<HardwareSensor>, val summary: String)
 
     data class SwitchPortInfo(
         val ifIndex: Int,
@@ -158,6 +182,14 @@ object SnmpTelemetry {
         return seq(0x30, encInt(3) + hdr + encBytes(usm) + scoped)
     }
 
+    /** RFC 3826 AES-128-CFB encryption/decryption for SNMPv3 authPriv. */
+    fun aes128Cfb(key16: ByteArray, iv16: ByteArray, input: ByteArray, encrypt: Boolean): ByteArray {
+        val cipher = Cipher.getInstance("AES/CFB/NoPadding")
+        val mode = if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE
+        cipher.init(mode, SecretKeySpec(key16.copyOf(16), "AES"), IvParameterSpec(iv16.copyOf(16)))
+        return cipher.doFinal(input)
+    }
+
     private fun buildV3AuthGetNext(
         oid: String,
         user: String,
@@ -166,21 +198,37 @@ object SnmpTelemetry {
         boots: Int,
         etime: Int,
         authProto: String,
-        msgId: Int
+        msgId: Int,
+        privPass: String = ""
     ): ByteArray {
         val useAuth = authPass.isNotEmpty()
-        val hdr = seq(0x30, encInt(msgId) + encInt(65507) + encBytes(byteArrayOf(if (useAuth) 0x05 else 0x04)) + encInt(3))
+        val usePriv = useAuth && privPass.isNotEmpty()
+        val flagByte = when {
+            usePriv -> 0x07.toByte()
+            useAuth -> 0x05.toByte()
+            else -> 0x04.toByte()
+        }
+        val hdr = seq(0x30, encInt(msgId) + encInt(65507) + encBytes(byteArrayOf(flagByte)) + encInt(3))
         val (hmacAlgo, macLen) = when (authProto.uppercase().replace("-", "")) {
             "MD5" -> "HmacMD5" to 12
             "SHA", "SHA1" -> "HmacSHA1" to 12
             else -> "HmacSHA256" to 24
         }
+        val vb = seq(0x30, encOid(oid) + byteArrayOf(0x05, 0x00))
+        val pdu = seq(0xA1, encInt(msgId) + encInt(0) + encInt(0) + seq(0x30, vb))
+        val scopedPlain = seq(0x30, encBytes(engineId) + encStr("") + pdu)
+        val salt = if (usePriv) ByteArray(8).also { SecureRandom().nextBytes(it) } else ByteArray(0)
+        val scopedWire = if (usePriv) {
+            val privKey = localizeUsmKey(privPass, engineId, authProto).copyOf(16)
+            val iv = ByteBuffer.allocate(16).putInt(boots).putInt(etime).put(salt).array()
+            encBytes(aes128Cfb(privKey, iv, scopedPlain, encrypt = true))
+        } else {
+            scopedPlain
+        }
+
         fun pack(digest: ByteArray): ByteArray {
-            val usm = seq(0x30, encBytes(engineId) + encInt(boots) + encInt(etime) + encStr(user) + encBytes(digest) + encStr(""))
-            val vb = seq(0x30, encOid(oid) + byteArrayOf(0x05, 0x00))
-            val pdu = seq(0xA1, encInt(msgId) + encInt(0) + encInt(0) + seq(0x30, vb))
-            val scoped = seq(0x30, encBytes(engineId) + encStr("") + pdu)
-            return seq(0x30, encInt(3) + hdr + encBytes(usm) + scoped)
+            val usm = seq(0x30, encBytes(engineId) + encInt(boots) + encInt(etime) + encStr(user) + encBytes(digest) + encBytes(salt))
+            return seq(0x30, encInt(3) + hdr + encBytes(usm) + scopedWire)
         }
         val raw = pack(if (useAuth) ByteArray(macLen) else ByteArray(0))
         if (!useAuth) return raw
@@ -198,6 +246,7 @@ object SnmpTelemetry {
         v3User: String,
         v3Pass: String,
         v3Proto: String,
+        v3PrivPass: String = "",
         maxRows: Int = 96
     ): List<Pair<String, Any>> {
         val rows = mutableListOf<Pair<String, Any>>()
@@ -236,7 +285,7 @@ object SnmpTelemetry {
             for (i in 0 until maxRows) {
                 rid++
                 val pkt = if (useV3) {
-                    buildV3AuthGetNext(cur, v3User, v3Pass, engineId, boots, etime, v3Proto, rid)
+                    buildV3AuthGetNext(cur, v3User, v3Pass, engineId, boots, etime, v3Proto, rid, v3PrivPass)
                 } else {
                     SnmpPortMapper.buildSnmpGetNext(cur, community, rid)
                 }
@@ -245,12 +294,27 @@ object SnmpTelemetry {
                 sock.receive(rp)
                 val rawResp = rp.data.copyOf(rp.length)
                 val vbs = if (useV3) {
-                    // Extract scopedPDU and wrap in synthetic v2c envelope for SnmpPortMapper.parseSnmpResponse
                     val top = readTlv(rawResp, 0) ?: break
                     val v = readTlv(top.value, 0) ?: break
                     val g = readTlv(top.value, v.next) ?: break
                     val s = readTlv(top.value, g.next) ?: break
-                    val sc = readTlv(top.value, s.next) ?: break
+                    val scRaw = readTlv(top.value, s.next) ?: break
+                    val sc = if (scRaw.tag == 0x04 && v3PrivPass.isNotEmpty()) {
+                        val usmSeq = readTlv(s.value, 0) ?: break
+                        val eT = readTlv(usmSeq.value, 0) ?: break
+                        val bT = readTlv(usmSeq.value, eT.next) ?: break
+                        val tT = readTlv(usmSeq.value, bT.next) ?: break
+                        val uT = readTlv(usmSeq.value, tT.next) ?: break
+                        val aT = readTlv(usmSeq.value, uT.next) ?: break
+                        val pT = readTlv(usmSeq.value, aT.next) ?: break
+                        if (pT.value.size != 8) break
+                        val rBoots = bT.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                        val rTime = tT.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                        val pKey = localizeUsmKey(v3PrivPass, eT.value, v3Proto).copyOf(16)
+                        val iv = ByteBuffer.allocate(16).putInt(rBoots).putInt(rTime).put(pT.value).array()
+                        val plain = aes128Cfb(pKey, iv, scRaw.value, encrypt = false)
+                        readTlv(plain, 0) ?: break
+                    } else scRaw
                     val cEid = readTlv(sc.value, 0) ?: break
                     val cName = readTlv(sc.value, cEid.next) ?: break
                     val pdu = readTlv(sc.value, cName.next) ?: break
@@ -280,6 +344,55 @@ object SnmpTelemetry {
         else -> "${mbps}M"
     }
 
+    fun walkOidSubtree(
+        switchIp: String,
+        rootOid: String,
+        snmpVersion: String = "2c",
+        community: String = "public",
+        v3User: String = "",
+        v3Pass: String = "",
+        v3Proto: String = "SHA256",
+        v3PrivPass: String = "",
+        maxRows: Int = 80
+    ): List<OidWalkRow> {
+        return walk(switchIp, rootOid.trim().trimStart('.'), snmpVersion, community, v3User, v3Pass, v3Proto, v3PrivPass, maxRows)
+            .map { OidWalkRow(it.first, it.second.toString()) }
+    }
+
+    fun querySwitchHardwareHealth(
+        switchIp: String,
+        snmpVersion: String = "2c",
+        community: String = "public",
+        v3User: String = "",
+        v3Pass: String = "",
+        v3Proto: String = "SHA256",
+        v3PrivPass: String = ""
+    ): HardwareHealthResult {
+        fun w(oid: String, lim: Int = 64) = walk(switchIp, oid, snmpVersion, community, v3User, v3Pass, v3Proto, v3PrivPass, lim)
+        val cpus = w(OID_HR_PROC_LOAD, 16).mapNotNull { it.second as? Int }.filter { it in 0..100 }
+        val names = w(OID_ENT_PHYS_NAME, 96).mapNotNull { r -> r.first.substringAfterLast('.').toIntOrNull()?.let { it to r.second.toString().trim() } }.toMap()
+        val sType = w(OID_ENT_SENSOR_TYPE, 64).mapNotNull { r -> (r.second as? Int)?.let { v -> r.first.substringAfterLast('.').toIntOrNull()?.let { it to v } } }.toMap()
+        val sScale = w(OID_ENT_SENSOR_SCALE, 64).mapNotNull { r -> (r.second as? Int)?.let { v -> r.first.substringAfterLast('.').toIntOrNull()?.let { it to v } } }.toMap()
+        val sPrec = w(OID_ENT_SENSOR_PREC, 64).mapNotNull { r -> (r.second as? Int)?.let { v -> r.first.substringAfterLast('.').toIntOrNull()?.let { it to v } } }.toMap()
+        val sVal = w(OID_ENT_SENSOR_VAL, 64).mapNotNull { r -> (r.second as? Int)?.let { v -> r.first.substringAfterLast('.').toIntOrNull()?.let { it to v } } }.toMap()
+
+        val typeLabels = mapOf(3 to ("Volts AC" to "V"), 4 to ("Volts DC" to "V"), 5 to ("Amps" to "A"), 6 to ("Power" to "W"), 8 to ("Temp" to "°C"), 10 to ("Fan" to "RPM"), 14 to ("Optical" to "dBm"))
+        val scaleExp = mapOf(6 to -9, 7 to -6, 8 to -3, 9 to 0, 10 to 3, 11 to 6)
+        val sensors = sVal.entries.sortedBy { it.key }.map { (idx, raw) ->
+            val (cat, unit) = typeLabels[sType[idx]] ?: ("Sensor" to "")
+            val exp = (scaleExp[sScale[idx] ?: 9] ?: 0) - (sPrec[idx] ?: 0)
+            val scaled = raw * Math.pow(10.0, exp.toDouble())
+            HardwareSensor(names[idx].orEmpty().ifBlank { "$cat #$idx" }, cat, "${"%.1f".format(scaled)} $unit".trim())
+        }
+        val avgCpu = if (cpus.isNotEmpty()) cpus.average().toInt() else null
+        val summary = when {
+            avgCpu != null -> "CPU: $avgCpu% · ${sensors.size} sensor(s)"
+            sensors.isNotEmpty() -> "${sensors.size} hardware sensor(s)"
+            else -> "No RFC 2790/3433 hardware sensors reported"
+        }
+        return HardwareHealthResult(avgCpu, sensors, summary)
+    }
+
     fun querySwitchFrontPanel(
         switchIp: String,
         hosts: List<HostRecord>,
@@ -287,9 +400,10 @@ object SnmpTelemetry {
         community: String = "public",
         v3User: String = "",
         v3Pass: String = "",
-        v3Proto: String = "SHA256"
+        v3Proto: String = "SHA256",
+        v3PrivPass: String = ""
     ): SwitchFrontPanelResult {
-        fun w(oid: String, lim: Int = 96) = walk(switchIp, oid, snmpVersion, community, v3User, v3Pass, v3Proto, lim)
+        fun w(oid: String, lim: Int = 96) = walk(switchIp, oid, snmpVersion, community, v3User, v3Pass, v3Proto, v3PrivPass, lim)
         val names = w(OID_IF_NAME).associate { it.first.substringAfterLast('.').toInt() to it.second.toString().trim() }
         val descrs = w(OID_IF_DESCR).associate { it.first.substringAfterLast('.').toInt() to it.second.toString().trim() }
         if (names.isEmpty() && descrs.isEmpty()) {

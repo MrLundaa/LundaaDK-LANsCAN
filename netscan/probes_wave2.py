@@ -443,7 +443,9 @@ def probe_redfish(ip: str, port: int = 443) -> dict[str, Any] | None:
 
 
 def probe_iot_and_ai_http(ip: str, open_ports: set[int]) -> dict[str, Any] | None:
-    """Probe Shelly (/shelly), WLED (/json/info), Philips Hue (/api/0/config), and Ollama AI (:11434/api/tags)."""
+    """Probe local Shadow-AI / LLM endpoints (Ollama, LM Studio, vLLM/LocalAI, Open WebUI, ComfyUI, Stable Diffusion)
+    and smart-home JSON APIs (Shelly /shelly, WLED /json/info, Philips Hue /api/0/config)."""
+    # ---- Shadow-AI & Local LLM Inference Servers ----
     if 11434 in open_ports:
         try:
             with urllib.request.urlopen(f"http://{ip}:11434/api/tags", timeout=1.4) as r:
@@ -454,7 +456,91 @@ def probe_iot_and_ai_http(ip: str, open_ports: set[int]) -> dict[str, Any] | Non
                 "type": "Ollama AI Server",
                 "name": "",
                 "model": f"Ollama LLM ({m_str})" if m_str else "Ollama LLM API",
+                "ai_unauth": True,
+                "ai_port": 11434,
             }
+        except Exception:
+            pass
+
+    if 1234 in open_ports:
+        try:
+            with urllib.request.urlopen(f"http://{ip}:1234/v1/models", timeout=1.3) as r:
+                j = json.loads(r.read(32768).decode("utf-8", errors="ignore"))
+            if isinstance(j, dict) and isinstance(j.get("data"), list):
+                models = [str(m.get("id", "")) for m in j["data"] if isinstance(m, dict) and m.get("id")]
+                m_str = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
+                return {
+                    "type": "LM Studio AI Server",
+                    "name": "",
+                    "model": f"LM Studio OpenAI API ({m_str})" if m_str else "LM Studio Local LLM",
+                    "ai_unauth": True,
+                    "ai_port": 1234,
+                }
+        except Exception:
+            pass
+
+    if 8188 in open_ports:
+        try:
+            with urllib.request.urlopen(f"http://{ip}:8188/system_stats", timeout=1.3) as r:
+                j = json.loads(r.read(16384).decode("utf-8", errors="ignore"))
+            if isinstance(j, dict) and ("system" in j or "devices" in j):
+                devs = j.get("devices") or []
+                gpu = str(devs[0].get("name", ""))[:40] if devs and isinstance(devs[0], dict) else ""
+                return {
+                    "type": "ComfyUI AI Server",
+                    "name": "",
+                    "model": f"ComfyUI ({gpu})" if gpu else "ComfyUI Diffusion Server",
+                    "ai_unauth": True,
+                    "ai_port": 8188,
+                }
+        except Exception:
+            pass
+
+    if 7860 in open_ports:
+        try:
+            with urllib.request.urlopen(f"http://{ip}:7860/sdapi/v1/sd-models", timeout=1.3) as r:
+                j = json.loads(r.read(16384).decode("utf-8", errors="ignore"))
+            if isinstance(j, list):
+                return {
+                    "type": "Stable Diffusion WebUI",
+                    "name": "",
+                    "model": f"Automatic1111/Forge API ({len(j)} checkpoints)",
+                    "ai_unauth": True,
+                    "ai_port": 7860,
+                }
+        except Exception:
+            pass
+
+    for openai_port in (8000, 8080):
+        if openai_port in open_ports:
+            try:
+                with urllib.request.urlopen(f"http://{ip}:{openai_port}/v1/models", timeout=1.0) as r:
+                    j = json.loads(r.read(16384).decode("utf-8", errors="ignore"))
+                if isinstance(j, dict) and j.get("object") == "list" and isinstance(j.get("data"), list):
+                    models = [str(m.get("id", "")) for m in j["data"] if isinstance(m, dict) and m.get("id")]
+                    m_str = ", ".join(models[:2])
+                    return {
+                        "type": "OpenAI-Compatible LLM Server",
+                        "name": "",
+                        "model": f"vLLM / LocalAI ({m_str})" if m_str else "vLLM / LocalAI Inference API",
+                        "ai_unauth": True,
+                        "ai_port": openai_port,
+                    }
+            except Exception:
+                pass
+
+    if 3000 in open_ports:
+        try:
+            with urllib.request.urlopen(f"http://{ip}:3000/api/config", timeout=1.0) as r:
+                j = json.loads(r.read(16384).decode("utf-8", errors="ignore"))
+            if isinstance(j, dict) and ("ollama" in str(j).lower() or "open webui" in str(j.get("name", "")).lower()):
+                return {
+                    "type": "Open WebUI AI Hub",
+                    "name": str(j.get("name") or "Open WebUI"),
+                    "model": f"Open WebUI v{j.get('version', '')}".strip(),
+                    "ai_unauth": False,
+                    "ai_port": 3000,
+                }
         except Exception:
             pass
 

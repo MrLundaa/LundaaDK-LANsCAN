@@ -136,3 +136,188 @@ def format_custom_command(template: str, host: HostRecord) -> str:
         safe_v = re.sub(r"[;&|`$<>\\n\\r]", "", v)
         out = out.replace(k, safe_v)
     return out
+
+
+# ------------------------------------------------------------------
+# Opt-In Windows WinRM / PowerShell & OpenSSH-on-Windows Inspector
+# ------------------------------------------------------------------
+_WIN_PS_INSPECT_SCRIPT = (
+    "$os=Get-CimInstance Win32_OperatingSystem; "
+    "$cs=Get-CimInstance Win32_ComputerSystem; "
+    "$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1; "
+    "$d=Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\" | Select-Object -First 1; "
+    "$bl=(try{(Get-BitLockerVolume -MountPoint 'C:' -ErrorAction Stop).ProtectionStatus}catch{'Unknown'}); "
+    "Write-Output '===OS==='; Write-Output \"$($os.Caption) (Build $($os.BuildNumber))\"; "
+    "Write-Output '===USER==='; Write-Output \"$($cs.UserName)\"; "
+    "Write-Output '===CPU==='; Write-Output \"$($cpu.Name) ($($cpu.NumberOfLogicalProcessors) logical)\"; "
+    "Write-Output '===MEM==='; "
+    "$tot=[math]::Round($os.TotalVisibleMemorySize/1024); $free=[math]::Round($os.FreePhysicalMemory/1024); "
+    "Write-Output \"$($tot-$free)/$tot MB\"; "
+    "Write-Output '===DISK==='; "
+    "if($d){$dt=[math]::Round($d.Size/1GB,1);$df=[math]::Round($d.FreeSpace/1GB,1);Write-Output \"C: $([math]::Round($dt-$df,1))/$dt GB ($df GB free)\"}; "
+    "Write-Output '===BITLOCKER==='; Write-Output \"$bl\"; "
+    "Write-Output '===UPTIME==='; $up=(Get-Date)-$os.LastBootUpTime; Write-Output \"$([int]$up.TotalDays)d $($up.Hours)h $($up.Minutes)m\""
+)
+
+
+def parse_windows_inspection_output(raw: str) -> dict[str, Any]:
+    """Parse structured section output returned by the opt-in read-only Windows PowerShell inspector."""
+    sections: dict[str, list[str]] = {}
+    cur = ""
+    for ln in (raw or "").splitlines():
+        s = ln.strip()
+        m = re.match(r"^===([A-Z]+)===$", s)
+        if m:
+            cur = m.group(1)
+            sections[cur] = []
+        elif cur and s:
+            sections[cur].append(s)
+    return {
+        "os": (sections.get("OS") or [""])[0],
+        "logged_on_user": (sections.get("USER") or [""])[0] or "None / Locked",
+        "cpu": (sections.get("CPU") or [""])[0],
+        "memory": (sections.get("MEM") or [""])[0],
+        "system_disk": (sections.get("DISK") or [""])[0],
+        "bitlocker": (sections.get("BITLOCKER") or ["Unknown"])[0],
+        "uptime": (sections.get("UPTIME") or [""])[0],
+    }
+
+
+def inspect_host_windows(
+    ip: str,
+    username: str = "",
+    transport: str = "auto",
+    port: int = 22,
+    timeout: float = 12.0,
+) -> dict[str, Any]:
+    """Opt-in read-only Windows host inspection via local WinRM/PowerShell Remoting or OpenSSH-for-Windows.
+
+    Never stores passwords: uses current Kerberos/NTLM session (WinRM on Windows) or ssh-agent keys (OpenSSH).
+    """
+    try:
+        ipaddress.IPv4Address(ip.strip())
+    except ValueError:
+        return {"error": f"Invalid target IP: {ip}"}
+
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    use_winrm = (transport == "winrm") or (transport == "auto" and sys.platform == "win32")
+    if use_winrm:
+        ps_bin = shutil.which("pwsh") or shutil.which("powershell")
+        if ps_bin:
+            cmd = [
+                ps_bin, "-NoProfile", "-NonInteractive", "-Command",
+                f"Invoke-Command -ComputerName '{ip}' -ScriptBlock {{ {_WIN_PS_INSPECT_SCRIPT} }}",
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+                if proc.returncode == 0 and "===OS===" in proc.stdout:
+                    parsed = parse_windows_inspection_output(proc.stdout)
+                    parsed["error"] = ""
+                    parsed["transport"] = "WinRM / PowerShell"
+                    parsed["target"] = ip
+                    return parsed
+                if transport == "winrm":
+                    return {"error": (proc.stderr or "WinRM Invoke-Command failed (ensure Enable-PSRemoting on target).").strip()}
+            except subprocess.TimeoutExpired:
+                if transport == "winrm":
+                    return {"error": f"WinRM connection to {ip} timed out after {timeout:.0f}s."}
+            except Exception as e:
+                if transport == "winrm":
+                    return {"error": str(e)}
+
+    # Fallback / Cross-platform path: OpenSSH-for-Windows using existing SSH keys (BatchMode=yes)
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        return {"error": "Neither PowerShell WinRM nor OpenSSH client (`ssh`) is available on PATH."}
+    target = f"{username.strip()}@{ip}" if username.strip() else ip
+    remote_cmd = f'powershell -NoProfile -NonInteractive -Command "{_WIN_PS_INSPECT_SCRIPT.replace(chr(34), chr(92)+chr(34))}"'
+    cmd = [
+        ssh_bin,
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=5",
+        "-p", str(port),
+        target,
+        remote_cmd,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+        if proc.returncode != 0 and "===OS===" not in proc.stdout:
+            err = (proc.stderr or "Windows inspection failed (enable WinRM/PSRemoting or OpenSSH-for-Windows with key auth).").strip()
+            return {"error": err}
+        parsed = parse_windows_inspection_output(proc.stdout)
+        parsed["error"] = ""
+        parsed["transport"] = "OpenSSH -> PowerShell"
+        parsed["target"] = target
+        return parsed
+    except subprocess.TimeoutExpired:
+        return {"error": f"Windows SSH/PowerShell inspection of {target} timed out after {timeout:.0f}s."}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+# ------------------------------------------------------------------
+# Double-Confirmed Safe Remote Reboot / Shutdown (Linux SSH & Windows)
+# ------------------------------------------------------------------
+def remote_power_action(
+    ip: str,
+    action: str,
+    target_os: str = "linux",
+    username: str = "",
+    port: int = 22,
+    confirm_ip: str = "",
+    timeout: float = 8.0,
+) -> tuple[bool, str]:
+    """Safely trigger a remote reboot or shutdown ONLY when confirm_ip matches target ip exactly."""
+    clean_ip = (ip or "").strip()
+    if not clean_ip or (confirm_ip or "").strip() != clean_ip:
+        return False, "Confirmation mismatch: confirm_ip must exactly match the target host IP."
+    try:
+        ipaddress.IPv4Address(clean_ip)
+    except ValueError:
+        return False, f"Invalid IPv4 address: {clean_ip}"
+
+    act = (action or "").strip().lower()
+    if act not in ("reboot", "shutdown"):
+        return False, f"Unsupported power action: {action!r} (allowed: reboot, shutdown)"
+
+    os_kind = (target_os or "linux").strip().lower()
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    if os_kind == "windows" and sys.platform == "win32":
+        flag = "/r" if act == "reboot" else "/s"
+        cmd = ["shutdown", flag, "/t", "5", "/m", f"\\\\{clean_ip}", "/c", f"LANsCAN authorized remote {act}"]
+    else:
+        ssh_bin = shutil.which("ssh")
+        if not ssh_bin:
+            return False, "OpenSSH client (`ssh`) not found on PATH."
+        target = f"{username.strip()}@{clean_ip}" if username.strip() else clean_ip
+        if os_kind == "windows":
+            remote_cmd = "shutdown /r /t 5" if act == "reboot" else "shutdown /s /t 5"
+        else:
+            remote_cmd = "sudo -n reboot" if act == "reboot" else "sudo -n poweroff"
+        cmd = [
+            ssh_bin,
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=5",
+            "-p", str(port),
+            target,
+            remote_cmd,
+        ]
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+        if proc.returncode == 0:
+            return True, f"Sent authorized remote {act} command to {clean_ip}."
+        err = (proc.stderr or proc.stdout or f"Exit code {proc.returncode}").strip()
+        return False, f"Remote {act} failed: {err}"
+    except subprocess.TimeoutExpired:
+        return False, f"Remote {act} command to {clean_ip} timed out."
+    except Exception as e:
+        return False, str(e)
