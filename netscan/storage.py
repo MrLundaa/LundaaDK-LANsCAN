@@ -943,3 +943,39 @@ class StorageManager:
         }
         self.settings["topology_overrides"] = all_ov
         self.save_settings()
+
+    # ------------------------------------------------------------------
+    # 30-Second Critical Service Uptime Watchlist & Mini-DCIM Asset Meta
+    # ------------------------------------------------------------------
+    def get_watched_services(self) -> list[dict[str, str]]:
+        raw = self.settings.get("watched_services")
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict) and x.get("target")]
+        return []
+
+    def save_watched_services(self, services: list[dict[str, str]]) -> None:
+        self.settings["watched_services"] = [
+            {"name": str(s.get("name") or s.get("target")), "target": str(s.get("target"))}
+            for s in services if s.get("target")
+        ]
+        self.save_settings()
+
+    def get_asset_metadata_map(self) -> dict[str, dict[str, str]]:
+        raw = self.settings.get("asset_dcim_meta")
+        if isinstance(raw, dict):
+            return {str(k).lower(): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+        return {}
+
+    def save_host_asset_metadata(self, host_key: str, meta: dict[str, str]) -> None:
+        key = (host_key or "").strip().lower()
+        if not key:
+            return
+        cur = self.get_asset_metadata_map()
+        cur[key] = {
+            "location": str(meta.get("location") or "").strip(),
+            "rack_u": str(meta.get("rack_u") or "").strip(),
+            "serial": str(meta.get("serial") or "").strip(),
+            "warranty_until": str(meta.get("warranty_until") or "").strip(),
+        }
+        self.settings["asset_dcim_meta"] = cur
+        self.save_settings()

@@ -30,6 +30,7 @@ def render_prometheus_metrics(
     remote_sites: list[dict[str, Any]] | None = None,
     trap_syslog_stats: dict[str, Any] | None = None,
     flow_top_talkers: list[dict[str, Any]] | None = None,
+    watched_services: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render Prometheus exposition format (0.0.4) text for scraping by Prometheus / Grafana."""
     online = [h for h in hosts if h.diff_status != "offline"]
@@ -133,5 +134,19 @@ def render_prometheus_metrics(
         lines.append("# TYPE lanscan_netflow_bytes_total counter")
         for row in flow_top_talkers[:25]:
             lines.append(f'lanscan_netflow_bytes_total{{ip="{_esc_label(str(row.get("ip", "")))}"}} {int(row.get("total_bytes", 0))}')
+
+    # 30-second Critical Service synthetic checks
+    if watched_services:
+        lines.append("# HELP lanscan_service_up Synthetic HTTP/TCP/DNS service monitor status (1=up, 0=down).")
+        lines.append("# TYPE lanscan_service_up gauge")
+        lines.append("# HELP lanscan_service_latency_ms Latest synthetic service probe latency in ms.")
+        lines.append("# TYPE lanscan_service_latency_ms gauge")
+        for s in watched_services:
+            if s.get("up") is None:
+                continue
+            slbl = f'name="{_esc_label(str(s.get("name", "")))}",target="{_esc_label(str(s.get("target", "")))}"'
+            lines.append(f"lanscan_service_up{{{slbl}}} {1 if s.get('up') else 0}")
+            if s.get("latency_ms") is not None:
+                lines.append(f"lanscan_service_latency_ms{{{slbl}}} {float(s['latency_ms']):.2f}")
 
     return "\n".join(lines) + "\n"

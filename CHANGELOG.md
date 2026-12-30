@@ -7,6 +7,24 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.5.0] - 2026-12-30
+
+### Major Release — Android Missing-Device Fix, SNMP LLDP/VLAN Auto-Uplinks, Android Editable Topology, 30s Critical Service Monitor, NetBox Sync & Mini-DCIM Printable Rack/QR Labels
+
+#### Fixed
+- **Android Missing Sleeping Wi-Fi Devices Regression (`LanScanner.kt`):**
+  - Skipped redundant Stage 1 active re-sweep on hosts already found passively in Stage 0 (~40% less Wi-Fi ARP congestion), lowered `/24` Stage 1 concurrency (`64 → 32`) and stealth concurrency (`32 → 24`), added stale negative-ARP cache detection (`elapsed < 80ms` allows 1 fresh retry while real ARP failures still short-circuit with zero ghosts), and added a post-Stage-1 late-ARP harvest.
+
+#### Added
+- **Automatic Switch-to-Switch Uplinks & VLAN Tag Discovery (`netscan/snmp_portmap.py`):**
+  - Pure-stdlib IEEE 802.1AB `LLDP-MIB` neighbor discovery and `Q-BRIDGE-MIB` static VLAN name & native PVID mapping integrated directly into Switch Port Mapping and Topology `Auto-Link Switches (SNMP)`.
+- **Android Editable Interactive Topology Map (`TopologyScreen.kt`, `AppPreferences.kt`):**
+  - Long-press any device on Android Topology to assign its upstream Switch / AP / Gateway, toggle Wired (LAN) vs. Wireless (Wi-Fi), and set custom Port / AP labels persisted locally.
+- **30-Second Critical Service Uptime Monitor (`netscan/service_monitor.py`, `enterprise_dialog.py`, `web_server.py`, `prometheus_exporter.py`):**
+  - Monitors critical `http://`, `https://`, `tcp://host:port`, and `dns://host` endpoints every 30s with rolling uptime %, latency ms, `SERVICE_DOWN` / `SERVICE_RECOVERED` timeline & webhook alerts (respecting Quiet Hours), `GET /api/services`, and Prometheus `lanscan_service_up` / `lanscan_service_latency_ms` metrics.
+- **NetBox 1-Click CSV & REST API Sync + Mini-DCIM Printable Rack & QR Asset Labels (`netscan/netbox_dcim.py`, `enterprise_dialog.py`, `storage.py`, `docs/USER_MANUAL.md`):**
+  - Per-host physical Location, Rack-U, Serial #, and Warranty tracking, NetBox IPAM CSV export, opt-in NetBox REST API sync, and 1-click printable HTML Hardware Sticker Sheet with pure-SVG asset codes.
+
 ## [1.4.1] - 2026-12-30
 
 ### Added & Improved

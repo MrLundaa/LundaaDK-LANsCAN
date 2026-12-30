@@ -168,3 +168,12 @@ lanscan --mcp
 - **Why are a few devices unnamed?** Some IoT devices, phones with Private/Randomized Wi-Fi MACs, and firewalled PCs disable mDNS, NetBIOS, SNMP, and reverse DNS. You can assign a permanent friendly **Custom Label & Category** in Host Details (saved by MAC/IP across all future scans) or add PTR records to your local DNS (use **Security → DNS Fixes** to auto-generate AdGuard/dnsmasq/hosts entries!).
 - **Why did Switch Front-Panel say "No SNMP response"?** Enable read-only SNMPv2c or SNMPv3 on your managed switch (Section 4) and ensure UDP port 161 is allowed from your scanning subnet.
 - **Why did Local LAN Speed Test fail?** Make sure you started the SpeedTest Server on a LANsCAN Desktop PC (`:5209`) and entered **that PC's IP** (not your router IP). For quick internet speed with zero setup, use the **1-Tap Internet (WAN) Speed Test** above it.
+
+---
+
+## 12. Advanced v1.5.0 Tools: LLDP/VLAN Uplinks, 30s Service Monitor, NetBox & Rack/QR Labels
+
+- **Automatic Switch-to-Switch Uplinks & VLAN Tags:** Clicking **Auto-Link Switches (SNMP)** inside the Topology Map queries `BRIDGE-MIB`, `Q-BRIDGE-MIB` (VLAN IDs & names), and IEEE 802.1AB `LLDP-MIB` neighbors to automatically link switches/APs together and label VLAN tags on each port.
+- **Android Editable Topology:** Open the Topology Map (Hub icon) and **long-press any device** to choose its upstream Switch/AP, Wired (LAN) vs. Wireless (Wi-Fi), and custom port/AP label.
+- **30-Second Critical Service Uptime Monitor:** Open Desktop *Tools → Enterprise Monitor → Service Uptime (30s)* to watch critical `http://`, `https://`, `tcp://host:port`, or `dns://host` endpoints every 30s (also auto-monitored in `--web` via `/api/services` and exported to Prometheus `/metrics`!).
+- **NetBox 1-Click CSV & REST Sync + Printable Rack/QR Asset Labels:** Open *Tools → Enterprise Monitor → NetBox & Rack/QR DCIM* to assign physical Location, Rack-U, Serial #, and Warranty dates, export NetBox-ready IPAM CSV, sync directly to NetBox's REST API, or generate a printable HTML Rack & QR Asset Sticker Sheet (`Ctrl+P`).

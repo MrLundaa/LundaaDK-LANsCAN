@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -36,6 +37,8 @@ from PySide6.QtWidgets import (
 from ..flow_collector import FlowTopTalkersCollector
 from ..ldap_enrich import enrich_hosts_with_ad, query_ad_computers
 from ..models import HostRecord
+from ..netbox_dcim import build_printable_asset_sheet_html, export_netbox_csv, sync_hosts_to_netbox
+from ..service_monitor import CriticalServiceMonitor
 from ..storage import StorageManager
 from ..trap_syslog import SyslogAndTrapReceiver
 
@@ -70,6 +73,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._trap_rx: SyslogAndTrapReceiver | None = None
         self._flow_rx: FlowTopTalkersCollector | None = None
         self._ldap_worker: _LdapWorker | None = None
+        self._svc_mon = CriticalServiceMonitor(services=self._storage.get_watched_services(), interval_sec=30)
 
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -80,6 +84,8 @@ class EnterpriseMonitorDialog(QDialog):
         self._build_flow_tab()
         self._build_ldap_tab()
         self._build_maintenance_tab()
+        self._build_service_monitor_tab()
+        self._build_netbox_dcim_tab()
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.75;'>100% pure-stdlib RFC protocols (mDNS / Syslog / SNMP Traps / NetFlow v5 / sFlow v5 / LDAPv3) — zero cloud dependencies.</small>"))
@@ -427,4 +433,182 @@ class EnterpriseMonitorDialog(QDialog):
             self._trap_rx.stop()
         if self._flow_rx:
             self._flow_rx.stop()
+        self._svc_mon.stop()
         super().closeEvent(event)
+
+    # ---------------- Tab 6: 30s Critical Service Uptime Monitor ----------------
+    def _build_service_monitor_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        add_row = QHBoxLayout()
+        self.svc_name = QLineEdit()
+        self.svc_name.setPlaceholderText("Service Name (e.g. Proxmox UI, AdGuard DNS)")
+        self.svc_target = QLineEdit()
+        self.svc_target.setPlaceholderText("http://10.10.0.10:8006  |  tcp://10.10.0.50:445  |  dns://10.10.0.10")
+        add_btn = QPushButton("Add Watch")
+        add_btn.clicked.connect(self._add_watched_service)
+        check_btn = QPushButton("Check All Now")
+        check_btn.clicked.connect(self._check_services_now)
+        add_row.addWidget(self.svc_name, 1)
+        add_row.addWidget(self.svc_target, 2)
+        add_row.addWidget(add_btn)
+        add_row.addWidget(check_btn)
+        lay.addLayout(add_row)
+
+        self.svc_table = QTableWidget(0, 5)
+        self.svc_table.setHorizontalHeaderLabels(["Service", "Target", "Status", "Latency", "Uptime %"])
+        self.svc_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.svc_table.verticalHeader().setVisible(False)
+        lay.addWidget(self.svc_table, 1)
+
+        rem_row = QHBoxLayout()
+        rem_btn = QPushButton("Remove Selected")
+        rem_btn.clicked.connect(self._remove_watched_service)
+        rem_row.addWidget(rem_btn)
+        rem_row.addStretch(1)
+        lay.addLayout(rem_row)
+        self._refresh_service_table()
+        self.tabs.addTab(tab, "Service Uptime (30s)")
+
+    def _add_watched_service(self) -> None:
+        tgt = self.svc_target.text().strip()
+        if not tgt:
+            return
+        name = self.svc_name.text().strip() or tgt
+        cur = self._storage.get_watched_services()
+        cur.append({"name": name, "target": tgt})
+        self._storage.save_watched_services(cur)
+        self._svc_mon.set_services(cur)
+        self.svc_name.clear()
+        self.svc_target.clear()
+        self._check_services_now()
+
+    def _remove_watched_service(self) -> None:
+        row = self.svc_table.currentRow()
+        cur = self._storage.get_watched_services()
+        if 0 <= row < len(cur):
+            cur.pop(row)
+            self._storage.save_watched_services(cur)
+            self._svc_mon.set_services(cur)
+            self._refresh_service_table()
+
+    def _check_services_now(self) -> None:
+        self._svc_mon.check_all_once()
+        self._refresh_service_table()
+
+    def _refresh_service_table(self) -> None:
+        snap = self._svc_mon.snapshot()
+        self.svc_table.setRowCount(len(snap))
+        for i, s in enumerate(snap):
+            st_lbl = "UP · " + s["status"] if s["up"] is True else ("DOWN · " + s["status"] if s["up"] is False else "Pending")
+            lat_s = f"{s['latency_ms']:.1f} ms" if s.get("latency_ms") is not None else "—"
+            up_s = f"{s['uptime_pct']:.1f}%" if s.get("uptime_pct") is not None else "—"
+            self.svc_table.setItem(i, 0, QTableWidgetItem(s["name"]))
+            self.svc_table.setItem(i, 1, QTableWidgetItem(s["target"]))
+            self.svc_table.setItem(i, 2, QTableWidgetItem(st_lbl))
+            self.svc_table.setItem(i, 3, QTableWidgetItem(lat_s))
+            self.svc_table.setItem(i, 4, QTableWidgetItem(up_s))
+
+    # ---------------- Tab 7: NetBox Sync & Mini-DCIM Rack / QR Labels ----------------
+    def _build_netbox_dcim_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+
+        # Mini-DCIM Per-Host Physical Location / Rack-U / Serial / Warranty Editor
+        lay.addWidget(QLabel("<b>Mini-DCIM Physical Hardware &amp; Rack Asset Metadata:</b>"))
+        r1 = QHBoxLayout()
+        self.dcim_host = QComboBox()
+        for h in self._hosts:
+            self.dcim_host.addItem(f"{h.ip} — {h.display_name()[:24]}", (h.mac or h.ip).lower())
+        self.dcim_host.currentIndexChanged.connect(self._load_dcim_fields)
+        r1.addWidget(self.dcim_host, 2)
+        self.dcim_loc = QLineEdit()
+        self.dcim_loc.setPlaceholderText("Location (e.g. Garage Rack)")
+        self.dcim_rack = QLineEdit()
+        self.dcim_rack.setPlaceholderText("Rack-U (e.g. U4)")
+        self.dcim_serial = QLineEdit()
+        self.dcim_serial.setPlaceholderText("Serial #")
+        self.dcim_warranty = QLineEdit()
+        self.dcim_warranty.setPlaceholderText("Warranty (e.g. 2028-06)")
+        save_dcim = QPushButton("Save Asset")
+        save_dcim.clicked.connect(self._save_dcim_fields)
+        r1.addWidget(self.dcim_loc, 1)
+        r1.addWidget(self.dcim_rack, 1)
+        r1.addWidget(self.dcim_serial, 1)
+        r1.addWidget(self.dcim_warranty, 1)
+        r1.addWidget(save_dcim)
+        lay.addLayout(r1)
+
+        # Export & NetBox Sync Controls
+        r2 = QHBoxLayout()
+        nb_csv_btn = QPushButton("Export NetBox IPAM CSV...")
+        nb_csv_btn.clicked.connect(self._export_netbox_csv)
+        qr_btn = QPushButton("Generate Printable Rack & QR Asset Labels (.html)...")
+        qr_btn.clicked.connect(self._export_qr_labels)
+        r2.addWidget(nb_csv_btn)
+        r2.addWidget(qr_btn)
+        r2.addStretch(1)
+        lay.addLayout(r2)
+
+        r3 = QHBoxLayout()
+        r3.addWidget(QLabel("<b>Opt-In NetBox REST Sync:</b>"))
+        self.nb_url = QLineEdit()
+        self.nb_url.setPlaceholderText("https://netbox.local")
+        self.nb_tok = QLineEdit()
+        self.nb_tok.setPlaceholderText("NetBox API Token (not stored)")
+        self.nb_tok.setEchoMode(QLineEdit.Password)
+        nb_sync_btn = QPushButton("Sync Active Hosts to NetBox")
+        nb_sync_btn.clicked.connect(self._sync_netbox)
+        r3.addWidget(self.nb_url, 2)
+        r3.addWidget(self.nb_tok, 2)
+        r3.addWidget(nb_sync_btn)
+        lay.addLayout(r3)
+
+        self.dcim_status = QLabel("Assign physical Rack-U, Location, Serial & Warranty to your devices, export NetBox CSV, or print QR asset labels.")
+        lay.addWidget(self.dcim_status)
+        lay.addStretch(1)
+        self._load_dcim_fields()
+        self.tabs.addTab(tab, "NetBox & Rack/QR DCIM")
+
+    def _load_dcim_fields(self) -> None:
+        key = str(self.dcim_host.currentData() or "")
+        m = self._storage.get_asset_metadata_map().get(key) or {}
+        self.dcim_loc.setText(m.get("location", ""))
+        self.dcim_rack.setText(m.get("rack_u", ""))
+        self.dcim_serial.setText(m.get("serial", ""))
+        self.dcim_warranty.setText(m.get("warranty_until", ""))
+
+    def _save_dcim_fields(self) -> None:
+        key = str(self.dcim_host.currentData() or "")
+        if not key:
+            return
+        self._storage.save_host_asset_metadata(key, {
+            "location": self.dcim_loc.text(),
+            "rack_u": self.dcim_rack.text(),
+            "serial": self.dcim_serial.text(),
+            "warranty_until": self.dcim_warranty.text(),
+        })
+        self.dcim_status.setText(f"<span style='color:#4ade80;'>Saved physical asset metadata for {self.dcim_host.currentText()}.</span>")
+
+    def _export_netbox_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export NetBox IPAM CSV", "lanscan-netbox.csv", "CSV (*.csv)")
+        if not path:
+            return
+        cnt = export_netbox_csv(self._hosts, path, asset_meta=self._storage.get_asset_metadata_map())
+        self.dcim_status.setText(f"<span style='color:#4ade80;'>Exported {cnt} host(s) in NetBox CSV format to {path}</span>")
+
+    def _export_qr_labels(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Save Printable Rack & QR Asset Labels", "lanscan-rack-qr-labels.html", "HTML (*.html)")
+        if not path:
+            return
+        html_txt = build_printable_asset_sheet_html(self._hosts, asset_meta=self._storage.get_asset_metadata_map())
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(html_txt)
+        self.dcim_status.setText(f"<span style='color:#4ade80;'>Saved printable QR Asset Label Sheet to {path} (open in browser & press Ctrl+P).</span>")
+
+    def _sync_netbox(self) -> None:
+        res = sync_hosts_to_netbox(self._hosts, self.nb_url.text().strip(), self.nb_tok.text().strip())
+        if res.get("error") and res.get("synced", 0) == 0:
+            self.dcim_status.setText(f"<span style='color:#ef4444;'>NetBox sync failed: {res['error']}</span>")
+        else:
+            self.dcim_status.setText(f"<span style='color:#4ade80;'>NetBox Sync: {res['synced']} synced · {res['failed']} failed {res.get('error', '')}</span>")

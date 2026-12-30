@@ -496,4 +496,40 @@ class AppPreferences(context: Context) {
             out
         } catch (_: Exception) { emptyMap() }
     }
+
+    // ---- Custom Editable Topology Links (parentIp, linkType='lan'|'wifi', portLabel) ----
+    data class TopologyLinkOverride(val parentIp: String, val linkType: String = "lan", val portLabel: String = "")
+
+    fun getTopologyLinks(): Map<String, TopologyLinkOverride> {
+        val raw = prefs.getString("topology_links_json", "{}") ?: "{}"
+        return try {
+            val root = JSONObject(raw)
+            val out = mutableMapOf<String, TopologyLinkOverride>()
+            val it = root.keys()
+            while (it.hasNext()) {
+                val ip = it.next()
+                val o = root.optJSONObject(ip) ?: continue
+                out[ip] = TopologyLinkOverride(
+                    parentIp = o.optString("parent", ""),
+                    linkType = o.optString("type", "lan"),
+                    portLabel = o.optString("port", "")
+                )
+            }
+            out
+        } catch (_: Exception) { emptyMap() }
+    }
+
+    fun saveTopologyLink(ip: String, parentIp: String, linkType: String, portLabel: String) {
+        val raw = prefs.getString("topology_links_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        root.put(ip, JSONObject().put("parent", parentIp).put("type", linkType).put("port", portLabel.trim()))
+        prefs.edit().putString("topology_links_json", root.toString()).apply()
+    }
+
+    fun clearTopologyLink(ip: String) {
+        val raw = prefs.getString("topology_links_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        root.remove(ip)
+        prefs.edit().putString("topology_links_json", root.toString()).apply()
+    }
 }

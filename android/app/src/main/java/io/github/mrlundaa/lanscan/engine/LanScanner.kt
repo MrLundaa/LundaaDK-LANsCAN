@@ -199,7 +199,8 @@ class LanScanner(private val context: Context) {
             val chunks = buildPrioritizedChunks(ranges, localIp, gatewayIp, chunkSize = 256)
             val totalChunks = chunks.size
             val doneIps = AtomicInteger(0)
-            val concurrency = if (isLargeSubnet) 192 else 64
+            // Keep /24 concurrency at 32 so Android's Wi-Fi driver & ARP queue never drop sleeping devices
+            val concurrency = if (isLargeSubnet) 192 else 32
             val sem = Semaphore(concurrency)
             val modeTag = if (isLargeSubnet) "Turbo /16 Sweep" else "ICMP + TCP Sweep"
             onProgress(14, "Phase 2/4: $modeTag ($totalTargetCount IPs in $totalChunks chunk(s); ${hostMap.size} already live)...")
@@ -212,8 +213,9 @@ class LanScanner(private val context: Context) {
                             sem.withPermit {
                                 if (!isActive) return@withPermit null
                                 val existing = hostMap[ip]
-                                // Skip active re-sweep for already-discovered passive hosts in large-subnet turbo mode (we measure RTT later)
-                                if (existing != null && isLargeSubnet) {
+                                // Skip active re-sweep for hosts already discovered passively in Stage 0
+                                // (reduces Wi-Fi ARP/ping congestion by ~40%; Stage 2 captures RTT/TTL cleanly!)
+                                if (existing != null) {
                                     doneIps.incrementAndGet()
                                     return@withPermit null
                                 }
@@ -255,6 +257,22 @@ class LanScanner(private val context: Context) {
                 }
             }
 
+            // Harvest any sleeping Wi-Fi devices whose late ARP reply resolved right after Stage 1
+            if (isActive && !isLargeSubnet) {
+                try { kotlinx.coroutines.delay(220L) } catch (_: Exception) {}
+                val midArp = OuiLookup.readArpTable()
+                var arpAdded = false
+                for ((aip, amac) in midArp) {
+                    if (targetFilter(aip) && !hostMap.containsKey(aip) && amac.isNotBlank()) {
+                        hostMap[aip] = HostRecord(ip = aip, mac = amac, aliveProbe = true, probeMethod = "arp")
+                        arpAdded = true
+                    }
+                }
+                if (arpAdded) {
+                    onHostsUpdate(hostMap.values.sortedBy { it.ipNumeric() })
+                }
+            }
+
             // ---- Stage 1b: Calibrated Zero-Root Stealth-Firewall Sweep (local /24-/23 subnets only) ----
             // Detects 100% DROP-all hosts (e.g. WAN-side routers like EdgeRouter/pfSense, sleeping Switch, strict firewalls)
             // using OS ARP vs TCP-timeout differentiation: dead LAN IPs fail ARP at ~3.1s with EHOSTUNREACH
@@ -267,7 +285,7 @@ class LanScanner(private val context: Context) {
                 if (undetectedIps.isNotEmpty()) {
                     onProgress(39, "Phase 2/4: Calibrated stealth-firewall sweep (${undetectedIps.size} quiet IPs)...")
                     val ehostUnreachCount = AtomicInteger(0)
-                    val stealthSem = Semaphore(32)
+                    val stealthSem = Semaphore(24)
                     val stealthResults = coroutineScope {
                         undetectedIps.map { ip ->
                             async {
@@ -720,9 +738,9 @@ class LanScanner(private val context: Context) {
         if (ip == localIp) {
             return HostRecord(ip = ip, aliveProbe = true, probeMethod = "local", rttMs = 0.0, ttl = 64, bestName = "This Device", category = DeviceCategory.MOBILE)
         }
-        // 1) System ping (2 quick pings to wake sleeping Wi-Fi devices; returns RTT & TTL!)
+        // 1) System ping (2 pings spaced 250ms apart to wake sleeping Wi-Fi DTIM devices; returns RTT & TTL!)
         try {
-            val p = ProcessBuilder("/system/bin/ping", "-c", "2", "-i", "0.2", "-W", "1", ip).redirectErrorStream(true).start()
+            val p = ProcessBuilder("/system/bin/ping", "-c", "2", "-i", "0.25", "-W", "1", ip).redirectErrorStream(true).start()
             val out = p.inputStream.bufferedReader().readText()
             if (p.waitFor() == 0) {
                 val rtt = Regex("time[=<]\\s*([\\d.]+)\\s*ms", RegexOption.IGNORE_CASE).find(out)?.groupValues?.get(1)?.toDoubleOrNull()
@@ -732,24 +750,39 @@ class LanScanner(private val context: Context) {
         } catch (_: Exception) {}
 
         // 2) Fast TCP connect probes covering servers, PCs, phones, IoT, printers, AV & cameras (open OR ECONNREFUSED => alive!)
-        // Short-circuit immediately on EHOSTUNREACH/NoRouteToHost so empty IPs don't flood 18 extra dead SYNs!
+        // Short-circuit on real ARP EHOSTUNREACH (elapsed >= 80ms), but if an EHOSTUNREACH returns instantly
+        // (< 80ms = stale negative ARP cache right after ping), give sleeping Wi-Fi devices 1 fresh retry!
+        var retriedStaleArp = false
         for (port in STANDARD_DISCOVERY_PORTS) {
             val t0 = System.nanoTime()
             try {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress(ip, port), 260)
+                    s.connect(InetSocketAddress(ip, port), 340)
                     val ms = (System.nanoTime() - t0) / 1_000_000.0
                     return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:open", rttMs = ms)
                 }
             } catch (ce: ConnectException) {
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
                 when (classifyConnectException(ce.message)) {
                     "refused" -> {
-                        val ms = (System.nanoTime() - t0) / 1_000_000.0
-                        return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:refused", rttMs = ms)
+                        return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:refused", rttMs = elapsedMs)
                     }
-                    "unreachable" -> return null
+                    "unreachable" -> {
+                        if (!retriedStaleArp && elapsedMs < 80.0) {
+                            retriedStaleArp = true
+                            try { Thread.sleep(260L) } catch (_: Exception) {}
+                            continue
+                        }
+                        return null
+                    }
                 }
             } catch (_: NoRouteToHostException) {
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                if (!retriedStaleArp && elapsedMs < 80.0) {
+                    retriedStaleArp = true
+                    try { Thread.sleep(260L) } catch (_: Exception) {}
+                    continue
+                }
                 return null
             } catch (_: Exception) {}
         }
