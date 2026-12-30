@@ -7,6 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -29,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,8 +44,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.LightMode
@@ -608,63 +618,240 @@ private fun HostsWorkspace(
         )
     }
 
+    val listState = rememberLazyListState()
+    var scanControlsExpanded by remember { mutableStateOf(state.hosts.isEmpty()) }
+    var searchExpanded by remember { mutableStateOf(state.searchQuery.isNotBlank()) }
+    var filtersExpanded by remember { mutableStateOf(false) }
+
+    // Auto-collapse scan controls when hosts first arrive or as soon as the user starts scrolling the host list!
+    LaunchedEffect(state.scanning, state.hosts.isNotEmpty()) {
+        if (!state.scanning && state.hosts.isNotEmpty()) {
+            scanControlsExpanded = false
+        }
+    }
+    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
+        val scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 36
+        if (scrolled) {
+            if (scanControlsExpanded) scanControlsExpanded = false
+            if (filtersExpanded) filtersExpanded = false
+            if (searchExpanded && state.searchQuery.isBlank()) searchExpanded = false
+        }
+    }
+
+    val activeFilterCount = listOf(
+        state.categoryFilterKey != null,
+        state.onlyWeb,
+        state.onlySsh,
+        state.onlyRisks,
+        state.onlyDnsMismatch,
+        state.onlyChanges,
+        !state.showOffline
+    ).count { it }
+
+    val changeCount = state.hosts.count { it.diffStatus != DiffStatus.ONLINE }
+    val newCount = state.hosts.count { it.diffStatus == DiffStatus.NEW }
+    val changedCount = state.hosts.count { it.diffStatus == DiffStatus.CHANGED }
+    val offlineCount = state.hosts.count { it.diffStatus == DiffStatus.OFFLINE }
+    val palette = LocalLanScanPalette.current
+    val customIds = state.validCustomIds()
+    var showAllCategories by remember { mutableStateOf(false) }
+    var showNewCatDialog by remember { mutableStateOf(false) }
+
+    if (showNewCatDialog) {
+        CreateCustomCategoryDialog(
+            onDismiss = { showNewCatDialog = false },
+            onCreate = { name, hex ->
+                vm.addCustomCategory(name, hex)
+                showNewCatDialog = false
+            }
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
-        // ---- Top Scan Command Bar (mirrors Desktop LANsCAN) ----
+        // ---- Slim Always-Available Sticky Control Bar (~46dp) ----
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedTextField(
-                        value = state.targetRange,
-                        onValueChange = { vm.setTargetRange(it) },
-                        label = { Text("Target Range / CIDR") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        trailingIcon = {
-                            IconButton(onClick = { vm.refreshNetworkEnv() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Detect Wi-Fi Subnet")
-                            }
-                        }
-                    )
                     Button(
                         onClick = { vm.startOrStopScan() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (state.scanning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(36.dp)
                     ) {
-                        Icon(if (state.scanning) Icons.Default.Stop else Icons.Default.Radar, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (state.scanning) "Stop" else "Scan", fontWeight = FontWeight.Bold)
+                        Icon(if (state.scanning) Icons.Default.Stop else Icons.Default.Radar, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (state.scanning) "Stop" else "Scan", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                     }
-                }
 
-                // Scan Mode Selector
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    ScanMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = state.scanMode == mode,
-                            onClick = { vm.setScanMode(mode) },
-                            label = { Text(mode.label, fontSize = 12.sp) }
+                    // Tapping target summary expands/collapses Target Range & Scan Mode controls on demand
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { scanControlsExpanded = !scanControlsExpanded }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                state.targetRange,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${state.scanMode.label} · ${state.hosts.size} hosts",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            if (scanControlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Toggle Scan Options",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+
+                    // Expandable Magnifier Search toggle
+                    IconButton(
+                        onClick = {
+                            if (searchExpanded && state.searchQuery.isNotBlank()) {
+                                vm.setSearchQuery("")
+                            }
+                            searchExpanded = !searchExpanded
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Search Hosts",
+                            tint = if (searchExpanded || state.searchQuery.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // On-Demand Category & Quick Filters drawer toggle (with active count badge)
+                    Box {
+                        IconButton(
+                            onClick = { filtersExpanded = !filtersExpanded },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.FilterList,
+                                contentDescription = "Toggle Filters",
+                                tint = if (filtersExpanded || activeFilterCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (activeFilterCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(15.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("$activeFilterCount", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                            }
+                        }
+                    }
                 }
 
+                // Live progress bar (visible only while scanning or deep-scanning)
                 if (state.scanning || state.deepScanningIp != null) {
                     LinearProgressIndicator(
                         progress = { state.progressPct / 100f },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                     )
                     Text(state.progressMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
-                // Large Subnet Helper Banner (e.g., /16 255.255.0.0 with up to 65,534 hosts)
+                // ---- Collapsible Scan Target & Mode Controls (auto-hides on scroll; tap header to reopen) ----
+                AnimatedVisibility(
+                    visible = scanControlsExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = state.targetRange,
+                            onValueChange = { vm.setTargetRange(it) },
+                            label = { Text("Target Range / CIDR", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            trailingIcon = {
+                                IconButton(onClick = { vm.refreshNetworkEnv() }) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Detect Wi-Fi Subnet")
+                                }
+                            }
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            ScanMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = state.scanMode == mode,
+                                    onClick = { vm.setScanMode(mode) },
+                                    label = { Text(mode.label, fontSize = 11.5.sp) }
+                                )
+                            }
+                        }
+                        if (state.activeNetworkBaseline != null && changeCount == 0 && state.hosts.isNotEmpty() && !state.scanning) {
+                            val base = state.activeNetworkBaseline
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF22C55E)))
+                                Text(
+                                    "Remembered Network · No changes (baseline ${base.lastUpdated})",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ---- Expandable Search Field (opens on Magnifier tap) ----
+                AnimatedVisibility(
+                    visible = searchExpanded || state.searchQuery.isNotBlank(),
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = { vm.setSearchQuery(it) },
+                        placeholder = { Text("Search IP, name, MAC, port, service, risk...", fontSize = 12.5.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (state.searchQuery.isNotBlank()) {
+                                IconButton(onClick = { vm.setSearchQuery("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear Search", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Large Subnet Helper Banner (only shown for >1,024 hosts like /16)
                 val targetHostCount = remember(state.targetRange) { NetworkEnv.countTargetIps(state.targetRange) }
                 if (targetHostCount > NetworkEnv.LARGE_SUBNET_THRESHOLD) {
                     val local24 = remember(state.env?.localIp) {
@@ -677,31 +864,22 @@ private fun HostsWorkspace(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    if (targetHostCount > NetworkEnv.MAX_TARGET_HOSTS) {
-                                        "Range exceeds max /16 (${targetHostCount} hosts)"
-                                    } else {
-                                        "Large subnet ($targetHostCount hosts) · Turbo chunked sweep"
-                                    },
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.5.sp
-                                )
-                                Text(
-                                    "Passive discovery & your local /24 run first, streaming live results.",
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                if (targetHostCount > NetworkEnv.MAX_TARGET_HOSTS) "Range exceeds max /16 ($targetHostCount hosts)"
+                                else "Large subnet ($targetHostCount hosts) · Turbo sweep",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
                             if (local24.isNotBlank()) {
                                 OutlinedButton(
                                     onClick = { vm.setTargetRange(local24) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp)
+                                    modifier = Modifier.height(26.dp)
                                 ) {
                                     Text("Local /24", fontSize = 11.sp)
                                 }
@@ -712,11 +890,7 @@ private fun HostsWorkspace(
             }
         }
 
-        // ---- Color-Coded Granular Category Filter Chips (17 built-in + custom) ----
-        val palette = LocalLanScanPalette.current
-        val customIds = state.validCustomIds()
-        var showAllCategories by remember { mutableStateOf(false) }
-        var showNewCatDialog by remember { mutableStateOf(false) }
+        // ---- Collapsible Categories & Quick Filters Drawer (opens on Filter icon tap; auto-collapses on scroll) ----
         val allKeys = state.allCategoryKeys()
         val countsByKey = remember(state.hosts, state.customCategories) {
             state.hosts.groupingBy { it.effectiveCategoryKey(customIds) }.eachCount()
@@ -726,170 +900,117 @@ private fun HostsWorkspace(
         }
         val hiddenCount = allKeys.size - visibleCats.size
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        AnimatedVisibility(
+            visible = filtersExpanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
         ) {
-            item {
-                FilterChip(
-                    selected = state.categoryFilterKey == null,
-                    onClick = { vm.setCategoryFilter(null) },
-                    label = { Text("All (${state.hosts.size})", fontWeight = FontWeight.SemiBold) }
-                )
-            }
-            items(visibleCats, key = { it.first }) { (key, _) ->
-                val count = countsByKey[key] ?: 0
-                val c = palette.categoryColorForKey(key, state.customCategories)
-                val selected = state.categoryFilterKey == key
-                FilterChip(
-                    selected = selected,
-                    onClick = { vm.setCategoryFilter(if (selected) null else key) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = c,
-                        selectedLabelColor = contrastOn(c),
-                        containerColor = c.copy(alpha = 0.14f)
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = selected,
-                        borderColor = c.copy(alpha = 0.65f)
-                    ),
-                    label = { Text("${state.categoryShortLabel(key)} ($count)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                )
-            }
-            if (hiddenCount > 0 || showAllCategories) {
-                item {
-                    AssistChip(
-                        onClick = { showAllCategories = !showAllCategories },
-                        label = { Text(if (showAllCategories) "Hide Empty" else "+$hiddenCount More", fontSize = 11.5.sp) }
-                    )
+            Column(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = state.categoryFilterKey == null,
+                            onClick = { vm.setCategoryFilter(null) },
+                            label = { Text("All (${state.hosts.size})", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                        )
+                    }
+                    items(visibleCats, key = { it.first }) { (key, _) ->
+                        val count = countsByKey[key] ?: 0
+                        val c = palette.categoryColorForKey(key, state.customCategories)
+                        val selected = state.categoryFilterKey == key
+                        FilterChip(
+                            selected = selected,
+                            onClick = { vm.setCategoryFilter(if (selected) null else key) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = c,
+                                selectedLabelColor = contrastOn(c),
+                                containerColor = c.copy(alpha = 0.14f)
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = c.copy(alpha = 0.65f)
+                            ),
+                            label = { Text("${state.categoryShortLabel(key)} ($count)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                        )
+                    }
+                    if (hiddenCount > 0 || showAllCategories) {
+                        item {
+                            AssistChip(
+                                onClick = { showAllCategories = !showAllCategories },
+                                label = { Text(if (showAllCategories) "Hide Empty" else "+$hiddenCount More", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { showNewCatDialog = true },
+                            leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp)) },
+                            label = { Text("Category", fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (changeCount > 0) {
+                        FilterChip(
+                            selected = state.onlyChanges,
+                            onClick = { vm.toggleChanges() },
+                            label = { Text("Changes ($changeCount)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                        )
+                    }
+                    FilterChip(selected = state.onlyWeb, onClick = { vm.toggleWeb() }, label = { Text("Web UI", fontSize = 11.5.sp) })
+                    FilterChip(selected = state.onlySsh, onClick = { vm.toggleSsh() }, label = { Text("SSH", fontSize = 11.5.sp) })
+                    FilterChip(selected = state.onlyRisks, onClick = { vm.toggleRisks() }, label = { Text("Risks", fontSize = 11.5.sp) })
+                    FilterChip(selected = state.onlyDnsMismatch, onClick = { vm.toggleDnsMismatch() }, label = { Text("DNS!", fontSize = 11.5.sp) })
+                    if (offlineCount > 0) {
+                        FilterChip(selected = state.showOffline, onClick = { vm.toggleShowOffline() }, label = { Text("Offline ($offlineCount)", fontSize = 11.5.sp) })
+                    }
                 }
             }
-            item {
-                AssistChip(
-                    onClick = { showNewCatDialog = true },
-                    leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(15.dp)) },
-                    label = { Text("Category", fontSize = 11.5.sp) }
-                )
-            }
         }
 
-        if (showNewCatDialog) {
-            CreateCustomCategoryDialog(
-                onDismiss = { showNewCatDialog = false },
-                onCreate = { name, hex ->
-                    vm.addCustomCategory(name, hex)
-                    showNewCatDialog = false
-                }
-            )
-        }
-
-        // ---- Search & Quick Filters ----
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = { vm.setSearchQuery(it) },
-                placeholder = { Text("Filter IP, name, port, service, risk...", fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        val changeCount = state.hosts.count { it.diffStatus != DiffStatus.ONLINE }
-        val newCount = state.hosts.count { it.diffStatus == DiffStatus.NEW }
-        val changedCount = state.hosts.count { it.diffStatus == DiffStatus.CHANGED }
-        val offlineCount = state.hosts.count { it.diffStatus == DiffStatus.OFFLINE }
-
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (changeCount > 0) {
-                FilterChip(
-                    selected = state.onlyChanges,
-                    onClick = { vm.toggleChanges() },
-                    label = { Text("Changes ($changeCount)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                )
-            }
-            FilterChip(selected = state.onlyWeb, onClick = { vm.toggleWeb() }, label = { Text("Web UI", fontSize = 12.sp) })
-            FilterChip(selected = state.onlySsh, onClick = { vm.toggleSsh() }, label = { Text("SSH", fontSize = 12.sp) })
-            FilterChip(selected = state.onlyRisks, onClick = { vm.toggleRisks() }, label = { Text("Security Risks", fontSize = 12.sp) })
-            FilterChip(selected = state.onlyDnsMismatch, onClick = { vm.toggleDnsMismatch() }, label = { Text("DNS Mismatch", fontSize = 12.sp) })
-            if (offlineCount > 0) {
-                FilterChip(selected = state.showOffline, onClick = { vm.toggleShowOffline() }, label = { Text("Offline ($offlineCount)", fontSize = 12.sp) })
-            }
-        }
-
-        // ---- Network Memory & Intruder/Change Monitor Banner ----
+        // Compact single-line Network Changes callout (only when changes actually exist!)
         if (changeCount > 0) {
             val bannerAccent = if (changedCount > 0 || offlineCount > 0) Color(0xFFF59E0B) else Color(0xFF22C55E)
             val summaryParts = buildList {
                 if (newCount > 0) add("$newCount NEW")
-                if (changedCount > 0) add("$changedCount CHANGED")
-                if (offlineCount > 0) add("$offlineCount OFFLINE")
+                if (changedCount > 0) add("$changedCount CHG")
+                if (offlineCount > 0) add("$offlineCount OFF")
             }.joinToString(" · ")
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                 color = bannerAccent.copy(alpha = 0.13f),
                 border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.65f)),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(bannerAccent))
-                        Text(
-                            "Network Changes: $summaryParts",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { vm.toggleChanges() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Text(if (state.onlyChanges) "Show All" else "Changes Only", fontSize = 11.5.sp)
-                        }
-                        Button(
-                            onClick = { vm.acceptCurrentAsBaseline() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Text("Accept Baseline", fontSize = 11.5.sp)
-                        }
-                    }
-                }
-            }
-        } else if (state.activeNetworkBaseline != null && state.hosts.isNotEmpty() && !state.scanning) {
-            val base = state.activeNetworkBaseline
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
-                color = Color(0xFF22C55E).copy(alpha = 0.11f),
-                border = BorderStroke(0.8.dp, Color(0xFF22C55E).copy(alpha = 0.45f)),
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF22C55E)))
-                    Text(
-                        "Remembered Network · No changes detected (baseline ${base.lastUpdated})",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(bannerAccent))
+                    Text(summaryParts, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { vm.toggleChanges() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) { Text(if (state.onlyChanges) "All" else "Filter", fontSize = 11.sp) }
+                    Button(
+                        onClick = { vm.acceptCurrentAsBaseline() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) { Text("Accept", fontSize = 11.sp) }
                 }
             }
         }
 
-        HorizontalDivider(Modifier.padding(top = 4.dp))
+        HorizontalDivider()
 
         val filtered = state.filteredHosts()
 
@@ -910,6 +1031,7 @@ private fun HostsWorkspace(
                     }
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)

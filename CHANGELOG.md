@@ -7,6 +7,14 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.2.2] - 2026-12-30
+
+### Changed
+- **Android Collapsible Hosts Workspace UI (`Screens.kt`):**
+  - Replaced permanently stacked header controls with a slim (~46dp) sticky control bar featuring Scan/Stop, a tappable target & host-count summary, an expandable magnifier (`Search`/`Close`) toggle, and a Filters icon button with live active-filter count badge.
+  - Added smooth `AnimatedVisibility` auto-collapse for the Scan Target/Mode drawer, Filters drawer, and empty Search bar on scan completion and as soon as the user scrolls down the host list (`rememberLazyListState()`), dedicating ~80–85% of the phone screen to discovered devices.
+  - Condensed the Network Changes diff summary into a compact single-row strip shown only when changes exist.
+
 ## [1.2.1] - 2026-12-30
 
 ### Fixed
