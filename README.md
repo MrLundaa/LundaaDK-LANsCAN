@@ -11,7 +11,7 @@
 A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `0.8.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `0.9.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 

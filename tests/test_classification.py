@@ -374,6 +374,58 @@ class TestClassification(unittest.TestCase):
         self.assertEqual(host.auto_category, "storage")
         self.assertEqual(host.category, "custom_lab")
 
+    def test_thread_border_router_matter_dirigera_and_tls_org_fallback(self) -> None:
+        # Full mDNS + TLS (IKEA DIRIGERA hub with generic HTTP 404 "Error" title on :8443)
+        dirigera = HostRecord(
+            ip="10.10.0.40",
+            ptr={"sys": ["gw2-d0325979731f.lundaa.org"]},
+            mdns={
+                "hostnames": ["gw2-d0325979731f.local"],
+                "services": [
+                    {"name": "gw2-d0325979731f", "type": "_ihsp._tcp", "port": "8443", "kv": {"type": "DIRIGERA", "sv": "2.975.4"}},
+                    {"name": "gw2-d0325979731f", "type": "_ihsh._udp", "port": "12599", "kv": {"version": "2.975.4", "hwrev": "P2.5"}},
+                    {"name": "DIRIGERA #E970", "type": "_meshcop._udp", "port": "49154", "kv": {"vn": "IKEA", "mn": "DIRIGERA", "tv": "1.4.0"}},
+                    {"name": "67FF34CBA6765138-000000009EBE6C90", "type": "_matter._tcp", "port": "5540", "kv": {}},
+                ],
+            },
+            services=[
+                ServiceInfo(
+                    port=8443,
+                    http={"scheme": "https", "status": 404, "title": "Error"},
+                    tls={
+                        "cn": "DIRIGERA HUB FOR SMART PRODUCTS0209D0000251E413490139",
+                        "organization": "IKEA of Sweden AB",
+                        "issuer": "IKEA HOME SMART DEVICE TRUST",
+                    },
+                )
+            ],
+        )
+        enrich_host_classification(dirigera, gateway_ip="10.10.0.1")
+        self.assertEqual(dirigera.category, "smarthome")
+        self.assertEqual(dirigera.vendor, "IKEA of Sweden AB")
+        self.assertIn("IKEA DIRIGERA Smart Hub (fw 2.975.4 · hw P2.5)", dirigera.summary)
+        self.assertIn("Thread 1.4.0 Border Router", dirigera.summary)
+        self.assertIn("Matter Hub / Bridge", dirigera.summary)
+        self.assertNotIn("Error", dirigera.summary)
+
+        # Generic Thread Border Router (e.g. Aqara M3 / OpenThread BR) with NO MAC
+        generic_tbr = HostRecord(
+            ip="10.10.0.45",
+            mdns={
+                "hostnames": ["aqara-m3.local"],
+                "services": [
+                    {"name": "Aqara M3", "type": "_meshcop._udp", "port": "49154", "kv": {"vn": "Aqara", "mn": "Hub M3", "tv": "1.3.0"}},
+                    {"name": "M3", "type": "_hap._tcp", "port": "51826", "kv": {"md": "HM-G01E"}},
+                ],
+            },
+        )
+        enrich_host_classification(generic_tbr, gateway_ip="10.10.0.1")
+        self.assertEqual(generic_tbr.category, "smarthome")
+        self.assertEqual(generic_tbr.vendor, "Aqara")
+        self.assertIn("Aqara Hub M3", generic_tbr.summary)
+        self.assertIn("Thread 1.3.0 Border Router", generic_tbr.summary)
+        self.assertIn("HomeKit: HM-G01E", generic_tbr.summary)
+
 
 if __name__ == "__main__":
     unittest.main()

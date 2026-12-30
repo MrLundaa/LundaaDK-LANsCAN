@@ -101,17 +101,17 @@ RAW_PRINTER_PORTS = {515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107}
 # Note: 515 and 9100-9107 are intentionally omitted to keep network printers safe.
 HOMELAB_PORTS = sorted(set([
     21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
-    502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1255, 1400, 1433, 1521, 1880, 1883, 1900,
-    2022, 2049, 2222, 2283, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3389,
-    3478, 3493, 3689, 4000, 4190, 4222, 4443, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5357,
-    5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467, 6680, 6767,
-    6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878, 8000, 8001, 8002,
+    502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1080, 1255, 1400, 1433, 1521, 1880, 1883, 1900,
+    2022, 2049, 2222, 2283, 2323, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3333, 3389,
+    3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5357,
+    5432, 5540, 5555, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467, 6667, 6680, 6697, 6767,
+    6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7547, 7575, 7687, 7777, 7878, 8000, 8001, 8002,
     8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088, 8090, 8095, 8096,
-    8112, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
-    8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117, 9200, 9443, 9696,
-    9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672, 16000, 16509, 19999,
+    8112, 8118, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
+    8888, 8920, 8989, 9000, 9001, 9002, 9042, 9050, 9051, 9080, 9090, 9091, 9092, 9117, 9200, 9443, 9696,
+    9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 14444, 15672, 16000, 16509, 19999,
     21115, 21116, 25565, 25566, 25575, 26000, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30033,
-    30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 60128, 62078, 64738,
+    30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 50050, 60128, 62078, 64738,
 ]))
 
 TLS_LIKELY_PORTS = {443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250}
@@ -619,7 +619,7 @@ class NetworkScanner:
             results[ip] = {k: sorted(v) for k, v in results[ip].items()}
         return results
 
-    def _discover_ubnt(self, ips: list[str]) -> dict[str, dict[str, Any]]:
+    def _discover_ubnt(self, ips: list[str], subnet_broadcast: str = "") -> dict[str, dict[str, Any]]:
         results: dict[str, dict[str, Any]] = {}
         if self.cancelled:
             return results
@@ -628,8 +628,11 @@ class NetworkScanner:
         sock.settimeout(0.4)
         packets = [b"\x01\x00\x00\x00", b"\x02\x06\x00\x00"]
         try:
+            bcasts = ["255.255.255.255", "233.89.188.1"]
+            if subnet_broadcast and subnet_broadcast not in bcasts:
+                bcasts.append(subnet_broadcast)
             for pkt in packets:
-                for bcast in ("255.255.255.255", "233.89.188.1"):
+                for bcast in bcasts:
                     try:
                         sock.sendto(pkt, (bcast, 10001))
                     except Exception:
@@ -1137,7 +1140,13 @@ class NetworkScanner:
                     svc.banner = self._grab_banner(ip, port)
         return svc
 
-    def _fingerprint_host_services(self, host: HostRecord, ports: list[dict[str, Any]], gateway_ip: str = "") -> None:
+    def _fingerprint_host_services(
+        self,
+        host: HostRecord,
+        ports: list[dict[str, Any]],
+        gateway_ip: str = "",
+        known_dns_servers: set[str] | None = None,
+    ) -> None:
         services: list[ServiceInfo] = []
         has_cockpit_port = False
         klipper_port: int | None = None
@@ -1319,11 +1328,16 @@ class NetworkScanner:
                 elif 10011 in open_set:
                     host.game_server = probe_teamspeak(host.ip, 10011)
 
-        # Unauthenticated high-risk service checks (Redis, Docker, VNC, MQTT, FTP)
+        # Unauthenticated high-risk & threat service checks (Redis, Docker, VNC, MQTT, FTP, ADB, SOCKS5, Tor, Stratum)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
         host.firewall_status = classify_firewall_posture(host)
         self.enrich_host_classification(host, gateway_ip=gateway_ip)
-        evaluate_host_security(host, extra_findings=extra_findings)
+        evaluate_host_security(
+            host,
+            extra_findings=extra_findings,
+            gateway_ip=gateway_ip,
+            known_dns_servers=known_dns_servers,
+        )
 
     # ------------------------------------------------------------------
     # Smart Synthesis: Best Name, Discovery Tags, OS Hint & Category
@@ -1605,14 +1619,22 @@ class NetworkScanner:
                 seen_srv.add(srv)
 
         host_ips = list(hosts.keys())
+        subnet_bcast = ""
+        try:
+            if "/" in config.target_range:
+                subnet_bcast = str(ipaddress.IPv4Network(config.target_range.strip(), strict=False).broadcast_address)
+            elif config.local_ip:
+                subnet_bcast = str(ipaddress.IPv4Network(f"{config.local_ip}/24", strict=False).broadcast_address)
+        except Exception:
+            pass
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
             f_mdns = ex.submit(self._discover_mdns, target_set)
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
-            f_ubnt = ex.submit(self._discover_ubnt, host_ips)
+            f_ubnt = ex.submit(self._discover_ubnt, host_ips, subnet_bcast)
             f_wsdd = ex.submit(discover_wsdd, target_set)
-            f_mndp = ex.submit(discover_mndp, target_set)
-            f_roomba = ex.submit(discover_roomba, target_set)
-            f_miio = ex.submit(discover_miio, target_set)
+            f_mndp = ex.submit(discover_mndp, target_set, 2.0, subnet_bcast)
+            f_roomba = ex.submit(discover_roomba, target_set, 1.6, subnet_bcast, host_ips)
+            f_miio = ex.submit(discover_miio, target_set, 1.2, subnet_bcast)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
                 for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
@@ -1741,8 +1763,17 @@ class NetworkScanner:
         emit_progress(72, "Phase 3/4: Fingerprinting HTTP, TLS expiry, IPP, SMB/NFS, Cockpit & exposure checks...")
         done_fp = 0
 
+        known_dns_set = set(config.dns_servers or [])
+        if config.gateway_ip:
+            known_dns_set.add(config.gateway_ip)
+
         def fp_worker(ip: str) -> str:
-            self._fingerprint_host_services(hosts[ip], open_ports.get(ip, []), gateway_ip=config.gateway_ip)
+            self._fingerprint_host_services(
+                hosts[ip],
+                open_ports.get(ip, []),
+                gateway_ip=config.gateway_ip,
+                known_dns_servers=known_dns_set,
+            )
             if config.mode == "deep":
                 hosts[ip].deep_scanned = True
             self.enrich_host_classification(hosts[ip], gateway_ip=config.gateway_ip)
@@ -1772,6 +1803,32 @@ class NetworkScanner:
                         hosts[ip].nse_scripts.update(scripts)
                         hosts[ip].audited = True
                         evaluate_host_security(hosts[ip], extra_findings=hosts[ip].security_findings)
+
+        # Network-wide ARP Spoofing / Gateway MAC Impersonation check
+        gw_host = hosts.get(config.gateway_ip) if config.gateway_ip else None
+        gw_mac = (gw_host.mac or "").lower() if gw_host else ""
+        if gw_mac:
+            for ip, h in hosts.items():
+                if ip != config.gateway_ip and (h.mac or "").lower() == gw_mac:
+                    spoof_f = {
+                        "severity": "critical",
+                        "category": "MITM / ARP Spoofing",
+                        "title": "Gateway MAC impersonation detected (possible ARP spoofing)",
+                        "detail": f"{ip} shares MAC {h.mac} with your gateway ({config.gateway_ip}).",
+                        "port": None,
+                        "explanation": (
+                            f"This non-gateway host is advertising the exact same hardware MAC address as your default gateway ({config.gateway_ip}). "
+                            "Unless your router intentionally owns multiple LAN IPs, this is a classic sign of ARP spoofing / MITM interception."
+                        ),
+                        "impact": "An attacker spoofing the gateway MAC can intercept, inspect, or alter traffic for other devices on the LAN.",
+                        "recommendation": "Verify whether your gateway intentionally holds multiple LAN IPs. Otherwise inspect switch MAC tables and isolate this host immediately.",
+                    }
+                    evaluate_host_security(
+                        h,
+                        extra_findings=list(h.security_findings) + [spoof_f],
+                        gateway_ip=config.gateway_ip,
+                        known_dns_servers=known_dns_set,
+                    )
 
         ordered = sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
         emit_progress(100, f"Scan complete — {len(ordered)} active hosts identified.")

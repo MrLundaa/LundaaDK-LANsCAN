@@ -17,8 +17,13 @@ object HostClassifier {
         "301 moved permanently", "302 found", "400 bad request", "403 forbidden", "redirect"
     )
 
-    /** Synthesize bestName, granular 17-category classification, tags, summary, OS hint, and security risk score. */
-    fun enrich(h: HostRecord, extraFindings: List<SecurityFinding> = emptyList(), gatewayIp: String = ""): HostRecord {
+    /** Synthesize bestName, granular 19-category classification, tags, summary, OS hint, and security risk score. */
+    fun enrich(
+        h: HostRecord,
+        extraFindings: List<SecurityFinding> = emptyList(),
+        gatewayIp: String = "",
+        knownDnsServers: Set<String> = emptySet()
+    ): HostRecord {
         val tags = mutableListOf<DiscoveryTag>()
         val allPtrs = h.ptr.values.flatten().distinct()
         val nonSysPtrs = h.ptr.filterKeys { it != "sys" }
@@ -156,15 +161,29 @@ object HostClassifier {
         val openPorts = h.openPorts().toSet()
         val effectiveHints = if (isDashboard) emptyList() else httpHints
         val mdnsTxtFlat = h.mdnsTxt.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        val threadVn = (h.mdnsTxt["meshcop_vn"] ?: h.mdnsTxt["vn"]).orEmpty().trim()
+        val threadMn = (h.mdnsTxt["meshcop_mn"] ?: h.mdnsTxt["mn"]).orEmpty().trim()
+        val threadTv = (h.mdnsTxt["meshcop_tv"] ?: h.mdnsTxt["tv"]).orEmpty().trim()
+        val ihspType = (h.mdnsTxt["ihsp_type"] ?: h.mdnsTxt["type"]).orEmpty().trim()
+        val ihspFw = (h.mdnsTxt["ihsp_sv"] ?: h.mdnsTxt["ihsh_version"] ?: h.mdnsTxt["sv"] ?: h.mdnsTxt["version"]).orEmpty().trim()
+        val ihspHw = (h.mdnsTxt["ihsh_hwrev"] ?: h.mdnsTxt["hwrev"]).orEmpty().trim()
+        val hapModel = h.mdnsTxt["hap_md"].orEmpty().trim()
+        val genericCaOrgs = listOf("let's encrypt", "digicert", "zerossl", "sectigo", "globalsign", "cloudflare", "google trust", "internet widgits", "default company", "someorganization")
+        val tlsVendorFallback = h.services.mapNotNull { it.tls?.organization?.trim()?.trim('"') }
+            .firstOrNull { org -> org.isNotBlank() && genericCaOrgs.none { it in org.lowercase() } }
+            .orEmpty()
+        val resolvedVendor = h.vendor.ifBlank { tlsVendorFallback.ifBlank { threadVn } }
         val blob = listOf(
             bestName,
             h.customLabel,
-            h.vendor,
+            resolvedVendor,
             h.castModel,
             effectiveHints.joinToString(" "),
             httpTitles.joinToString(" "),
             h.services.mapNotNull { it.http?.server }.joinToString(" "),
             h.services.mapNotNull { it.tls?.cn }.joinToString(" "),
+            h.services.mapNotNull { it.tls?.organization }.joinToString(" "),
+            h.services.mapNotNull { it.tls?.issuer }.joinToString(" "),
             h.ssdpFriendly.joinToString(" "),
             h.mdnsHosts.joinToString(" "),
             h.mdnsServices.joinToString(" "),
@@ -178,8 +197,8 @@ object HostClassifier {
 
         val kdeType = h.mdnsTxt["kde_type"].orEmpty().lowercase()
         val kdeName = h.mdnsTxt["kde_name"].orEmpty()
-        val isDirigera = h.mdnsTxt["type"].equals("DIRIGERA", ignoreCase = true) ||
-            h.mdnsTxt["mn"].equals("DIRIGERA", ignoreCase = true) ||
+        val isDirigera = ihspType.equals("DIRIGERA", ignoreCase = true) ||
+            threadMn.equals("DIRIGERA", ignoreCase = true) ||
             "dirigera" in blob
 
         fun hasWord(text: String, vararg words: String): Boolean =
@@ -201,8 +220,10 @@ object HostClassifier {
             else -> ""
         }
 
-        val vendorL = h.vendor.lowercase()
+        val vendorL = resolvedVendor.lowercase()
         val mdnsL = "${h.mdnsHosts.joinToString(" ")} ${h.mdnsServices.joinToString(" ")}".lowercase()
+        val hasThread = "_meshcop" in mdnsL || "_trel" in mdnsL || threadTv.isNotBlank() || threadMn.isNotBlank()
+        val hasMatter = "_matter" in mdnsL
         val ubntModelL = h.ubntModel.lowercase()
         val isGateway = gatewayIp.isNotBlank() && h.ip == gatewayIp
         val hasAdguardLogin = 53 in openPorts && h.services.any { it.http?.location?.endsWith("/login.html", ignoreCase = true) == true }
@@ -357,7 +378,19 @@ object HostClassifier {
                 }
             }
             if (webServerSoftware.isNotBlank() && category == DeviceCategory.WEB_SERVER) add(webServerSoftware)
-            if (isDirigera) add("IKEA Dirigera Smart Hub")
+            if (isDirigera) {
+                val meta = listOfNotNull(
+                    ihspFw.takeIf { it.isNotBlank() }?.let { "fw $it" },
+                    ihspHw.takeIf { it.isNotBlank() }?.let { "hw $it" }
+                ).joinToString(" · ")
+                add(if (meta.isNotBlank()) "IKEA DIRIGERA Smart Hub ($meta)" else "IKEA DIRIGERA Smart Hub")
+            } else if (threadMn.isNotBlank() || threadVn.isNotBlank()) {
+                val tLabel = listOf(threadVn, threadMn).filter { it.isNotBlank() }.distinct().joinToString(" ")
+                if (tLabel.isNotBlank() && tLabel.lowercase() !in h.castModel.lowercase()) add(tLabel)
+            }
+            if (hasThread) add(if (threadTv.isNotBlank()) "Thread $threadTv Border Router" else "Thread Border Router")
+            if (hasMatter) add(if (hasThread || isDirigera) "Matter Hub / Bridge" else "Matter Device")
+            if (hapModel.isNotBlank() && none { hapModel.lowercase() in it.lowercase() }) add("HomeKit: $hapModel")
             if (kdeType.isNotBlank()) {
                 val extra = if (kdeName.isNotBlank() && kdeName.lowercase() !in bestName.lowercase()) ": $kdeName" else ""
                 add("KDE Connect (${kdeType.replaceFirstChar { it.uppercase() }}$extra)")
@@ -387,6 +420,122 @@ object HostClassifier {
 
         // Context-Aware Security Risk Evaluation with Plain-English Explanations
         val findings = extraFindings.toMutableList()
+
+        // Rogue / Offensive / MITM Threat Detection (defensive blue-team visibility)
+        val implantHit = listOf(
+            "wifipineapple" to "WiFi Pineapple",
+            "wifi pineapple" to "WiFi Pineapple",
+            "hak5" to "Hak5 Hardware Tool",
+            "lan turtle" to "Hak5 LAN Turtle",
+            "packet squirrel" to "Hak5 Packet Squirrel",
+            "shark jack" to "Hak5 Shark Jack",
+            "pwnagotchi" to "Pwnagotchi",
+            "flipper zero" to "Flipper Zero",
+            "deauther" to "Wi-Fi Deauther",
+            "evilportal" to "Evil Portal Implant",
+            "parrotsec" to "Parrot Security OS"
+        ).firstOrNull { (k, _) -> k in blob }?.second
+            ?: if (hasWord(blob, "kali")) "Kali Linux Host" else null
+        if (implantHit != null) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.HIGH,
+                    category = "Suspicious / Rogue Device",
+                    title = "Security / pentest tool or hardware implant detected ($implantHit)",
+                    detail = "Host metadata matches known security/pentest signature: $implantHit.",
+                    explanation = "This host advertises a hostname, service, or vendor matching '$implantHit', commonly used for penetration testing or unauthorized network interception.",
+                    impact = "If you did not authorize this device on your network, it could be sniffing traffic, capturing handshakes, or performing lateral reconnaissance.",
+                    recommendation = "Confirm whether this device belongs to an authorized administrator. If unrecognized, locate and disconnect it immediately and check switch/Wi-Fi client logs."
+                )
+            )
+        }
+        if (2323 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.HIGH,
+                    category = "Suspicious / Backdoor",
+                    title = "Alternate Telnet / IoT botnet port open (:2323)",
+                    detail = "TCP 2323 is accepting connections (frequently bound by Mirai & IoT backdoors).",
+                    port = 2323,
+                    explanation = "Port 2323 is an alternate unencrypted Telnet port heavily used by embedded backdoors and IoT botnets (such as Mirai variants).",
+                    impact = "Unencrypted remote shell access or an active IoT compromise could allow attackers to take over this device.",
+                    recommendation = "Inspect this device immediately, update firmware, disable Telnet, or isolate/replace it if unexpected."
+                )
+            )
+        }
+        if (7547 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.HIGH,
+                    category = "Router / ISP Exposure",
+                    title = "TR-069 / CWMP remote management port open (:7547)",
+                    detail = "TCP 7547 (TR-069 CWMP) is reachable on the LAN.",
+                    port = 7547,
+                    explanation = "TR-069 (CWMP) is an ISP remote-management protocol on routers and modems that has a long history of critical remote code execution flaws.",
+                    impact = "Vulnerable TR-069 endpoints have been targeted by large-scale router worms to hijack DNS settings or enlist routers into botnets.",
+                    recommendation = "Disable TR-069 / CWMP in router settings if your ISP does not require it, and ensure router firmware is fully patched."
+                )
+            )
+        }
+        if (50050 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.CRITICAL,
+                    category = "Suspicious / C2 Threat",
+                    title = "Potential Cobalt Strike C2 Team Server port open (:50050)",
+                    detail = "TCP 50050 is open on this host (default Cobalt Strike Team Server port).",
+                    port = 50050,
+                    explanation = "TCP port 50050 is the well-known default management port for Cobalt Strike Team Server, an offensive adversary-simulation / C2 framework.",
+                    impact = "Unless this is an authorized red-team lab machine, an open port 50050 is a strong indicator of compromise.",
+                    recommendation = "Verify immediately whether this host is an authorized security testing machine. If not, isolate it from the network and perform incident response."
+                )
+            )
+        }
+        if (4444 in openPorts) {
+            val http4444 = h.services.firstOrNull { it.port == 4444 }?.http
+            val isSeleniumOrI2p = http4444 != null && listOf("selenium", "webdriver", "i2p").any { it in "${http4444.title} ${http4444.server}".lowercase() }
+            if (!isSeleniumOrI2p) {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.HIGH,
+                        category = "Suspicious / Backdoor",
+                        title = "Suspicious listener on TCP :4444 (Metasploit / shell default)",
+                        detail = "TCP 4444 is open without a recognized Selenium/I2P web signature.",
+                        port = 4444,
+                        explanation = "TCP port 4444 is the default port used by Metasploit Meterpreter and many reverse-shell or trojan listeners.",
+                        impact = "Could indicate an unauthorized backdoor, reverse shell handler, or misconfigured local proxy.",
+                        recommendation = "Check which process owns TCP port 4444 on this host ('ss -tulpn' or Task Manager / netstat) and terminate/investigate if unrecognized."
+                    )
+                )
+            }
+        }
+        if (53 in openPorts && !isGateway && knownDnsServers.isNotEmpty() && h.ip !in knownDnsServers) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.MEDIUM,
+                    category = "Rogue Service",
+                    title = "Unconfigured DNS server detected on LAN (:53)",
+                    detail = "${h.ip} listens on port 53 but is not listed in your active DHCP DNS servers (${knownDnsServers.joinToString(", ")}).",
+                    port = 53,
+                    explanation = "This host is running a DNS server on port 53 that is NOT one of the DNS servers handed out by your router/DHCP.",
+                    impact = "While it could be an intentional secondary resolver (like a test Pi-hole/AdGuard), rogue DNS servers on a LAN can be used for DNS spoofing or phishing redirection.",
+                    recommendation = "Verify that you intentionally run a DNS service on ${h.ip}. If unexpected, inspect the host and block unauthorized DNS services."
+                )
+            )
+        }
+        if ("randomized" in vendorL && bestName.isBlank() && category == DeviceCategory.UNKNOWN) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Unidentified Guest",
+                    title = "Stealth / unidentified device with randomized MAC",
+                    detail = "Uses a locally administered (private/randomized) MAC with no hostname or advertised LAN services.",
+                    explanation = "This host uses a randomized MAC address (hiding its hardware manufacturer) and reveals no hostname, mDNS, or open ports.",
+                    impact = "Usually a modern smartphone or laptop with Wi-Fi MAC randomization enabled, but also how unauthorized guests blend in on Wi-Fi.",
+                    recommendation = "Check your router/AP client list to confirm this is a known household/company device, or label it once identified."
+                )
+            )
+        }
         if (isDedicatedGameServer) {
             val gamesLabel = h.gameServer.ifBlank { "Dedicated Game Server" }
             val firstGamePort = openPorts.firstOrNull { it in gameServerPorts }
@@ -511,6 +660,36 @@ object HostClassifier {
         }
         for (s in h.services) {
             s.tls?.let { tl ->
+                val certBlob = "${tl.cn} ${tl.issuer} ${tl.organization}".lowercase()
+                val c2Cert = listOf("major cobalt strike", "metasploitselfsignedca", "sliver", "covenant").firstOrNull { it in certBlob }
+                val mitmCert = listOf("mitmproxy", "portswigger", "burp", "fiddlerroot", "charles proxy").firstOrNull { it in certBlob }
+                if (c2Cert != null) {
+                    findings.add(
+                        SecurityFinding(
+                            severity = RiskLevel.CRITICAL,
+                            category = "Suspicious / C2 Threat",
+                            title = "Known offensive/C2 TLS certificate ($c2Cert)",
+                            detail = "Port ${s.port} serves a TLS certificate matching '$c2Cert' (CN=${tl.cn}, Issuer=${tl.issuer}).",
+                            port = s.port,
+                            explanation = "The TLS certificate on port ${s.port} matches a default certificate signature from an offensive C2 framework ($c2Cert).",
+                            impact = "Strong indicator of an active adversary C2 server or unauthorized red-team tool on the LAN.",
+                            recommendation = "Verify immediately if this is an authorized security lab. Otherwise isolate the host and investigate."
+                        )
+                    )
+                } else if (mitmCert != null) {
+                    findings.add(
+                        SecurityFinding(
+                            severity = RiskLevel.HIGH,
+                            category = "MITM Proxy / Interception",
+                            title = "TLS interception / MITM proxy certificate ($mitmCert)",
+                            detail = "Port ${s.port} serves a certificate from '$mitmCert' (CN=${tl.cn}, Issuer=${tl.issuer}).",
+                            port = s.port,
+                            explanation = "This host is serving HTTPS certificates signed by an HTTP/TLS interception proxy ($mitmCert).",
+                            impact = "If unauthorized, a MITM proxy on the LAN can inspect decrypted HTTPS traffic from configured or intercepted clients.",
+                            recommendation = "Confirm whether a developer/admin intentionally runs $mitmCert here, and ensure it is bound to localhost (127.0.0.1) rather than exposed on the LAN."
+                        )
+                    )
+                }
                 val d = tl.daysLeft
                 if (d != null && d < 0) {
                     if (tl.selfSigned && isConsumerIot) {
@@ -631,6 +810,7 @@ object HostClassifier {
 
         return h.copy(
             bestName = bestName,
+            vendor = resolvedVendor,
             summary = summaryParts.joinToString(" • "),
             category = category,
             osGuess = osGuess,

@@ -34,17 +34,17 @@ class LanScanner(private val context: Context) {
         // Full Desktop-parity curated homelab + enterprise + mail + smart-home + game ports (~185 ports; excludes 515 & 9100-9107!)
         val CURATED_PORTS = listOf(
             21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
-            502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1255, 1400, 1433, 1521, 1880, 1883,
-            2022, 2049, 2222, 2283, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3389,
-            3478, 3493, 3689, 4000, 4190, 4222, 4443, 4533, 5000, 5001, 5055, 5060, 51821, 5357,
-            5432, 5540, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467,
-            6680, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7575, 7687, 7777, 7878,
+            502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1080, 1255, 1400, 1433, 1521, 1880, 1883,
+            2022, 2049, 2222, 2283, 2323, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3333, 3389,
+            3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 5000, 5001, 5055, 5060, 51821, 5357,
+            5432, 5540, 5555, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467,
+            6667, 6680, 6697, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7547, 7575, 7687, 7777, 7878,
             8000, 8001, 8002, 8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088,
-            8090, 8095, 8096, 8112, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
-            8840, 8880, 8883, 8888, 8920, 8989, 9000, 9001, 9002, 9042, 9080, 9090, 9091, 9092, 9117,
-            9200, 9443, 9696, 9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 15672,
+            8090, 8095, 8096, 8112, 8118, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
+            8840, 8880, 8883, 8888, 8920, 8989, 9000, 9001, 9002, 9042, 9050, 9051, 9080, 9090, 9091, 9092, 9117,
+            9200, 9443, 9696, 9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 14444, 15672,
             16000, 16509, 19999, 21115, 21116, 25565, 25566, 25575, 26000, 27015, 27016, 27017, 27018, 27019, 27020,
-            28016, 28082, 30033, 30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 60128, 62078, 64738
+            28016, 28082, 30033, 30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 50050, 60128, 62078, 64738
         )
         private val TLS_LIKELY = setOf(443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250)
         private val TLS_BANNER = setOf(465, 993, 995)
@@ -70,6 +70,10 @@ class LanScanner(private val context: Context) {
         val subnetBcast = NetworkEnv.subnetBroadcast(env)
         val localIp = env?.localIp.orEmpty()
         val gatewayIp = env?.gatewayIp.orEmpty()
+        val knownDnsSet = buildSet {
+            if (gatewayIp.isNotBlank()) add(gatewayIp)
+            env?.dnsServers?.forEach { if (it.isNotBlank()) add(it) }
+        }
 
         // For <= 1,024 hosts keep exact set for fast O(1) membership; for /16 use range membership to avoid extra RAM
         val smallTargetSet: Set<String> = if (!isLargeSubnet) {
@@ -368,7 +372,8 @@ class LanScanner(private val context: Context) {
                         snmpSysDescr = r.snmp?.sysDescr.orEmpty(),
                         snmpCommunity = r.snmp?.community.orEmpty()
                     ),
-                    gatewayIp = gatewayIp
+                    gatewayIp = gatewayIp,
+                    knownDnsServers = knownDnsSet
                 )
             }
 
@@ -396,7 +401,7 @@ class LanScanner(private val context: Context) {
                         hostSem.withPermit {
                             if (!isActive) return@withPermit
                             val base = hostMap[ip] ?: return@withPermit
-                            val updated = scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP, gatewayIp)
+                            val updated = scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP, gatewayIp, knownDnsSet)
                             hostMap[ip] = updated
                             val c = fpDone.incrementAndGet()
                             onProgress(60 + (c * 38 / hostIps.size.coerceAtLeast(1)), "Phase 4/4: Fingerprinted $c/${hostIps.size} hosts...")
@@ -408,7 +413,30 @@ class LanScanner(private val context: Context) {
                 }.awaitAll()
             }
 
-            val finalHosts = hostMap.values.sortedBy { it.ipNumeric() }
+            val finalHostsRaw = hostMap.values.sortedBy { it.ipNumeric() }
+            // Network-wide ARP Spoofing / Gateway MAC Impersonation check
+            val gwMac = finalHostsRaw.firstOrNull { it.ip == gatewayIp }?.mac.orEmpty().lowercase()
+            val finalHosts = if (gwMac.isNotBlank()) {
+                finalHostsRaw.map { h ->
+                    if (h.ip != gatewayIp && h.mac.equals(gwMac, ignoreCase = true)) {
+                        val spoofFinding = SecurityFinding(
+                            severity = io.github.mrlundaa.lanscan.model.RiskLevel.CRITICAL,
+                            category = "MITM / ARP Spoofing",
+                            title = "Gateway MAC impersonation detected (possible ARP spoofing)",
+                            detail = "${h.ip} shares MAC ${h.mac} with your gateway ($gatewayIp).",
+                            explanation = "This non-gateway host is advertising the exact same hardware MAC address as your default gateway ($gatewayIp). Unless your gateway intentionally owns multiple LAN IPs, this is a classic sign of ARP spoofing / Man-in-the-Middle interception.",
+                            impact = "An attacker spoofing the gateway MAC can intercept, inspect, or alter traffic for other devices on the LAN.",
+                            recommendation = "Verify whether your router/gateway intentionally holds multiple IPs on this subnet. If not, check switch port MAC tables and isolate this host immediately."
+                        )
+                        val mergedF = (listOf(spoofFinding) + h.securityFindings).distinctBy { it.title to it.port }
+                        h.copy(
+                            securityFindings = mergedF,
+                            riskLevel = io.github.mrlundaa.lanscan.model.RiskLevel.CRITICAL,
+                            riskScore = (h.riskScore + 40).coerceAtMost(100)
+                        )
+                    } else h
+                }
+            } else finalHostsRaw
             onProgress(100, "Scan complete — ${finalHosts.size} active hosts identified.")
             finalHosts
         } finally {
@@ -543,7 +571,13 @@ class LanScanner(private val context: Context) {
         return null
     }
 
-    private suspend fun scanAndFingerprintHost(host: HostRecord, ports: List<Int>, deep: Boolean, gatewayIp: String = ""): HostRecord = coroutineScope {
+    private suspend fun scanAndFingerprintHost(
+        host: HostRecord,
+        ports: List<Int>,
+        deep: Boolean,
+        gatewayIp: String = "",
+        knownDnsServers: Set<String> = emptySet()
+    ): HostRecord = coroutineScope {
         val openList = mutableListOf<Int>()
         val closed = AtomicInteger(0)
         val filtered = AtomicInteger(0)
@@ -756,7 +790,7 @@ class LanScanner(private val context: Context) {
             dbInfo = dbs,
             deepScanned = host.deepScanned || deep
         )
-        enrich(merged, unauth, gatewayIp)
+        enrich(merged, unauth, gatewayIp, knownDnsServers)
     }
 
     private fun fingerprintPort(ip: String, port: Int): ServiceInfo {
@@ -827,6 +861,10 @@ class LanScanner(private val context: Context) {
     )
 
     /** Delegates classification & context-aware security evaluation to [HostClassifier]. */
-    internal fun enrich(h: HostRecord, extraFindings: List<SecurityFinding> = emptyList(), gatewayIp: String = ""): HostRecord =
-        HostClassifier.enrich(h, extraFindings, gatewayIp)
+    internal fun enrich(
+        h: HostRecord,
+        extraFindings: List<SecurityFinding> = emptyList(),
+        gatewayIp: String = "",
+        knownDnsServers: Set<String> = emptySet()
+    ): HostRecord = HostClassifier.enrich(h, extraFindings, gatewayIp, knownDnsServers)
 }

@@ -104,11 +104,19 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     http_titles: list[str] = []
     http_hints: list[str] = []
     tls_cns: list[str] = []
+    tls_orgs: list[str] = []
+    tls_issuers: list[str] = []
     mail_hostname = ""
     mail_software = ""
     has_http = False
     has_tls = False
     has_mail = False
+    generic_http_titles = {
+        "login", "loading...", "error", "unauthorized", "401 unauthorized",
+        "not found", "404 not found", "301 moved permanently", "302 found",
+        "400 bad request", "403 forbidden", "500 internal server error",
+        "access denied", "redirect",
+    }
     for s in host.services:
         if s.port in MAIL_PORTS:
             has_mail = True
@@ -145,7 +153,7 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             t = s.http.get("title", "")
             if (
                 t
-                and t.lower() not in ("login", "loading...", "301 moved permanently", "302 found", "400 bad request")
+                and t.strip().lower() not in generic_http_titles
                 and not t.lower().startswith("redirecting")
             ):
                 if t not in http_titles:
@@ -159,6 +167,12 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             if cn and cn.lower() not in ("localhost", "127.0.0.1") and not cn.startswith("*"):
                 if cn not in tls_cns:
                     tls_cns.append(cn)
+            org = str(s.tls.get("organization", "")).strip()
+            if org and org not in tls_orgs:
+                tls_orgs.append(org)
+            iss = str(s.tls.get("issuer", "")).strip()
+            if iss and iss not in tls_issuers:
+                tls_issuers.append(iss)
             for san in s.tls.get("sans", []):
                 if san.lower() not in ("localhost",) and not san.startswith("*") and san not in tls_cns:
                     tls_cns.append(san)
@@ -296,7 +310,7 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     ).lower()
     smart_type_l = (host.smart_device.get("type", "") if host.smart_device else "").lower()
     name_l = " ".join(
-        candidates + ptr_all + effective_hints + http_titles + tls_cns + [cast_model, ssdp_l, mdns_txt_l, smart_type_l]
+        candidates + ptr_all + effective_hints + http_titles + tls_cns + tls_orgs + tls_issuers + [cast_model, ssdp_l, mdns_txt_l, smart_type_l]
     ).lower()
     open_ports = {s.port for s in host.services}
     ubnt_model_l = (ubnt_model or "").lower()
@@ -305,15 +319,62 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     def has_word(text: str, *words: str) -> bool:
         return any(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text) for w in words)
 
-    # Parse KDE Connect mDNS TXT ("type=desktop|laptop|phone|tablet|tv", "name=...")
+    # Parse KDE Connect, Thread Border Router (_meshcop._udp), Matter (_matter._tcp),
+    # HomeKit (_hap._tcp), and IKEA Home Smart (_ihsp._tcp / _ihsh._udp) mDNS TXT records
     kde_type = ""
     kde_name = ""
+    thread_vn = ""
+    thread_mn = ""
+    thread_tv = ""
+    ihsp_type = ""
+    ihsp_fw = ""
+    ihsp_hw = ""
+    hap_model = ""
+    has_matter = False
+    has_thread = False
     for svc in mdns_svcs:
-        if "_kdeconnect" in str(svc.get("type", "")).lower():
-            kv = svc.get("kv") or {}
+        st_l = str(svc.get("type", "")).lower()
+        kv = svc.get("kv") or {}
+        if "_kdeconnect" in st_l:
             kde_type = str(kv.get("type", "")).strip().lower()
             kde_name = str(kv.get("name", "")).strip()
-            break
+        elif "_meshcop" in st_l:
+            has_thread = True
+            if not thread_vn:
+                thread_vn = str(kv.get("vn", "")).strip()
+            if not thread_mn:
+                thread_mn = str(kv.get("mn", "")).strip()
+            if not thread_tv:
+                thread_tv = str(kv.get("tv", "")).strip()
+        elif "_trel" in st_l:
+            has_thread = True
+        elif "_matter" in st_l:
+            has_matter = True
+        elif "_ihsp" in st_l:
+            if not ihsp_type:
+                ihsp_type = str(kv.get("type", "")).strip()
+            if not ihsp_fw:
+                ihsp_fw = str(kv.get("sv", "")).strip()
+        elif "_ihsh" in st_l:
+            if not ihsp_fw:
+                ihsp_fw = str(kv.get("version", "")).strip()
+            if not ihsp_hw:
+                ihsp_hw = str(kv.get("hwrev", "")).strip()
+        elif "_hap." in st_l or "_homekit" in st_l:
+            if not hap_model:
+                hap_model = str(kv.get("md", "")).strip()
+
+    # Fallback vendor inference from TLS Subject O= or Thread MeshCoP vn= when MAC/OUI is absent
+    if not host.vendor:
+        generic_ca_orgs = ("let's encrypt", "digicert", "zerossl", "sectigo", "globalsign", "cloudflare", "google trust", "internet widgits", "default company", "someorganization")
+        for org in tls_orgs:
+            if org and not any(g in org.lower() for g in generic_ca_orgs):
+                host.vendor = org
+                vendor_l = host.vendor.lower()
+                break
+        if not host.vendor and thread_vn:
+            host.vendor = thread_vn
+            vendor_l = host.vendor.lower()
 
     # Detect dedicated DNS servers (AdGuard Home, Pi-hole, Technitium, Unbound, Bind, CoreDNS)
     has_adguard_login = (
@@ -594,6 +655,25 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             parts.append("Smart HVAC / Heat Pump")
     if web_server_software and detected_cat == "web_server":
         parts.append(web_server_software)
+    # Universal Smart Home Hub / Thread Border Router / Matter / HomeKit summary synthesis
+    is_dirigera_hub = (
+        ihsp_type.upper() == "DIRIGERA"
+        or thread_mn.upper() == "DIRIGERA"
+        or "dirigera" in name_l
+    )
+    if is_dirigera_hub:
+        meta = " · ".join(x for x in [f"fw {ihsp_fw}" if ihsp_fw else "", f"hw {ihsp_hw}" if ihsp_hw else ""] if x)
+        parts.append(f"IKEA DIRIGERA Smart Hub ({meta})" if meta else "IKEA DIRIGERA Smart Hub")
+    elif thread_mn or thread_vn:
+        t_label = " ".join(x for x in [thread_vn, thread_mn] if x and (not thread_mn or x.lower() not in thread_mn.lower() or x == thread_mn))
+        if t_label and t_label.lower() not in (cast_model or "").lower():
+            parts.append(t_label)
+    if has_thread:
+        parts.append(f"Thread {thread_tv} Border Router" if thread_tv else "Thread Border Router")
+    if has_matter:
+        parts.append("Matter Hub / Bridge" if (has_thread or is_dirigera_hub) else "Matter Device")
+    if hap_model and hap_model.lower() not in " ".join(parts).lower():
+        parts.append(f"HomeKit: {hap_model}")
     if kde_type:
         kde_lbl = (
             f"KDE Connect ({kde_type.title()}"

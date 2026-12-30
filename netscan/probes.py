@@ -311,6 +311,9 @@ def probe_tls_detailed(ip: str, port: int) -> dict[str, Any] | None:
                     cns = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
                     if cns:
                         info["cn"] = str(cns[0].value).strip()
+                    orgs = cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+                    if orgs:
+                        info["organization"] = str(orgs[0].value).strip()
                     icns = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
                     if icns:
                         info["issuer"] = str(icns[0].value).strip()
@@ -353,6 +356,9 @@ def probe_tls_detailed(ip: str, port: int) -> dict[str, Any] | None:
                     m_cn = re.search(r"CN\s*=\s*([^,\n/]+)", sub_line)
                     if m_cn:
                         info["cn"] = m_cn.group(1).strip()
+                    m_org = re.search(r"(?:^|[,\s/])O\s*=\s*([^,\n/]+)", sub_line)
+                    if m_org:
+                        info["organization"] = m_org.group(1).strip().strip('"')
                     m_icn = re.search(r"CN\s*=\s*([^,\n/]+)", iss_line)
                     if m_icn:
                         info["issuer"] = m_icn.group(1).strip()
@@ -512,7 +518,21 @@ def discover_mdns_zeroconf(target_set: set[str], duration: float = 2.6) -> dict[
     common_types = [
         "_googlecast._tcp.local.",
         "_gmultichannel._tcp.local.",
+        "_googlezone._tcp.local.",
         "_androidtvremote2._tcp.local.",
+        "_weave._tcp.local.",
+        "_kdeconnect._udp.local.",
+        "_ihsp._tcp.local.",
+        "_ihsh._udp.local.",
+        "_meshcop._udp.local.",
+        "_trel._udp.local.",
+        "_matter._tcp.local.",
+        "_matterc._udp.local.",
+        "_hap._tcp.local.",
+        "_homekit._tcp.local.",
+        "_esphomelib._tcp.local.",
+        "_home-assistant._tcp.local.",
+        "_hue._tcp.local.",
         "_http._tcp.local.",
         "_https._tcp.local.",
         "_ssh._tcp.local.",
@@ -527,17 +547,19 @@ def discover_mdns_zeroconf(target_set: set[str], duration: float = 2.6) -> dict[
         "_raop._tcp.local.",
         "_apple-mobdev2._tcp.local.",
         "_companion-link._tcp.local.",
+        "_device-info._tcp.local.",
         "_daap._tcp.local.",
-        "_hap._tcp.local.",
-        "_matter._tcp.local.",
-        "_esphomelib._tcp.local.",
-        "_home-assistant._tcp.local.",
-        "_hue._tcp.local.",
         "_heos._tcp.local.",
         "_sonos._tcp.local.",
         "_spotify-connect._tcp.local.",
         "_octoprint._tcp.local.",
         "_moonraker._tcp.local.",
+        "_mqtt._tcp.local.",
+        "_coap._udp.local.",
+        "_shelly._tcp.local.",
+        "_wled._tcp.local.",
+        "_daikin._tcp.local.",
+        "_homeconnect._tcp.local.",
     ]
 
     class _Listener(ServiceListener):
@@ -784,6 +806,111 @@ def check_unauth_services(ip: str, open_ports: set[int]) -> list[dict[str, Any]]
                         })
         except Exception:
             pass
+
+    # 6) Unauthenticated Android Debug Bridge — ADB over TCP (5555)
+    if 5555 in open_ports:
+        try:
+            # Read-only ADB CNXN banner check (does NOT execute any shell commands)
+            ident = b"host::lanscan\x00"
+            checksum = sum(ident) & 0xFFFFFFFF
+            pkt = struct.pack("<IIIIII", 0x4E584E43, 0x01000000, 4096, len(ident), checksum, 0x4E584E43 ^ 0xFFFFFFFF) + ident
+            with socket.create_connection((ip, 5555), timeout=1.3) as s:
+                s.settimeout(1.3)
+                s.sendall(pkt)
+                resp = s.recv(64)
+                if resp.startswith(b"CNXN"):
+                    findings.append({
+                        "severity": "critical",
+                        "category": "Exposed Debug / Threat",
+                        "title": "Unauthenticated Android ADB shell exposed (:5555)",
+                        "detail": "TCP 5555 accepted ADB CNXN handshake without RSA key authentication.",
+                        "port": 5555,
+                        "explanation": "Android Debug Bridge (ADB) is listening over Wi-Fi/LAN on port 5555 and accepts connections without authorization. This is heavily targeted by worms and cryptominers (such as ADB.Miner).",
+                        "impact": "Any device on the network can silently install apps, pull private files, or run shell commands on this Android TV, streaming box, or phone.",
+                        "recommendation": "Disable 'ADB over Network' / 'USB Debugging' in Developer Options immediately, or isolate the device on a firewalled VLAN.",
+                    })
+                elif resp.startswith(b"AUTH"):
+                    findings.append({
+                        "severity": "medium",
+                        "category": "Exposed Debug / Threat",
+                        "title": "Android ADB over TCP enabled (:5555)",
+                        "detail": "TCP 5555 responded with ADB AUTH challenge (network debugging active).",
+                        "port": 5555,
+                        "explanation": "Android Debug Bridge (ADB) over TCP/IP is active on this device. While it requested RSA key authentication, leaving network debugging enabled increases attack surface.",
+                        "impact": "If previously authorized keys are compromised or misconfigured, remote debugging access is exposed across the LAN.",
+                        "recommendation": "Disable Wireless / Network Debugging in Android Developer Options when not actively developing.",
+                    })
+        except Exception:
+            pass
+
+    # 7) Open Unauthenticated SOCKS5 Proxy (1080 / 9050 Tor SOCKS)
+    for sp in (1080, 9050):
+        if sp in open_ports:
+            try:
+                with socket.create_connection((ip, sp), timeout=1.2) as s:
+                    s.settimeout(1.2)
+                    s.sendall(b"\x05\x01\x00")  # SOCKS5, 1 method: No Authentication (0x00)
+                    resp = s.recv(4)
+                    if len(resp) >= 2 and resp[0] == 0x05 and resp[1] == 0x00:
+                        is_tor = (sp == 9050)
+                        findings.append({
+                            "severity": "high",
+                            "category": "Rogue Proxy / Tunnel",
+                            "title": f"Unauthenticated {'Tor ' if is_tor else ''}SOCKS5 proxy exposed (:{sp})",
+                            "detail": f"TCP {sp} accepted SOCKS5 NO-AUTH greeting (\\x05\\x00).",
+                            "port": sp,
+                            "explanation": (
+                                f"An unauthenticated {'Tor ' if is_tor else ''}SOCKS5 proxy is listening on port {sp}. "
+                                "Compromised hosts, malware, and rogue IoT devices frequently expose SOCKS5 proxies to tunnel or anonymize traffic out of your network."
+                            ),
+                            "impact": "Any device on the LAN (or attackers pivoting inside) can relay traffic through this host, bypassing firewall rules or masking malicious activity.",
+                            "recommendation": "Verify whether this proxy is intentionally hosted. If intentional, bind it to 127.0.0.1 and require authentication; if unexpected, investigate the host immediately for compromise.",
+                        })
+            except Exception:
+                pass
+
+    # 8) Tor ControlPort exposed (9051)
+    if 9051 in open_ports:
+        try:
+            with socket.create_connection((ip, 9051), timeout=1.2) as s:
+                s.settimeout(1.2)
+                s.sendall(b"PROTOCOLINFO 1\r\n")
+                resp = s.recv(256).decode("utf-8", errors="ignore")
+                if "PROTOCOLINFO" in resp:
+                    findings.append({
+                        "severity": "high",
+                        "category": "Rogue Proxy / Tunnel",
+                        "title": "Tor ControlPort exposed on LAN (:9051)",
+                        "detail": "TCP 9051 answered Tor ControlPort PROTOCOLINFO.",
+                        "port": 9051,
+                        "explanation": "A Tor daemon's administrative ControlPort is reachable from the LAN instead of being bound strictly to localhost.",
+                        "impact": "Unauthorized Tor nodes or exposed control ports can be abused to create hidden services or tunnel traffic out of a managed network.",
+                        "recommendation": "Verify if Tor is authorized on this host and bind ControlPort to 127.0.0.1 with cookie/password authentication.",
+                    })
+        except Exception:
+            pass
+
+    # 9) Cryptominer / Stratum Mining Listener (3333 / 14444)
+    for mp in (3333, 14444):
+        if mp in open_ports:
+            try:
+                with socket.create_connection((ip, mp), timeout=1.2) as s:
+                    s.settimeout(1.2)
+                    s.sendall(b'{"id":1,"method":"mining.subscribe","params":[]}\n')
+                    resp = s.recv(512).decode("utf-8", errors="ignore").lower()
+                    if any(k in resp for k in ("mining.", "stratum", "job", "\"result\"")):
+                        findings.append({
+                            "severity": "high",
+                            "category": "Suspicious / Cryptominer",
+                            "title": f"Cryptomining Stratum service detected (:{mp})",
+                            "detail": f"TCP {mp} responded to Stratum mining.subscribe JSON-RPC.",
+                            "port": mp,
+                            "explanation": f"Port {mp} responded to a cryptocurrency Stratum mining protocol handshake. Unauthorized cryptominers are one of the most common payloads deployed on compromised servers.",
+                            "impact": "Drains CPU/GPU and power, degrades network/host performance, and strongly indicates either shadow-IT mining or a compromised host.",
+                            "recommendation": "Verify whether cryptocurrency mining is explicitly authorized on this host. If unexpected, inspect running processes, cron jobs, and containers immediately.",
+                        })
+            except Exception:
+                pass
 
     return findings
 

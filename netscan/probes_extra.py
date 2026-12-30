@@ -85,14 +85,21 @@ def discover_wsdd(target_set: set[str], timeout: float = 2.6) -> dict[str, dict[
 # ------------------------------------------------------------------
 # Broadcast Discovery: MikroTik MNDP (UDP 5678)
 # ------------------------------------------------------------------
-def discover_mndp(target_set: set[str], timeout: float = 2.0) -> dict[str, dict[str, Any]]:
+def discover_mndp(target_set: set[str], timeout: float = 2.0, subnet_broadcast: str = "") -> dict[str, dict[str, Any]]:
     """Query MikroTik Neighbor Discovery Protocol on UDP 5678."""
     results: dict[str, dict[str, Any]] = {}
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    sock.settimeout(timeout)
+    sock.settimeout(0.35)
     try:
-        sock.sendto(b"\x00\x00\x00\x00", ("255.255.255.255", 5678))
+        dests = ["255.255.255.255"]
+        if subnet_broadcast and subnet_broadcast not in dests:
+            dests.append(subnet_broadcast)
+        for dst in dests:
+            try:
+                sock.sendto(b"\x00\x00\x00\x00", (dst, 5678))
+            except Exception:
+                pass
         end = time.time() + timeout
         while time.time() < end:
             try:
@@ -124,7 +131,7 @@ def discover_mndp(target_set: set[str], timeout: float = 2.0) -> dict[str, dict[
                 if info:
                     results[ip] = info
             except socket.timeout:
-                break
+                continue
     except Exception:
         pass
     finally:
@@ -158,17 +165,32 @@ def describe_irobot_sku(sku: str) -> str:
     return f"{fam} ({s})"
 
 
-def discover_roomba(target_set: set[str], timeout: float = 1.4) -> dict[str, dict[str, Any]]:
-    """Broadcast iRobot UDP 5678 'irobotmcs' discovery for Roomba & Braava robot vacuums."""
+def discover_roomba(
+    target_set: set[str],
+    timeout: float = 1.6,
+    subnet_broadcast: str = "",
+    host_ips: list[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Broadcast + unicast iRobot UDP 5678 'irobotmcs' discovery for Roomba & Braava robot vacuums."""
     results: dict[str, dict[str, Any]] = {}
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(0.3)
     try:
-        try:
-            sock.sendto(b"irobotmcs", ("255.255.255.255", 5678))
-        except Exception:
-            pass
+        dests = ["255.255.255.255"]
+        if subnet_broadcast and subnet_broadcast not in dests:
+            dests.append(subnet_broadcast)
+        for dst in dests:
+            try:
+                sock.sendto(b"irobotmcs", (dst, 5678))
+            except Exception:
+                pass
+        # Also unicast to discovered alive hosts (handles Windows / multi-NIC / VLANs where broadcast drops!)
+        for hip in (host_ips or [])[:256]:
+            try:
+                sock.sendto(b"irobotmcs", (hip, 5678))
+            except Exception:
+                pass
         end = time.time() + timeout
         while time.time() < end:
             try:
@@ -213,7 +235,7 @@ def discover_roomba(target_set: set[str], timeout: float = 1.4) -> dict[str, dic
     return results
 
 
-def discover_miio(target_set: set[str], timeout: float = 1.2) -> dict[str, dict[str, Any]]:
+def discover_miio(target_set: set[str], timeout: float = 1.2, subnet_broadcast: str = "") -> dict[str, dict[str, Any]]:
     """Broadcast 32-byte Xiaomi / Roborock / Dreame / Yeelight MiIO hello on UDP 54321."""
     results: dict[str, dict[str, Any]] = {}
     hello = b"\x21\x31\x00\x20" + b"\xff" * 28
@@ -221,10 +243,14 @@ def discover_miio(target_set: set[str], timeout: float = 1.2) -> dict[str, dict[
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(0.28)
     try:
-        try:
-            sock.sendto(hello, ("255.255.255.255", 54321))
-        except Exception:
-            pass
+        dests = ["255.255.255.255"]
+        if subnet_broadcast and subnet_broadcast not in dests:
+            dests.append(subnet_broadcast)
+        for dst in dests:
+            try:
+                sock.sendto(hello, (dst, 54321))
+            except Exception:
+                pass
         end = time.time() + timeout
         while time.time() < end:
             try:

@@ -363,4 +363,181 @@ class LanScanUnitTests {
         assertTrue(gsRes.contains("ut2004"))
         assertTrue(gsRes.contains("4/16"))
     }
+
+    @Test
+    fun hostClassifier_detectsRogueDevicesBackdoorsMitmAndStealthGuests() {
+        // 1) Hardware implant / pentest signatures vs Kalico false positive
+        val pineapple = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.211",
+                bestName = "Pineapple-Mark7",
+                services = listOf(ServiceInfo(port = 1471, http = HttpProbeInfo(title = "WiFi Pineapple Enterprise")))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.HIGH, pineapple.riskLevel)
+        assertTrue(pineapple.securityFindings.any { "pentest tool" in it.title.lowercase() })
+
+        val kaliHost = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.212", bestName = "kali.lan"),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.HIGH, kaliHost.riskLevel)
+        assertTrue(kaliHost.securityFindings.any { "pentest tool" in it.title.lowercase() })
+
+        val kalicoPrinter = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.90",
+                bestName = "flashforge-ad5m",
+                services = listOf(ServiceInfo(port = 80, http = HttpProbeInfo(title = "Mainsail (Kalico)")))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertFalse(kalicoPrinter.securityFindings.any { "pentest tool" in it.title.lowercase() })
+
+        // 2) Cobalt Strike C2 port + C2 cert -> CRITICAL
+        val c2Host = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.213",
+                services = listOf(
+                    ServiceInfo(port = 50050),
+                    ServiceInfo(
+                        port = 443,
+                        tls = TlsCertInfo(
+                            cn = "Major Cobalt Strike",
+                            issuer = "Major Cobalt Strike",
+                            daysLeft = 100,
+                            selfSigned = true,
+                            tlsVersion = "TLSv1.3"
+                        )
+                    )
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.CRITICAL, c2Host.riskLevel)
+        assertTrue(c2Host.securityFindings.any { "Cobalt Strike" in it.title })
+        assertTrue(c2Host.securityFindings.any { "offensive/C2 TLS" in it.title })
+
+        // 3) MITM proxy cert + alt-telnet 2323 + TR-069 7547 + generic 4444 -> HIGH
+        val mitmHost = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.214",
+                services = listOf(
+                    ServiceInfo(port = 2323),
+                    ServiceInfo(port = 4444),
+                    ServiceInfo(port = 7547),
+                    ServiceInfo(
+                        port = 8080,
+                        tls = TlsCertInfo(
+                            cn = "PortSwigger CA",
+                            issuer = "PortSwigger CA",
+                            daysLeft = 180,
+                            selfSigned = true,
+                            tlsVersion = "TLSv1.3"
+                        )
+                    )
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.HIGH, mitmHost.riskLevel)
+        assertTrue(mitmHost.securityFindings.any { "MITM proxy" in it.title })
+        assertTrue(mitmHost.securityFindings.any { "2323" in it.title })
+        assertTrue(mitmHost.securityFindings.any { "4444" in it.title })
+        assertTrue(mitmHost.securityFindings.any { "TR-069" in it.title })
+
+        // Selenium on :4444 must not false-positive
+        val seleniumHost = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.215",
+                services = listOf(ServiceInfo(port = 4444, http = HttpProbeInfo(title = "Selenium Grid")))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertFalse(seleniumHost.securityFindings.any { "4444" in it.title })
+
+        // 4) Rogue / unconfigured DNS server -> MEDIUM; known DNS server -> clean
+        val rogueDns = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.220", services = listOf(ServiceInfo(port = 53))),
+            gatewayIp = "10.10.0.1",
+            knownDnsServers = setOf("10.10.0.5", "10.10.0.6")
+        )
+        assertEquals(RiskLevel.MEDIUM, rogueDns.riskLevel)
+        assertTrue(rogueDns.securityFindings.any { "Unconfigured DNS" in it.title })
+
+        val authDns = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.5", services = listOf(ServiceInfo(port = 53))),
+            gatewayIp = "10.10.0.1",
+            knownDnsServers = setOf("10.10.0.5", "10.10.0.6")
+        )
+        assertFalse(authDns.securityFindings.any { "Unconfigured DNS" in it.title })
+
+        // 5) Stealth / unidentified guest with randomized MAC -> LOW
+        val stealth = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.221", mac = "02:aa:bb:cc:dd:ee", vendor = "Randomized / Private MAC"),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.LOW, stealth.riskLevel)
+        assertTrue(stealth.securityFindings.any { "Stealth" in it.title })
+    }
+
+    @Test
+    fun hostClassifier_identifiesThreadBorderRoutersMatterHubsAndTlsOrgVendors() {
+        // 1) IKEA DIRIGERA with no MAC (Android 11+) -> TLS O= vendor + Thread 1.4.0 + Matter + fw/hw
+        val dirigera = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.40",
+                ptr = mapOf("sys" to listOf("gw2-d0325979731f.lundaa.org")),
+                mdnsHosts = listOf("gw2-d0325979731f.local"),
+                mdnsServices = listOf("gw2-d0325979731f._ihsp._tcp", "DIRIGERA #E970._meshcop._udp", "67FF34._matter._tcp"),
+                mdnsTxt = mapOf(
+                    "ihsp_type" to "DIRIGERA",
+                    "ihsp_sv" to "2.975.4",
+                    "ihsh_hwrev" to "P2.5",
+                    "meshcop_vn" to "IKEA",
+                    "meshcop_mn" to "DIRIGERA",
+                    "meshcop_tv" to "1.4.0"
+                ),
+                services = listOf(
+                    ServiceInfo(
+                        port = 8443,
+                        http = HttpProbeInfo(scheme = "https", status = 404, title = "Error"),
+                        tls = TlsCertInfo(
+                            cn = "DIRIGERA HUB FOR SMART PRODUCTS0209D0000251E413490139",
+                            organization = "IKEA of Sweden AB",
+                            issuer = "IKEA HOME SMART DEVICE TRUST"
+                        )
+                    )
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, dirigera.category)
+        assertEquals("IKEA of Sweden AB", dirigera.vendor)
+        assertTrue(dirigera.summary.contains("IKEA DIRIGERA Smart Hub (fw 2.975.4 · hw P2.5)"))
+        assertTrue(dirigera.summary.contains("Thread 1.4.0 Border Router"))
+        assertTrue(dirigera.summary.contains("Matter Hub / Bridge"))
+        assertFalse(dirigera.summary.contains("Error"))
+
+        // 2) Generic Thread Border Router + HomeKit accessory with NO MAC
+        val genericTbr = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.45",
+                mdnsServices = listOf("Aqara M3._meshcop._udp", "Aqara._hap._tcp"),
+                mdnsTxt = mapOf(
+                    "meshcop_vn" to "Aqara",
+                    "meshcop_mn" to "Hub M3",
+                    "meshcop_tv" to "1.3.0",
+                    "hap_md" to "HM-G01E"
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, genericTbr.category)
+        assertEquals("Aqara", genericTbr.vendor)
+        assertTrue(genericTbr.summary.contains("Aqara Hub M3"))
+        assertTrue(genericTbr.summary.contains("Thread 1.3.0 Border Router"))
+        assertTrue(genericTbr.summary.contains("HomeKit: HM-G01E"))
+    }
 }

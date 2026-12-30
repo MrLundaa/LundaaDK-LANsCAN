@@ -145,6 +145,124 @@ class TestSecurityEvaluation(unittest.TestCase):
         self.assertIn("host-record=gateway.lan,10.10.0.1", health["dns_fix_dnsmasq"])
         self.assertIn("domain: gateway.lan", health["dns_fix_adguard"])
 
+    def test_hardware_implant_and_kali_vs_kalico_false_positive(self) -> None:
+        # Hak5 WiFi Pineapple -> HIGH finding
+        pineapple = HostRecord(
+            ip="10.10.0.211",
+            best_name="Pineapple-Mark7",
+            services=[ServiceInfo(port=1471, http={"title": "WiFi Pineapple Enterprise"})],
+        )
+        evaluate_host_security(pineapple)
+        self.assertEqual(pineapple.risk_level, "high")
+        self.assertTrue(any("pentest tool" in f["title"].lower() for f in pineapple.security_findings))
+        self._assert_all_findings_explained(pineapple)
+
+        # Kali Linux host -> HIGH finding
+        kali_host = HostRecord(ip="10.10.0.212", best_name="kali.lan")
+        evaluate_host_security(kali_host)
+        self.assertEqual(kali_host.risk_level, "high")
+        self.assertTrue(any("pentest tool" in f["title"].lower() for f in kali_host.security_findings))
+
+        # Kalico 3D printer firmware must NOT trigger Kali Linux false positive
+        kalico_printer = HostRecord(
+            ip="10.10.0.90",
+            best_name="flashforge-ad5m",
+            services=[ServiceInfo(port=80, http={"title": "Mainsail (Kalico)"})],
+        )
+        evaluate_host_security(kalico_printer)
+        self.assertFalse(any("pentest tool" in f["title"].lower() for f in kalico_printer.security_findings))
+
+    def test_backdoor_c2_mitm_and_tr069_findings(self) -> None:
+        # Cobalt Strike Team Server port + C2 cert -> CRITICAL
+        c2_host = HostRecord(
+            ip="10.10.0.213",
+            services=[
+                ServiceInfo(port=50050),
+                ServiceInfo(
+                    port=443,
+                    tls={
+                        "cn": "Major Cobalt Strike",
+                        "issuer": "Major Cobalt Strike",
+                        "days_left": 100,
+                        "self_signed": True,
+                        "tls_version": "TLSv1.3",
+                    },
+                ),
+            ],
+        )
+        evaluate_host_security(c2_host)
+        self.assertEqual(c2_host.risk_level, "critical")
+        self.assertTrue(any("Cobalt Strike" in f["title"] for f in c2_host.security_findings))
+        self.assertTrue(any("offensive/C2 TLS" in f["title"] for f in c2_host.security_findings))
+        self._assert_all_findings_explained(c2_host)
+
+        # MITM proxy cert + Mirai alt-telnet + TR-069 + generic :4444 -> HIGH
+        mitm_host = HostRecord(
+            ip="10.10.0.214",
+            services=[
+                ServiceInfo(port=2323),
+                ServiceInfo(port=4444),
+                ServiceInfo(port=7547),
+                ServiceInfo(
+                    port=8080,
+                    tls={
+                        "cn": "mitmproxy",
+                        "issuer": "mitmproxy",
+                        "days_left": 180,
+                        "self_signed": True,
+                        "tls_version": "TLSv1.3",
+                    },
+                ),
+            ],
+        )
+        evaluate_host_security(mitm_host)
+        self.assertEqual(mitm_host.risk_level, "high")
+        titles = " | ".join(f["title"] for f in mitm_host.security_findings)
+        self.assertIn("MITM proxy", titles)
+        self.assertIn("2323", titles)
+        self.assertIn("4444", titles)
+        self.assertIn("TR-069", titles)
+        self._assert_all_findings_explained(mitm_host)
+
+        # Selenium on :4444 should NOT be flagged as suspicious backdoor listener
+        selenium_host = HostRecord(
+            ip="10.10.0.215",
+            services=[ServiceInfo(port=4444, http={"title": "Selenium Grid"})],
+        )
+        evaluate_host_security(selenium_host)
+        self.assertFalse(any("4444" in f["title"] for f in selenium_host.security_findings))
+
+    def test_rogue_dns_and_stealth_guest_detection(self) -> None:
+        # Unconfigured DNS server -> MEDIUM
+        rogue_dns = HostRecord(
+            ip="10.10.0.220",
+            services=[ServiceInfo(port=53)],
+        )
+        evaluate_host_security(rogue_dns, gateway_ip="10.10.0.1", known_dns_servers={"10.10.0.5", "10.10.0.6"})
+        self.assertEqual(rogue_dns.risk_level, "medium")
+        self.assertTrue(any("Unconfigured DNS" in f["title"] for f in rogue_dns.security_findings))
+        self._assert_all_findings_explained(rogue_dns)
+
+        # Authorized DNS server -> NO rogue DNS finding
+        auth_dns = HostRecord(
+            ip="10.10.0.5",
+            services=[ServiceInfo(port=53)],
+        )
+        evaluate_host_security(auth_dns, gateway_ip="10.10.0.1", known_dns_servers={"10.10.0.5", "10.10.0.6"})
+        self.assertFalse(any("Unconfigured DNS" in f["title"] for f in auth_dns.security_findings))
+
+        # Stealth / unidentified guest with randomized MAC -> LOW
+        stealth = HostRecord(
+            ip="10.10.0.221",
+            mac="02:aa:bb:cc:dd:ee",
+            vendor="Randomized / Private MAC",
+            category="unknown",
+        )
+        evaluate_host_security(stealth)
+        self.assertEqual(stealth.risk_level, "low")
+        self.assertTrue(any("Stealth" in f["title"] for f in stealth.security_findings))
+        self._assert_all_findings_explained(stealth)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -128,7 +128,12 @@ def _detect_device_context(host: HostRecord) -> dict[str, Any]:
     }
 
 
-def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]] | None = None) -> None:
+def evaluate_host_security(
+    host: HostRecord,
+    extra_findings: list[dict[str, Any]] | None = None,
+    gateway_ip: str = "",
+    known_dns_servers: set[str] | None = None,
+) -> None:
     """Evaluate all security findings, firewall posture, risk score & risk level for a host."""
     findings: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, int | None]] = set()
@@ -171,6 +176,125 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
 
     open_ports = {s.port for s in host.services}
     ctx = _detect_device_context(host)
+    blob_l = " ".join([
+        host.best_name or "", host.vendor or "", host.summary or "", host.avahi or "",
+        " ".join(host.netbios or []),
+        " ".join(v for vals in (host.ptr or {}).values() for v in vals),
+        " ".join(s.banner or "" for s in host.services),
+        " ".join((s.http or {}).get("title", "") + " " + (s.http or {}).get("server", "") for s in host.services),
+    ]).lower()
+
+    # Rogue / Offensive / Hardware Implant / Backdoor / MITM Detection
+    implant_hit = None
+    for kw, label in (
+        ("wifipineapple", "WiFi Pineapple"),
+        ("wifi pineapple", "WiFi Pineapple"),
+        ("hak5", "Hak5 Hardware Tool"),
+        ("lan turtle", "Hak5 LAN Turtle"),
+        ("packet squirrel", "Hak5 Packet Squirrel"),
+        ("shark jack", "Hak5 Shark Jack"),
+        ("pwnagotchi", "Pwnagotchi"),
+        ("flipper zero", "Flipper Zero"),
+        ("deauther", "Wi-Fi Deauther"),
+        ("evilportal", "Evil Portal Implant"),
+        ("parrotsec", "Parrot Security OS"),
+    ):
+        if kw in blob_l:
+            implant_hit = label
+            break
+    if not implant_hit and re.search(r"(?<![a-z0-9])kali(?![a-z0-9])", blob_l):
+        implant_hit = "Kali Linux Host"
+    if implant_hit:
+        add(
+            "high",
+            "Suspicious / Rogue Device",
+            f"Security / pentest tool or hardware implant detected ({implant_hit})",
+            f"Host metadata matches known security/pentest signature: {implant_hit}.",
+            explanation=(
+                f"This host advertises a hostname, service, or vendor matching '{implant_hit}', "
+                "commonly used for penetration testing or unauthorized network interception."
+            ),
+            impact=(
+                "If not authorized on your network, this device could be sniffing traffic, capturing credentials, or performing reconnaissance."
+            ),
+            recommendation=(
+                "Confirm whether this device belongs to an authorized administrator. If unrecognized, locate and disconnect it immediately."
+            ),
+        )
+
+    if 2323 in open_ports:
+        add(
+            "high",
+            "Suspicious / Backdoor",
+            "Alternate Telnet / IoT botnet port open (:2323)",
+            "TCP 2323 is open (commonly bound by Mirai & IoT backdoors).",
+            2323,
+            explanation="Port 2323 is an alternate unencrypted Telnet port heavily targeted and bound by IoT botnets (such as Mirai) and embedded backdoors.",
+            impact="Unencrypted shell access or an active IoT compromise could allow attackers to take over this device.",
+            recommendation="Inspect this device immediately, update firmware, disable Telnet, or isolate/replace it if unexpected.",
+        )
+
+    if 7547 in open_ports:
+        add(
+            "high",
+            "Router / ISP Exposure",
+            "TR-069 / CWMP remote management port open (:7547)",
+            "TCP 7547 (TR-069 CWMP) is reachable on the LAN.",
+            7547,
+            explanation="TR-069 (CWMP) is an ISP remote-management protocol on routers and modems with a history of critical remote code execution flaws.",
+            impact="Vulnerable TR-069 endpoints are frequently exploited by router worms to hijack DNS or enroll devices into botnets.",
+            recommendation="Disable TR-069 / CWMP in router settings if your ISP does not require it, and ensure firmware is updated.",
+        )
+
+    if 50050 in open_ports:
+        add(
+            "critical",
+            "Suspicious / C2 Threat",
+            "Potential Cobalt Strike C2 Team Server port open (:50050)",
+            "TCP 50050 is open on this host (default Cobalt Strike Team Server port).",
+            50050,
+            explanation="TCP port 50050 is the default management port for Cobalt Strike Team Server, an offensive C2 framework.",
+            impact="Unless this is an authorized red-team lab machine, an open port 50050 is a strong indicator of compromise.",
+            recommendation="Verify immediately whether this host is authorized for security testing. Otherwise isolate it and perform incident response.",
+        )
+
+    if 4444 in open_ports:
+        s4444 = next((s for s in host.services if s.port == 4444), None)
+        h4444 = (s4444.http or {}) if s4444 else {}
+        if not any(k in f"{h4444.get('title', '')} {h4444.get('server', '')}".lower() for k in ("selenium", "webdriver", "i2p")):
+            add(
+                "high",
+                "Suspicious / Backdoor",
+                "Suspicious listener on TCP :4444 (Metasploit / shell default)",
+                "TCP 4444 is open without a recognized Selenium/I2P web signature.",
+                4444,
+                explanation="TCP port 4444 is the default listener port for Metasploit Meterpreter and many reverse-shell or trojan tools.",
+                impact="Could indicate an unauthorized backdoor, reverse shell handler, or rogue proxy.",
+                recommendation="Check which process owns TCP port 4444 on this host ('ss -tulpn' / netstat) and investigate immediately if unrecognized.",
+            )
+
+    if 53 in open_ports and known_dns_servers and host.ip != gateway_ip and host.ip not in known_dns_servers:
+        add(
+            "medium",
+            "Rogue Service",
+            "Unconfigured DNS server detected on LAN (:53)",
+            f"{host.ip} listens on port 53 but is not listed in your active DHCP DNS servers ({', '.join(sorted(known_dns_servers))}).",
+            53,
+            explanation="This host is running a DNS server on port 53 that is NOT listed among the DNS servers handed out by your router/DHCP.",
+            impact="While it may be an intentional secondary resolver, unauthorized DNS servers on a LAN can be used for DNS spoofing or phishing redirection.",
+            recommendation=f"Verify that you intentionally operate DNS on {host.ip}. If unexpected, inspect the host and block unauthorized DNS services.",
+        )
+
+    if "randomized" in (host.vendor or "").lower() and not host.best_name and host.category == "unknown":
+        add(
+            "low",
+            "Unidentified Guest",
+            "Stealth / unidentified device with randomized MAC",
+            "Uses a locally administered (private/randomized) MAC with no hostname or advertised LAN services.",
+            explanation="This host uses a randomized MAC address (hiding its hardware manufacturer) and reveals no hostname, mDNS, or open ports.",
+            impact="Usually a smartphone or laptop using Private Wi-Fi Address, but also how unauthorized guests blend in on Wi-Fi.",
+            recommendation="Check your router/AP client list to confirm this is a known device, or label it once identified.",
+        )
 
     # Game Server Shadow-IT / Policy Advisory (useful on corporate / shared LANs)
     gs = host.game_server or {}
@@ -311,6 +435,31 @@ def evaluate_host_security(host: HostRecord, extra_findings: list[dict[str, Any]
     for s in host.services:
         # TLS cert audit
         if s.tls:
+            cert_blob = f"{s.tls.get('cn', '')} {s.tls.get('issuer', '')}".lower()
+            c2_cert = next((k for k in ("major cobalt strike", "metasploitselfsignedca", "sliver", "covenant") if k in cert_blob), None)
+            mitm_cert = next((k for k in ("mitmproxy", "portswigger", "burp", "fiddlerroot", "charles proxy") if k in cert_blob), None)
+            if c2_cert:
+                add(
+                    "critical",
+                    "Suspicious / C2 Threat",
+                    f"Known offensive/C2 TLS certificate ({c2_cert})",
+                    f"Port {s.port} serves a TLS certificate matching '{c2_cert}' (CN={s.tls.get('cn', '')}, Issuer={s.tls.get('issuer', '')}).",
+                    s.port,
+                    explanation=f"The TLS certificate on port {s.port} matches a default certificate signature from an offensive C2 framework ({c2_cert}).",
+                    impact="Strong indicator of an active C2 server or unauthorized red-team tool on the LAN.",
+                    recommendation="Verify immediately if this is an authorized security lab. Otherwise isolate the host and investigate.",
+                )
+            elif mitm_cert:
+                add(
+                    "high",
+                    "MITM Proxy / Interception",
+                    f"TLS interception / MITM proxy certificate ({mitm_cert})",
+                    f"Port {s.port} serves a certificate from '{mitm_cert}' (CN={s.tls.get('cn', '')}, Issuer={s.tls.get('issuer', '')}).",
+                    s.port,
+                    explanation=f"This host is serving HTTPS certificates signed by a TLS interception proxy ({mitm_cert}).",
+                    impact="If unauthorized, a MITM proxy on the LAN can inspect decrypted HTTPS traffic from configured or intercepted clients.",
+                    recommendation=f"Confirm whether a developer/admin intentionally runs {mitm_cert} here and ensure it is bound to 127.0.0.1.",
+                )
             days = s.tls.get("days_left")
             cn = s.tls.get("cn", "")
             ver = s.tls.get("tls_version", "")

@@ -7,6 +7,32 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.9.0] - 2026-12-30
+
+### Added (Defensive Threat & Rogue-Device Engine + Universal Thread / Matter / Smart Hub Discovery)
+- **Defensive Threat, Rogue Device & "Bad Guest" Detection (Desktop & Android Parity, Strictly Read-Only):**
+  - **Active Threat Protocol Probes** (added threat ports `1080`, `2323`, `3333`, `4444`, `5555`, `6667`, `6697`, `7547`, `8118`, `9050`, `9051`, `14444`, `50050`, while keeping raw printer spooler ports `515, 9100–9107` strictly excluded):
+    - **Android ADB over TCP (`:5555`):** Detects unauthenticated ADB root/shell access (`CRITICAL`) or authenticated ADB over TCP (`MEDIUM`).
+    - **Open Unauthenticated SOCKS5 / Tor Proxy (`:1080`, `:9050`)** & **Tor ControlPort (`:9051`)** (`HIGH`).
+    - **Cryptominer / Stratum Pool Proxy (`:3333`, `:14444`)** JSON-RPC check (`HIGH`).
+    - Added **Android parity** for unauthenticated **etcd (`:2379`, `CRITICAL`)** and **Memcached (`:11211`, `HIGH`)** detection.
+  - **Network-Wide & Host Defensive Rules:**
+    - **Gateway MAC Impersonation / ARP Spoofing (`CRITICAL`):** Flags any non-gateway host claiming the gateway's MAC address.
+    - **Hardware Pentest / Implant Signatures (`HIGH`):** Flags WiFi Pineapple, Hak5 tools (LAN Turtle, Packet Squirrel, Shark Jack), Pwnagotchi, Flipper Zero, Wi-Fi Deauther, Evil Portal, Parrot Security OS, and word-boundary `kali` hosts (without false-positiving on `Kalico` 3D-printer firmware).
+    - **Backdoor, Botnet & Router Exposure Ports:** Alternate IoT/Mirai Telnet `:2323` (`HIGH`), ISP TR-069/CWMP `:7547` (`HIGH`), Cobalt Strike Team Server `:50050` (`CRITICAL`), and generic `:4444` shell listeners (`HIGH`, excluding legitimate Selenium/WebDriver/I2P).
+    - **MITM Proxy & C2 TLS Certificates:** Flags default C2 framework certificates (Cobalt Strike, Metasploit, Sliver, Covenant → `CRITICAL`) and TLS interception proxies (`mitmproxy`, PortSwigger/Burp, FiddlerRoot, Charles Proxy → `HIGH`).
+    - **Rogue / Unconfigured DNS Server (`MEDIUM`):** Flags port `53` hosts that are neither the gateway nor listed in active DHCP DNS servers.
+    - **Stealth / Unidentified Guest (`LOW`):** Flags hosts using a randomized/private MAC with no hostname or advertised LAN services.
+- **Universal Thread Border Router (`_meshcop._udp`), Matter (`_matter._tcp`), HomeKit (`_hap._tcp`), Smart Hub (`_ihsp`/`_ihsh`), & TLS Subject `O=` Discovery (Desktop & Android):**
+  - Parses standard Thread Border Router metadata (`vn`, `mn`, `tv`), Matter bridge/device presence, HomeKit model (`md`), and IKEA Home Smart (`DIRIGERA` firmware & hardware revision) into rich human-readable summaries on both Desktop and Android.
+  - Extracts TLS certificate subject `Organization (O)` on Desktop (matching Android) and infers hardware `vendor` from non-CA TLS `O=` or Thread `_meshcop` `vn=` whenever MAC/OUI lookup is unavailable (including Android 11+ and routed subnets).
+
+### Fixed & Improved
+- **Desktop Multi-NIC Broadcast & iRobot Unicast Fix:** Updated `discover_roomba()`, `discover_mndp()`, `discover_miio()`, and `_discover_ubnt()` to transmit to both `255.255.255.255` and the active subnet directed broadcast (plus unicast to live hosts for iRobot UDP 5678), and continue receiving across timeout ticks — resolving dropped UDP discovery replies on Windows and multi-NIC Linux hosts.
+- **Windows / Minimal-Linux Zeroconf Coverage:** Added `_meshcop._udp`, `_matterc._udp`, `_trel._udp`, `_ihsp._tcp`, `_ihsh._udp`, `_kdeconnect._udp`, `_mqtt._tcp`, `_coap._udp`, `_shelly._tcp`, `_wled._tcp`, `_daikin._tcp`, `_homeconnect._tcp`, and `_weave._tcp` to Desktop `discover_mdns_zeroconf()`.
+- **Android Multi-Service & Dual-Stack IPv6 mDNS Fixes:** Added `_ihsh._udp` and `_trel._udp`, namespaced multi-service TXT keys, fixed Stage 2b active resolution to check per-instance TXT presence (so multi-service hubs don't skip `_meshcop`/`_ihsp`/`_hap` TXT records), and stopped dropping dual-stack IPv6 mDNS replies before extracting embedded IPv4 `A` records.
+- **Generic HTTP Error Title Filter on Desktop:** Filtered `"Error"`, `"404 Not Found"`, `"403 Forbidden"`, `"Unauthorized"`, etc. from Desktop host summaries so API `404` endpoints no longer overwrite rich device descriptions with `"Error"`.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added (Web Servers Category, Universal Smart Appliance/Vacuum Discovery & FQDN Consistency)

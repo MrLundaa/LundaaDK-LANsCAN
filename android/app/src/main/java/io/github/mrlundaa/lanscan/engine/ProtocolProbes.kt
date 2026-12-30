@@ -186,7 +186,9 @@ object ProtocolProbes {
             "_weave._tcp.local",
             "_kdeconnect._udp.local",
             "_ihsp._tcp.local",
+            "_ihsh._udp.local",
             "_meshcop._udp.local",
+            "_trel._udp.local",
             "_matter._tcp.local",
             "_matterc._udp.local",
             "_hap._tcp.local",
@@ -293,12 +295,15 @@ object ProtocolProbes {
                     try {
                         val pkt = DatagramPacket(buf, buf.size)
                         sock.receive(pkt)
-                        val srcIp = pkt.address.hostAddress ?: continue
-                        if (targetSet.isNotEmpty() && srcIp !in targetSet) continue
+                        val rawSrcIp = pkt.address.hostAddress ?: continue
+                        // Do NOT drop IPv6 packets before parsing: dual-stack Thread/Matter Border Routers
+                        // often send mDNS replies from IPv6 containing IPv4 A records!
+                        val srcIpv4 = if (rawSrcIp.contains('.') && !rawSrcIp.contains(':')) rawSrcIp else ""
+                        if (targetSet.isNotEmpty() && srcIpv4.isNotBlank() && srcIpv4 !in targetSet) continue
                         parseMdnsPacket(
                             data = pkt.data,
                             len = pkt.length,
-                            srcIp = srcIp,
+                            srcIp = srcIpv4,
                             hostnamesByIp = hostnamesByIp,
                             servicesByIp = servicesByIp,
                             txtByIp = txtByIp,
@@ -333,16 +338,19 @@ object ProtocolProbes {
             }
 
             // Stage 2b: Active Resolution — send TXT (16) + SRV (33) queries for discovered instances
-            // that didn't already include TXT records in Stage 1 (critical for Google Home/Nest Mini `md=`
-            // AND stereo-pair secondary speakers advertising `_gmultichannel._tcp` `n=`/`m=`!).
+            // whose OWN instance TXT hasn't arrived yet (critical for multi-service Smart Hubs like
+            // IKEA DIRIGERA / HomePod / Hue / Nest Hub advertising _meshcop/_ihsp/_hap alongside _matter,
+            // AND Google Home/Nest Mini stereo pairs!).
             val toResolve = discoveredInstances.filter { inst ->
+                val instKv = deferredTxtByInstance[inst]
                 val ip = instanceToIp[inst]
                 val kv = if (ip != null) txtByIp[ip] else null
                 val instL = inst.lowercase()
                 val needsCastModel = ("_googlecast" in instL || "_gmultichannel" in instL) && kv?.get("cast_md").isNullOrBlank()
-                val needsAnyTxt = kv.isNullOrEmpty()
-                needsCastModel || needsAnyTxt
-            }.take(45)
+                val isHighValueSvc = listOf("_meshcop", "_ihsp", "_ihsh", "_hap.", "_homekit", "_kdeconnect", "_ipp", "_airplay", "_device-info").any { it in instL }
+                val needsInstanceTxt = instKv.isNullOrEmpty() && (isHighValueSvc || kv.isNullOrEmpty())
+                needsCastModel || needsInstanceTxt
+            }.take(55)
 
             if (toResolve.isNotEmpty()) {
                 sendQuestions(toResolve, 16, 0x80.toByte()) // TXT
@@ -377,7 +385,9 @@ object ProtocolProbes {
             try { sock?.close() } catch (_: Exception) {}
         }
 
-        val allIps = hostnamesByIp.keys + servicesByIp.keys + txtByIp.keys
+        val allIps = (hostnamesByIp.keys + servicesByIp.keys + txtByIp.keys).filter { ip ->
+            ip.isNotBlank() && ip.contains('.') && !ip.contains(':') && (targetSet.isEmpty() || ip in targetSet)
+        }
         return allIps.associateWith { ip ->
             MdnsHostResult(
                 hostnames = hostnamesByIp[ip].orEmpty().toList(),
@@ -514,27 +524,33 @@ object ProtocolProbes {
                             discoveredTypes.add(target)
                         } else {
                             discoveredInstances.add(target)
-                            instanceToIp.putIfAbsent(target, srcIp)
-                            servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
-                            if (macByIp[srcIp].isNullOrBlank()) {
-                                val m = OuiLookup.extractMacFromText(target)
-                                if (m.isNotBlank()) macByIp[srcIp] = m
+                            if (srcIp.isNotBlank()) {
+                                instanceToIp.putIfAbsent(target, srcIp)
+                                servicesByIp.getOrPut(srcIp) { mutableSetOf() }.add(target)
+                                if (macByIp[srcIp].isNullOrBlank()) {
+                                    val m = OuiLookup.extractMacFromText(target)
+                                    if (m.isNotBlank()) macByIp[srcIp] = m
+                                }
                             }
                         }
                     }
                 }
-                16 -> { // TXT record -> key=value metadata (Cast fn/md, KDE Connect, IKEA DIRIGERA, AirPrint ty, Apple model, MACs!)
+                16 -> { // TXT record -> key=value metadata (Cast fn/md, KDE Connect, Thread MeshCoP vn/mn/tv, IKEA DIRIGERA, HomeKit md, AirPrint ty, MACs!)
                     val cleanRr = rrName.removeSuffix(".local").trim()
                     val targetIp = instanceToIp[cleanRr] ?: deferredSrvHostByInstance[cleanRr]?.let { hostToIp[it.lowercase()] } ?: srcIp
-                    val kvMap = txtByIp.getOrPut(targetIp) { linkedMapOf() }
+                    val kvMap = if (targetIp.isNotBlank()) txtByIp.getOrPut(targetIp) { linkedMapOf() } else null
                     val instKv = deferredTxtByInstance.getOrPut(cleanRr) { linkedMapOf() }
-                    if (cleanRr.isNotBlank()) servicesByIp.getOrPut(targetIp) { mutableSetOf() }.add(cleanRr)
+                    if (cleanRr.isNotBlank() && targetIp.isNotBlank()) servicesByIp.getOrPut(targetIp) { mutableSetOf() }.add(cleanRr)
                     var tp = pos
                     val endTxt = pos + rdlen
                     val cleanRrL = cleanRr.lowercase()
                     val isKde = "_kdeconnect" in cleanRrL
                     val isCast = "_googlecast" in cleanRrL || "_gmultichannel" in cleanRrL
                     val isCastGroup = "google-cast-group" in cleanRrL
+                    val isMeshcop = "_meshcop" in cleanRrL
+                    val isIhsp = "_ihsp" in cleanRrL
+                    val isIhsh = "_ihsh" in cleanRrL
+                    val isHap = "_hap." in cleanRrL || "_homekit" in cleanRrL
                     while (tp < endTxt) {
                         val slen = data[tp].toInt() and 0xFF
                         tp++
@@ -547,25 +563,29 @@ object ProtocolProbes {
                             if (k.isNotBlank() && v.isNotBlank()) {
                                 val isGroupVal = v.equals("Google Cast Group", ignoreCase = true)
                                 when {
-                                    isKde && k == "type" -> { kvMap["kde_type"] = v; instKv["kde_type"] = v }
-                                    isKde && k == "name" -> { kvMap["kde_name"] = v; instKv["kde_name"] = v }
-                                    isCast && !isCastGroup && (k == "fn" || k == "n") -> { kvMap["cast_fn"] = v; instKv["cast_fn"] = v }
-                                    isCast && !isCastGroup && !isGroupVal && (k == "md" || k == "m") -> { kvMap["cast_md"] = v; instKv["cast_md"] = v }
-                                    isCast && isCastGroup && (k == "md" || k == "m") -> { kvMap.putIfAbsent("cast_md", v); instKv.putIfAbsent("cast_md", v) }
+                                    isKde && k == "type" -> { kvMap?.set("kde_type", v); instKv["kde_type"] = v }
+                                    isKde && k == "name" -> { kvMap?.set("kde_name", v); instKv["kde_name"] = v }
+                                    isCast && !isCastGroup && (k == "fn" || k == "n") -> { kvMap?.set("cast_fn", v); instKv["cast_fn"] = v }
+                                    isCast && !isCastGroup && !isGroupVal && (k == "md" || k == "m") -> { kvMap?.set("cast_md", v); instKv["cast_md"] = v }
+                                    isCast && isCastGroup && (k == "md" || k == "m") -> { kvMap?.putIfAbsent("cast_md", v); instKv.putIfAbsent("cast_md", v) }
+                                    isMeshcop && k in setOf("vn", "mn", "tv", "nn") -> { kvMap?.set("meshcop_$k", v); instKv["meshcop_$k"] = v }
+                                    isIhsp && k in setOf("type", "sv", "pv") -> { kvMap?.set("ihsp_$k", v); instKv["ihsp_$k"] = v }
+                                    isIhsh && k in setOf("version", "hwrev") -> { kvMap?.set("ihsh_$k", v); instKv["ihsh_$k"] = v }
+                                    isHap && k == "md" -> { kvMap?.set("hap_md", v); instKv["hap_md"] = v }
                                     k == "irobotmcs" && v.startsWith("{") -> {
                                         try {
                                             val rj = JSONObject(v)
                                             val rname = rj.optString("robotname", "").trim()
                                             val rsku = rj.optString("sku", "").trim()
                                             val rmac = OuiLookup.normalizeMac(rj.optString("mac", ""))
-                                            if (rname.isNotBlank()) { kvMap["roomba_name"] = rname; instKv["roomba_name"] = rname }
-                                            if (rsku.isNotBlank()) { kvMap["roomba_sku"] = rsku; instKv["roomba_sku"] = rsku }
-                                            if (rmac.isNotBlank() && macByIp[targetIp].isNullOrBlank()) macByIp[targetIp] = rmac
+                                            if (rname.isNotBlank()) { kvMap?.set("roomba_name", rname); instKv["roomba_name"] = rname }
+                                            if (rsku.isNotBlank()) { kvMap?.set("roomba_sku", rsku); instKv["roomba_sku"] = rsku }
+                                            if (rmac.isNotBlank() && targetIp.isNotBlank() && macByIp[targetIp].isNullOrBlank()) macByIp[targetIp] = rmac
                                         } catch (_: Exception) {}
                                     }
-                                    else -> { kvMap.putIfAbsent(k, v); instKv.putIfAbsent(k, v) }
+                                    else -> { kvMap?.putIfAbsent(k, v); instKv.putIfAbsent(k, v) }
                                 }
-                                if (macByIp[targetIp].isNullOrBlank() && k in setOf("ethmac", "wifimac", "deviceid", "mac", "btmac")) {
+                                if (targetIp.isNotBlank() && macByIp[targetIp].isNullOrBlank() && k in setOf("ethmac", "wifimac", "deviceid", "mac", "btmac")) {
                                     val m = OuiLookup.normalizeMac(v)
                                     if (m.isNotBlank()) macByIp[targetIp] = m
                                 }
@@ -579,10 +599,10 @@ object ProtocolProbes {
                         val cleanSvc = rrName.removeSuffix(".local").trim()
                         val mappedIp = hostToIp[target.lowercase()] ?: srcIp
                         if (target.isNotBlank()) {
-                            hostnamesByIp.getOrPut(mappedIp) { mutableSetOf() }.add(target)
+                            if (mappedIp.isNotBlank()) hostnamesByIp.getOrPut(mappedIp) { mutableSetOf() }.add(target)
                             if (cleanSvc.isNotBlank()) deferredSrvHostByInstance[cleanSvc] = target
                         }
-                        if (cleanSvc.isNotBlank()) {
+                        if (cleanSvc.isNotBlank() && mappedIp.isNotBlank()) {
                             instanceToIp[cleanSvc] = mappedIp
                             servicesByIp.getOrPut(mappedIp) { mutableSetOf() }.add(cleanSvc)
                             if (macByIp[mappedIp].isNullOrBlank()) {
@@ -2198,6 +2218,173 @@ object ProtocolProbes {
                         recommendation = "Enable Elasticsearch security/authentication and TLS, or bind it to 127.0.0.1 behind a firewall."
                     )
                 )
+            }
+        }
+        if (2379 in openPorts) {
+            val et = fetchUrlText("http://$ip:2379/version", 1100)
+            if (et != null && "etcdserver" in et) {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.CRITICAL,
+                        category = "Unauthenticated Service",
+                        title = "Unauthenticated etcd cluster API exposed",
+                        detail = "etcd on TCP 2379 answered /version without client-cert authentication.",
+                        port = 2379,
+                        explanation = "An etcd key-value store (commonly backing Kubernetes secrets and cluster state) is reachable without authentication.",
+                        impact = "Anyone on the LAN could read secrets, tokens, or modify cluster configuration.",
+                        recommendation = "Require mutual TLS client certificates on etcd and restrict port 2379 to control-plane nodes."
+                    )
+                )
+            }
+        }
+        if (11211 in openPorts) {
+            val mc = probeMemcached(ip, 11211)
+            if (mc.isNotBlank()) {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.HIGH,
+                        category = "Unauthenticated Service",
+                        title = "Unauthenticated Memcached exposed",
+                        detail = "$mc on TCP 11211 answered without authentication.",
+                        port = 11211,
+                        explanation = "Memcached is listening on the network without SASL authentication.",
+                        impact = "Session tokens and cached data can be read or overwritten by any host on the LAN.",
+                        recommendation = "Bind Memcached to 127.0.0.1 ('-l 127.0.0.1') or block port 11211 at the firewall."
+                    )
+                )
+            }
+        }
+        // Unauthenticated Android Debug Bridge (ADB over TCP :5555)
+        if (5555 in openPorts) {
+            try {
+                val ident = "host::lanscan\u0000".toByteArray(Charsets.US_ASCII)
+                val csum = ident.sumOf { it.toInt() and 0xFF }
+                val bb = java.nio.ByteBuffer.allocate(24 + ident.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                bb.putInt(0x4E584E43) // CNXN
+                bb.putInt(0x01000000)
+                bb.putInt(4096)
+                bb.putInt(ident.size)
+                bb.putInt(csum)
+                bb.putInt(0x4E584E43.inv())
+                bb.put(ident)
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(ip, 5555), 1200); s.soTimeout = 1200
+                    s.getOutputStream().write(bb.array())
+                    val r = ByteArray(32)
+                    val n = s.getInputStream().read(r)
+                    if (n >= 4) {
+                        val hdr = String(r, 0, 4, Charsets.US_ASCII)
+                        if (hdr == "CNXN") {
+                            findings.add(
+                                SecurityFinding(
+                                    severity = RiskLevel.CRITICAL,
+                                    category = "Exposed Debug / Threat",
+                                    title = "Unauthenticated Android ADB shell exposed (:5555)",
+                                    detail = "TCP 5555 accepted ADB CNXN handshake without RSA key authentication.",
+                                    port = 5555,
+                                    explanation = "Android Debug Bridge (ADB) is listening over Wi-Fi/LAN on port 5555 with no authorization prompt. Exposed ADB is actively exploited by worms and cryptominers.",
+                                    impact = "Any host on the network can silently install apps, extract files, or execute shell commands on this Android TV, box, or phone.",
+                                    recommendation = "Disable 'ADB over Network' / 'USB Debugging' in Developer Options immediately."
+                                )
+                            )
+                        } else if (hdr == "AUTH") {
+                            findings.add(
+                                SecurityFinding(
+                                    severity = RiskLevel.MEDIUM,
+                                    category = "Exposed Debug / Threat",
+                                    title = "Android ADB over TCP enabled (:5555)",
+                                    detail = "TCP 5555 answered with ADB AUTH challenge (network debugging active).",
+                                    port = 5555,
+                                    explanation = "Android Debug Bridge (ADB) over TCP/IP is active on this device.",
+                                    impact = "Increases attack surface if authorized developer keys are compromised.",
+                                    recommendation = "Disable Wireless / Network Debugging when not actively developing."
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        // Unauthenticated Open SOCKS5 Proxy (1080 / 9050 Tor SOCKS)
+        for (sp in listOf(1080, 9050)) {
+            if (sp in openPorts) {
+                try {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress(ip, sp), 1100); s.soTimeout = 1100
+                        s.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                        val r = ByteArray(4)
+                        val n = s.getInputStream().read(r)
+                        if (n >= 2 && r[0].toInt() == 0x05 && r[1].toInt() == 0x00) {
+                            val isTor = sp == 9050
+                            findings.add(
+                                SecurityFinding(
+                                    severity = RiskLevel.HIGH,
+                                    category = "Rogue Proxy / Tunnel",
+                                    title = "Unauthenticated ${if (isTor) "Tor " else ""}SOCKS5 proxy exposed (:$sp)",
+                                    detail = "TCP $sp accepted SOCKS5 NO-AUTH greeting.",
+                                    port = sp,
+                                    explanation = "An unauthenticated ${if (isTor) "Tor " else ""}SOCKS5 proxy is listening on port $sp. Compromised hosts and rogue IoT devices often run open SOCKS5 proxies to tunnel or anonymize traffic.",
+                                    impact = "Any device on the LAN (or attackers pivoting inside) can relay traffic through this host to bypass firewall rules or hide malicious traffic.",
+                                    recommendation = "Verify if this proxy is authorized. If intentional, bind to 127.0.0.1 and require authentication; if unexpected, investigate the host for compromise."
+                                )
+                            )
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+        // Tor ControlPort exposed (9051)
+        if (9051 in openPorts) {
+            try {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(ip, 9051), 1100); s.soTimeout = 1100
+                    s.getOutputStream().write("PROTOCOLINFO 1\r\n".toByteArray())
+                    val resp = s.getInputStream().bufferedReader().readLine().orEmpty()
+                    if ("PROTOCOLINFO" in resp) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.HIGH,
+                                category = "Rogue Proxy / Tunnel",
+                                title = "Tor ControlPort exposed on LAN (:9051)",
+                                detail = "TCP 9051 answered Tor ControlPort PROTOCOLINFO.",
+                                port = 9051,
+                                explanation = "A Tor daemon's administrative ControlPort is reachable over the LAN instead of localhost.",
+                                impact = "Unauthorized Tor nodes or exposed control ports can tunnel traffic or create hidden services out of a managed network.",
+                                recommendation = "Verify if Tor is authorized on this host and bind ControlPort strictly to 127.0.0.1."
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        // Cryptominer / Stratum Mining Listener (3333 / 14444)
+        for (mp in listOf(3333, 14444)) {
+            if (mp in openPorts) {
+                try {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress(ip, mp), 1100); s.soTimeout = 1100
+                        s.getOutputStream().write("{\"id\":1,\"method\":\"mining.subscribe\",\"params\":[]}\n".toByteArray())
+                        val buf = ByteArray(512)
+                        val n = s.getInputStream().read(buf)
+                        if (n > 0) {
+                            val resp = String(buf, 0, n, Charsets.UTF_8).lowercase()
+                            if (listOf("mining.", "stratum", "job", "\"result\"").any { it in resp }) {
+                                findings.add(
+                                    SecurityFinding(
+                                        severity = RiskLevel.HIGH,
+                                        category = "Suspicious / Cryptominer",
+                                        title = "Cryptomining Stratum service detected (:$mp)",
+                                        detail = "TCP $mp responded to Stratum mining.subscribe JSON-RPC.",
+                                        port = mp,
+                                        explanation = "Port $mp answered a cryptocurrency Stratum mining handshake. Unauthorized cryptominers are a very common payload on compromised hosts.",
+                                        impact = "Drains CPU/GPU and power, degrades host performance, and strongly indicates shadow-IT mining or host compromise.",
+                                        recommendation = "Verify if cryptocurrency mining is authorized on this host. If unexpected, inspect running processes and containers immediately."
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
             }
         }
         return findings
