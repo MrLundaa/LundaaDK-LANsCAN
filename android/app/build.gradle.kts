@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.mrlundaa.lanscan"
         minSdk = 26
         targetSdk = 35
-        versionCode = 400
-        versionName = "0.4.0"
+        versionCode = 401
+        versionName = "0.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -25,11 +25,13 @@ android {
         create("foss") {
             dimension = "distribution"
             buildConfigField("boolean", "ALLOW_EXTERNAL_DONATION", "true")
+            buildConfigField("boolean", "ALLOW_SELF_UPDATE", "true")
             buildConfigField("String", "FLAVOR_LABEL", "\"FOSS (GitHub / F-Droid)\"")
         }
         create("play") {
             dimension = "distribution"
             buildConfigField("boolean", "ALLOW_EXTERNAL_DONATION", "false")
+            buildConfigField("boolean", "ALLOW_SELF_UPDATE", "false")
             buildConfigField("String", "FLAVOR_LABEL", "\"Google Play\"")
         }
     }

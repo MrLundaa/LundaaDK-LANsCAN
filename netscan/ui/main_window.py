@@ -10,7 +10,7 @@ import subprocess
 import sys
 from typing import Any
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QUrl
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -55,7 +55,7 @@ from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
-from .workers import DeepScanWorker, FullScanWorker, SecurityAuditWorker
+from .workers import DeepScanWorker, FullScanWorker, SecurityAuditWorker, UpdateCheckWorker
 
 
 COLUMNS = [
@@ -297,6 +297,8 @@ class MainWindow(QMainWindow):
         self._scan_worker: FullScanWorker | None = None
         self._deep_worker: DeepScanWorker | None = None
         self._audit_worker: SecurityAuditWorker | None = None
+        self._update_worker: UpdateCheckWorker | None = None
+        self._latest_update_info: dict | None = None
         self._cat_buttons: dict[str, QPushButton] = {}
         self._show_all_categories = False
         self._active_network_meta: dict | None = None
@@ -305,6 +307,8 @@ class MainWindow(QMainWindow):
         self._populate_interfaces()
         self._load_initial_snapshot()
         self._refresh_all_views()
+        if self.storage.settings.get("check_updates_on_startup", True):
+            QTimer.singleShot(2000, lambda: self._start_update_check(manual=False))
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -394,12 +398,41 @@ class MainWindow(QMainWindow):
         self.support_btn.clicked.connect(self._on_support)
         top_bar.addWidget(self.support_btn)
 
+        self.update_btn = QPushButton("Updates")
+        self.update_btn.setToolTip("Check GitHub Releases for a newer version of LANsCAN")
+        self.update_btn.clicked.connect(lambda: self._start_update_check(manual=True))
+        top_bar.addWidget(self.update_btn)
+
         self.about_btn = QPushButton("About")
         self.about_btn.setToolTip(f"About {__app_name__} v{__version__}, License & Legal Notices")
         self.about_btn.clicked.connect(self._on_about)
         top_bar.addWidget(self.about_btn)
 
         root.addLayout(top_bar)
+
+        # ---- Update Available Notification Banner (hidden until a newer GitHub Release is found) ----
+        self.update_banner = QFrame()
+        self.update_banner.setFrameShape(QFrame.Shape.StyledPanel)
+        self.update_banner.setStyleSheet(
+            "QFrame { border-left: 5px solid #2563eb; background-color: rgba(37, 99, 235, 28); border-radius: 6px; }"
+        )
+        self.update_banner.setVisible(False)
+        ub_lay = QHBoxLayout(self.update_banner)
+        ub_lay.setContentsMargins(10, 5, 10, 5)
+        ub_lay.setSpacing(8)
+        self.update_banner_lbl = QLabel("")
+        self.update_banner_lbl.setWordWrap(True)
+        ub_lay.addWidget(self.update_banner_lbl, 1)
+        ub_details_btn = QPushButton("View & Download")
+        ub_details_btn.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; border-radius: 5px; padding: 3px 10px; }"
+        )
+        ub_details_btn.clicked.connect(self._show_update_dialog)
+        ub_dismiss_btn = QPushButton("Dismiss")
+        ub_dismiss_btn.clicked.connect(lambda: self.update_banner.setVisible(False))
+        ub_lay.addWidget(ub_details_btn)
+        ub_lay.addWidget(ub_dismiss_btn)
+        root.addWidget(self.update_banner)
 
         # ---- Row 2: Live Progress Bar ----
         self.progress_frame = QFrame()
@@ -1118,6 +1151,91 @@ class MainWindow(QMainWindow):
             self._open_url(__sponsor_url__)
         elif clicked == star_btn:
             self._open_url(__repo_url__)
+
+    def _start_update_check(self, manual: bool = False) -> None:
+        if self._update_worker and self._update_worker.isRunning():
+            return
+        if manual:
+            self.update_btn.setEnabled(False)
+            self.update_btn.setText("Checking...")
+            self.status_bar.showMessage("Checking GitHub Releases for updates...", 4000)
+        self._update_worker = UpdateCheckWorker(__version__, manual=manual, parent=self)
+        self._update_worker.update_checked.connect(self._on_update_checked)
+        self._update_worker.check_failed.connect(self._on_update_check_failed)
+        self._update_worker.start()
+
+    def _on_update_checked(self, info: dict, manual: bool) -> None:
+        self.update_btn.setEnabled(True)
+        self.update_btn.setText("Updates")
+        latest = info.get("latest_version", "")
+        has_update = bool(info.get("has_update"))
+        if has_update:
+            self._latest_update_info = info
+            skipped = str(self.storage.settings.get("skipped_update_version", ""))
+            if manual or skipped != latest:
+                asset_part = f" ({info['asset_name']})" if info.get("asset_name") else ""
+                self.update_banner_lbl.setText(
+                    f"<b>Update available: {__app_name__} v{latest}</b> — You are running v{__version__}.{asset_part}"
+                )
+                self.update_banner.setVisible(True)
+                self.update_btn.setText(f"Update v{latest}!")
+                self.update_btn.setStyleSheet("QPushButton { color: #2563eb; font-weight: 700; }")
+            if manual:
+                self._show_update_dialog()
+        elif manual:
+            QMessageBox.information(
+                self,
+                "Up to Date",
+                f"<b>{__app_name__} v{__version__}</b> is the latest version available on GitHub.",
+            )
+
+    def _on_update_check_failed(self, err: str, manual: bool) -> None:
+        self.update_btn.setEnabled(True)
+        self.update_btn.setText("Updates")
+        if manual:
+            QMessageBox.warning(
+                self,
+                "Update Check Failed",
+                f"Could not reach GitHub Releases:\n{err}\n\nYou can check manually at:\n{__repo_url__}/releases",
+            )
+
+    def _show_update_dialog(self) -> None:
+        info = self._latest_update_info
+        if not info:
+            return
+        latest = info.get("latest_version", "")
+        notes = (info.get("notes") or "").strip()
+        if len(notes) > 900:
+            notes = notes[:900] + "\n…"
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Update Available — {__app_name__} v{latest}")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"<h3>{__app_name__} v{latest} is available!</h3>")
+        pub = f" (released {info['published_at']})" if info.get("published_at") else ""
+        asset_note = f"<br><b>Recommended download:</b> <code>{info['asset_name']}</code>" if info.get("asset_name") else ""
+        box.setInformativeText(
+            f"<p>Installed version: <b>v{__version__}</b> → Latest: <b>v{latest}</b>{pub}{asset_note}</p>"
+            + (f"<pre style='white-space: pre-wrap; font-size: 9pt;'>{notes}</pre>" if notes else "")
+        )
+        dl_btn = box.addButton(
+            f"Download {info['asset_name']}" if info.get("asset_name") else "Open Release Page",
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        rel_btn = box.addButton("View Release Notes", QMessageBox.ButtonRole.ActionRole)
+        skip_btn = box.addButton("Skip This Version", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == dl_btn:
+            self._open_url(info.get("download_url") or info.get("release_url"))
+        elif clicked == rel_btn:
+            self._open_url(info.get("release_url"))
+        elif clicked == skip_btn:
+            self.storage.settings["skipped_update_version"] = latest
+            self.storage.save_settings()
+            self.update_banner.setVisible(False)
+            self.update_btn.setText("Updates")
+            self.update_btn.setStyleSheet("")
 
     def _on_about(self) -> None:
         QMessageBox.about(

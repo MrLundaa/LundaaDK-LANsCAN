@@ -3,10 +3,13 @@ package io.github.mrlundaa.lanscan.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.data.AppPreferences
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
+import io.github.mrlundaa.lanscan.engine.UpdateChecker
+import io.github.mrlundaa.lanscan.engine.UpdateInfo
 import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
 import io.github.mrlundaa.lanscan.model.CustomCategory
@@ -53,6 +56,10 @@ data class MainUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val palettePreset: ColorPalettePreset = ColorPalettePreset.VIBRANT,
     val subtleRowTint: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val checkingUpdates: Boolean = false,
+    val availableUpdate: UpdateInfo? = null,
+    val updateBannerDismissed: Boolean = false,
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
@@ -116,6 +123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             themeMode = prefs.themeMode,
             palettePreset = prefs.palettePreset,
             subtleRowTint = prefs.subtleRowTint,
+            autoCheckUpdates = prefs.autoCheckUpdates,
             customCategories = prefs.getCustomCategories(),
             rememberedNetworks = prefs.getRememberedNetworks()
         )
@@ -124,6 +132,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshNetworkEnv()
+        if (BuildConfig.ALLOW_SELF_UPDATE && prefs.autoCheckUpdates) {
+            checkForUpdates(manual = false)
+        }
     }
 
     fun refreshNetworkEnv() {
@@ -209,6 +220,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSubtleRowTint(enabled: Boolean) {
         prefs.subtleRowTint = enabled
         _state.update { it.copy(subtleRowTint = enabled) }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.autoCheckUpdates = enabled
+        _state.update { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (!BuildConfig.ALLOW_SELF_UPDATE) return
+        if (_state.value.checkingUpdates) return
+        _state.update { it.copy(checkingUpdates = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val info = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            _state.update { st ->
+                if (info == null) {
+                    st.copy(
+                        checkingUpdates = false,
+                        toastMessage = if (manual) "Could not reach GitHub Releases — check your internet connection." else st.toastMessage
+                    )
+                } else if (info.hasUpdate) {
+                    val skipped = prefs.skippedUpdateVersion
+                    st.copy(
+                        checkingUpdates = false,
+                        availableUpdate = info,
+                        updateBannerDismissed = !manual && skipped == info.latestVersion,
+                        toastMessage = if (manual) "Update available: LANsCAN v${info.latestVersion}" else st.toastMessage
+                    )
+                } else {
+                    st.copy(
+                        checkingUpdates = false,
+                        availableUpdate = null,
+                        toastMessage = if (manual) "You're up to date (v${BuildConfig.VERSION_NAME})" else st.toastMessage
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner(skipVersion: Boolean = false) {
+        val latest = _state.value.availableUpdate?.latestVersion.orEmpty()
+        if (skipVersion && latest.isNotBlank()) {
+            prefs.skippedUpdateVersion = latest
+        }
+        _state.update { it.copy(updateBannerDismissed = true) }
     }
 
     fun addCustomCategory(label: String, colorHex: String): CustomCategory? {

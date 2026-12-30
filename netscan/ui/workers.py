@@ -9,6 +9,7 @@ from PySide6.QtCore import QThread, Signal
 
 from ..engine import NetworkScanner
 from ..models import HostRecord, ScanConfig
+from ..updater import check_latest_release
 
 
 class FullScanWorker(QThread):
@@ -65,6 +66,23 @@ class DeepScanWorker(QThread):
             self.error.emit(str(e))
 
 
+class UpdateCheckWorker(QThread):
+    update_checked = Signal(dict, bool)  # info_dict, is_manual
+    check_failed = Signal(str, bool)     # error_msg, is_manual
+
+    def __init__(self, current_version: str, manual: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.current_version = current_version
+        self.manual = manual
+
+    def run(self) -> None:
+        try:
+            info = check_latest_release(self.current_version, timeout=6.0)
+            self.update_checked.emit(info, self.manual)
+        except Exception as e:
+            self.check_failed.emit(str(e), self.manual)
+
+
 class SecurityAuditWorker(QThread):
     progress = Signal(int, str)
     finished_host = Signal(object, bool)
@@ -87,3 +105,20 @@ class SecurityAuditWorker(QThread):
             self.finished_host.emit(updated, self.scanner.cancelled)
         except Exception as e:
             self.error.emit(str(e))
+
+
+class UpdateCheckWorker(QThread):
+    update_checked = Signal(dict, bool)  # info_dict, is_manual
+    check_failed = Signal(str, bool)     # error_msg, is_manual
+
+    def __init__(self, current_version: str, manual: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.current_version = current_version
+        self.manual = manual
+
+    def run(self) -> None:
+        try:
+            info = check_latest_release(self.current_version, timeout=6.0)
+            self.update_checked.emit(info, self.manual)
+        except Exception as e:
+            self.check_failed.emit(str(e), self.manual)

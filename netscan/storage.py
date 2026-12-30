@@ -77,6 +77,8 @@ class StorageManager:
             "default_ssh_user": "",
             "last_scan_mode": "full",
             "max_history": 40,
+            "check_updates_on_startup": True,
+            "skipped_update_version": "",
         }
         if os.path.exists(SETTINGS_PATH):
             try:

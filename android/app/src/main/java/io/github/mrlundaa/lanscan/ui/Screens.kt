@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -386,6 +387,89 @@ private fun HostsWorkspace(
                     Text(state.progressMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+
+        // ---- Update Available Notification Banner (FOSS builds only) ----
+        val upd = state.availableUpdate
+        var showUpdateDialog by remember { mutableStateOf(false) }
+        if (BuildConfig.ALLOW_SELF_UPDATE && upd != null && !state.updateBannerDismissed) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Update available: v${upd.latestVersion}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Text(
+                            "Installed: v${BuildConfig.VERSION_NAME} · Tap to view & download",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = { showUpdateDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Update", fontSize = 11.5.sp)
+                    }
+                    TextButton(
+                        onClick = { vm.dismissUpdateBanner(skipVersion = false) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Later", fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+        if (showUpdateDialog && upd != null) {
+            AlertDialog(
+                onDismissRequest = { showUpdateDialog = false },
+                title = { Text("LANsCAN v${upd.latestVersion} Available", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Installed: v${BuildConfig.VERSION_NAME} → Latest: v${upd.latestVersion}" +
+                                if (upd.publishedAt.isNotBlank()) " (${upd.publishedAt})" else "",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (upd.notes.isNotBlank()) {
+                            Surface(tonalElevation = 2.dp, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text(upd.notes.take(1000), fontSize = 11.5.sp, modifier = Modifier.padding(8.dp))
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showUpdateDialog = false
+                        openUrl(context, upd.apkDownloadUrl)
+                    }) {
+                        Text(if (upd.assetName.isNotBlank()) "Download APK" else "Open Release")
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = {
+                            showUpdateDialog = false
+                            vm.dismissUpdateBanner(skipVersion = true)
+                        }) { Text("Skip") }
+                        TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                    }
+                }
+            )
         }
 
         // ---- Color-Coded Granular Category Filter Chips (16 built-in + custom) ----
@@ -1607,6 +1691,55 @@ private fun SettingsAndSupportScreen(
                             }
                             IconButton(onClick = { vm.forgetRememberedNetwork(net.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Forget ${net.name}", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // App Updates (FOSS flavor only — Google Play handles updates on Play flavor)
+        if (BuildConfig.ALLOW_SELF_UPDATE) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary)
+                        Text("App Updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Check for updates on startup", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Checks GitHub Releases (read-only, zero tracking)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = state.autoCheckUpdates, onCheckedChange = { vm.setAutoCheckUpdates(it) })
+                    }
+                    val upd = state.availableUpdate
+                    if (upd != null) {
+                        Text(
+                            "New version available: v${upd.latestVersion} (installed: v${BuildConfig.VERSION_NAME})",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !state.checkingUpdates,
+                            onClick = { vm.checkForUpdates(manual = true) }
+                        ) {
+                            Text(if (state.checkingUpdates) "Checking..." else "Check for Updates Now")
+                        }
+                        if (upd != null) {
+                            Button(onClick = { onOpenUrl(upd.apkDownloadUrl) }) {
+                                Text("Download v${upd.latestVersion}")
                             }
                         }
                     }

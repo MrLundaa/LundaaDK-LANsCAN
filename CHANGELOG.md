@@ -7,6 +7,13 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.4.1] - 2026-12-30
+
+### Added
+- **Built-in Update Checker (Desktop & Android FOSS):**
+  - **Desktop (Linux & Windows):** Silently checks GitHub Releases on startup (configurable) and on demand via the new **Updates** toolbar button, auto-selecting the right package for your OS/distro (`.exe`, `.pkg.tar.zst`, `.deb`, `.rpm`) with a dismissible **Update Available Banner**, release-notes dialog, direct download link, and **Skip This Version** support.
+  - **Android (`foss` flavor):** Automatically checks GitHub Releases on startup (toggleable in **Settings → App Updates**) and on demand with a dismissible update banner, release notes, and direct APK download link; disabled cleanly in the `play` flavor (`ALLOW_SELF_UPDATE = false`) to stay compliant with Google Play policy.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
