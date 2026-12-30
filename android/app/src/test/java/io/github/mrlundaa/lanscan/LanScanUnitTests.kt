@@ -638,4 +638,42 @@ class LanScanUnitTests {
             assertEquals(DeviceCategory.GAMING, g.category)
         }
     }
+
+    @Test
+    fun managedSwitches_parsesNsdpAndIdentifiesControllerManagedUnifi() {
+        // 1) Adopted UniFi switch exposing only Dropbear SSH :22
+        val usw = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.2",
+                mac = "68:d7:9a:4d:f1:7e",
+                vendor = "Ubiquiti Networks Inc.",
+                services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-dropbear_2025.89"))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SWITCH_AP, usw.category)
+        assertEquals("UniFi Managed Switch / AP", usw.bestName)
+        assertTrue(usw.summary.contains("Managed Switch / AP (Controller-managed)"))
+        assertTrue(usw.summary.contains("Dropbear SSH 2025.89"))
+
+        // 2) Netgear NSDP binary response parser
+        val modelB = "GS308EP".toByteArray(Charsets.UTF_8)
+        val nameB = "Lab-Switch".toByteArray(Charsets.UTF_8)
+        val fwB = "1.0.3.9".toByteArray(Charsets.UTF_8)
+        val macB = byteArrayOf(0xA0.toByte(), 0x40, 0xA0.toByte(), 0x11, 0x22, 0x33)
+        val nsdpPkt = byteArrayOf(0x01, 0x02) + ByteArray(22) + "NSDP".toByteArray(Charsets.US_ASCII) + ByteArray(4) +
+            byteArrayOf(0x00, 0x01, 0x00, modelB.size.toByte()) + modelB +
+            byteArrayOf(0x00, 0x03, 0x00, nameB.size.toByte()) + nameB +
+            byteArrayOf(0x00, 0x04, 0x00, 0x06) + macB +
+            byteArrayOf(0x00, 0x0D, 0x00, fwB.size.toByte()) + fwB +
+            byteArrayOf(0x00, 0x0F, 0x00, 0x01, 0x08) +
+            byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0x00, 0x00)
+        val nsdp = ProtocolProbes.parseNetgearNsdp(nsdpPkt, nsdpPkt.size)
+        assertTrue(nsdp != null)
+        assertEquals("Lab-Switch", nsdp?.name)
+        assertTrue(nsdp?.model.orEmpty().contains("GS308EP"))
+        assertTrue(nsdp?.model.orEmpty().contains("8 ports"))
+        assertTrue(nsdp?.model.orEmpty().contains("fw 1.0.3.9"))
+        assertEquals("a0:40:a0:11:22:33", nsdp?.mac)
+    }
 }

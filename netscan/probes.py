@@ -94,19 +94,65 @@ def _decode_oid(raw: bytes) -> str:
     return ".".join(str(x) for x in nums)
 
 
+SNMP_ENTERPRISE_VENDORS: dict[int, str] = {
+    9: "Cisco Systems",
+    11: "HP / HPE ProCurve",
+    43: "3Com / HPE",
+    171: "D-Link",
+    207: "Allied Telesis",
+    318: "APC (Schneider Electric)",
+    368: "Axis Communications",
+    674: "Dell PowerSwitch",
+    890: "Zyxel",
+    1602: "Canon",
+    1916: "Extreme Networks",
+    1991: "Brocade / Ruckus",
+    2011: "Huawei",
+    2435: "Brother Industries",
+    2636: "Juniper Networks",
+    4413: "Broadcom / UniFi Switch",
+    4526: "Netgear",
+    6574: "Synology",
+    8072: "Net-SNMP (Linux)",
+    11863: "TP-Link",
+    12356: "Fortinet",
+    14823: "Aruba Networks",
+    14988: "MikroTik",
+    24681: "QNAP Systems",
+    25053: "Ruckus Wireless",
+    29671: "Cisco Meraki",
+    39165: "Hikvision",
+    41112: "Ubiquiti Inc.",
+    47196: "Aruba / HPE",
+}
+
+
+def enterprise_vendor_from_oid(oid: str) -> str:
+    m = re.match(r"^1\.3\.6\.1\.4\.1\.(\d+)", oid.strip())
+    if not m:
+        return ""
+    return SNMP_ENTERPRISE_VENDORS.get(int(m.group(1)), "")
+
+
 def probe_snmp(ip: str, communities: tuple[str, ...] = ("public", "private")) -> dict[str, Any] | None:
-    """Query standard SNMPv2c system OIDs (sysDescr, sysUpTime, sysName, sysLocation)."""
+    """Query standard SNMPv2c system + Bridge MIB OIDs (sysDescr, sysObjectID, sysUpTime, sysName, sysLocation, sysServices, dot1dBaseNumPorts)."""
     oids = [
-        "1.3.6.1.2.1.1.1.0",  # sysDescr
-        "1.3.6.1.2.1.1.3.0",  # sysUpTime
-        "1.3.6.1.2.1.1.5.0",  # sysName
-        "1.3.6.1.2.1.1.6.0",  # sysLocation
+        "1.3.6.1.2.1.1.1.0",   # sysDescr
+        "1.3.6.1.2.1.1.2.0",   # sysObjectID
+        "1.3.6.1.2.1.1.3.0",   # sysUpTime
+        "1.3.6.1.2.1.1.5.0",   # sysName
+        "1.3.6.1.2.1.1.6.0",   # sysLocation
+        "1.3.6.1.2.1.1.7.0",   # sysServices (bit 1 = L2 switch/bridge, bit 2 = L3 router)
+        "1.3.6.1.2.1.17.1.2.0",  # dot1dBaseNumPorts (IEEE 802.1D Bridge MIB port count!)
     ]
     oid_names = {
         "1.3.6.1.2.1.1.1.0": "sysDescr",
+        "1.3.6.1.2.1.1.2.0": "sysObjectID",
         "1.3.6.1.2.1.1.3.0": "sysUpTime",
         "1.3.6.1.2.1.1.5.0": "sysName",
         "1.3.6.1.2.1.1.6.0": "sysLocation",
+        "1.3.6.1.2.1.1.7.0": "sysServices",
+        "1.3.6.1.2.1.17.1.2.0": "bridgePorts",
     }
     for comm in communities:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -117,17 +163,13 @@ def probe_snmp(ip: str, communities: tuple[str, ...] = ("public", "private")) ->
             data, _ = sock.recvfrom(4096)
             if not data or data[0] != 0x30:
                 continue
-            # Walk into response PDU -> varbind list
-            pos = 1
-            _, pos = _decode_ber_len(data, pos)
-            # version, community
-            for _ in range(2):
-                _, pos = _decode_ber_len(data, pos + 1)
-                # wait: step past TLV value properly
-            # Safer full walk:
             res = _parse_snmp_varbinds(data, oid_names)
             if res:
                 res["community"] = comm
+                if res.get("sysObjectID"):
+                    ev = enterprise_vendor_from_oid(str(res["sysObjectID"]))
+                    if ev:
+                        res["enterpriseVendor"] = ev
                 return res
         except Exception:
             pass
@@ -183,6 +225,13 @@ def _parse_snmp_varbinds(data: bytes, oid_names: dict[str, str]) -> dict[str, An
                 txt = vraw.decode("utf-8", errors="ignore").strip()
                 if txt:
                     out[field_name] = txt[:200]
+            elif vtag == 0x06:  # OBJECT IDENTIFIER (sysObjectID)
+                oid_val = _decode_oid(vraw)
+                if oid_val:
+                    out[field_name] = oid_val
+            elif vtag == 0x02:  # INTEGER (sysServices, dot1dBaseNumPorts)
+                if vraw:
+                    out[field_name] = int.from_bytes(vraw, "big", signed=True)
             elif vtag == 0x43:  # TimeTicks (hundredths of a second)
                 ticks = int.from_bytes(vraw, "big")
                 secs = ticks // 100

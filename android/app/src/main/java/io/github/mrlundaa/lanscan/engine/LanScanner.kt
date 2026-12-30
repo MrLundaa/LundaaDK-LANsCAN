@@ -110,6 +110,7 @@ class LanScanner(private val context: Context) {
                 val fRoomba = async { ProtocolProbes.discoverRoomba(emptyTargetSetForLarge, subnetBcast) }
                 val fMiio = async { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) }
                 val fConsoles = async { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) }
+                val fSwitches = async { ProtocolProbes.discoverManagedSwitches(emptyTargetSetForLarge, subnetBcast) }
                 PassiveDiscoveryBundle(
                     mdns = fMdns.await().filterKeys(targetFilter),
                     ssdp = fSsdp.await().filterKeys(targetFilter),
@@ -118,7 +119,8 @@ class LanScanner(private val context: Context) {
                     mndp = fMndp.await().filterKeys(targetFilter),
                     roomba = fRoomba.await().filterKeys(targetFilter),
                     miio = fMiio.await().filterKeys(targetFilter),
-                    consoles = fConsoles.await().filterKeys(targetFilter)
+                    consoles = fConsoles.await().filterKeys(targetFilter),
+                    switches = fSwitches.await().filterKeys(targetFilter)
                 )
             }
 
@@ -135,6 +137,7 @@ class LanScanner(private val context: Context) {
                 addAll(passiveResults.roomba.keys)
                 addAll(passiveResults.miio.keys)
                 addAll(passiveResults.consoles.keys)
+                addAll(passiveResults.switches.keys)
                 addAll(arpMap.keys.filter(targetFilter))
             }
             for (pip in passiveIps) {
@@ -150,6 +153,7 @@ class LanScanner(private val context: Context) {
                         pip in passiveResults.roomba -> "roomba"
                         pip in passiveResults.miio -> "miio"
                         pip in passiveResults.consoles -> "console"
+                        pip in passiveResults.switches -> "nsdp"
                         else -> "arp"
                     }
                     hostMap[pip] = HostRecord(ip = pip, aliveProbe = true, probeMethod = src)
@@ -368,6 +372,7 @@ class LanScanner(private val context: Context) {
                 val rm = passiveResults.roomba[r.ip]
                 val miioDesc = passiveResults.miio[r.ip].orEmpty()
                 val consoleRes = passiveResults.consoles[r.ip]
+                val switchRes = passiveResults.switches[r.ip]
                 val mdHosts = buildList {
                     md?.hostnames?.forEach { if (it.isNotBlank()) add(it) }
                     if (r.mdnsPtr.isNotBlank() && r.mdnsPtr !in this) add(r.mdnsPtr)
@@ -377,6 +382,7 @@ class LanScanner(private val context: Context) {
                 val bestMac = listOf(
                     h.mac,
                     u?.mac.orEmpty(),
+                    switchRes?.mac.orEmpty(),
                     r.cast?.mac.orEmpty(),
                     rm?.mac.orEmpty(),
                     r.nbMac,
@@ -396,6 +402,7 @@ class LanScanner(private val context: Context) {
                 }
                 val ptrBlobL = r.ptrs.values.flatten().joinToString(" ").lowercase()
                 val inferredVendor = when {
+                    switchRes != null && switchRes.vendor.isNotBlank() -> switchRes.vendor
                     consoleRes != null && consoleRes.vendor.isNotBlank() -> consoleRes.vendor
                     castModelRaw.startsWith("Google ", true) || castModelRaw.startsWith("Nest ", true) || "chromecast" in castModelRaw.lowercase() -> "Google, Inc."
                     rm != null || mdTxt["roomba_name"] != null -> "iRobot Corporation"
@@ -415,9 +422,14 @@ class LanScanner(private val context: Context) {
                     val mdSku = ProtocolProbes.describeIrobotSku(mdTxt["roomba_sku"].orEmpty())
                     if (!rn.equals("irobot", true)) "$rn ($mdSku)" else mdSku
                 }.orEmpty()
-                val consoleSmart = consoleRes?.let {
+                val switchSmart = switchRes?.let {
                     if (it.name.isNotBlank() && !it.name.equals(it.model, true)) "${it.name} (${it.model})" else it.model
                 }.orEmpty()
+                val consoleSmart = switchSmart.ifBlank {
+                    consoleRes?.let {
+                        if (it.name.isNotBlank() && !it.name.equals(it.model, true)) "${it.name} (${it.model})" else it.model
+                    }.orEmpty()
+                }
                 val roombaSmart = consoleSmart.ifBlank {
                     rm?.let {
                         if (it.name.isNotBlank() && it.name != it.model) "${it.name} (${it.model})" else it.model
@@ -922,7 +934,8 @@ class LanScanner(private val context: Context) {
         val mndp: Map<String, ProtocolProbes.MndpResult>,
         val roomba: Map<String, ProtocolProbes.RoombaResult>,
         val miio: Map<String, String>,
-        val consoles: Map<String, ProtocolProbes.GamingConsoleResult>
+        val consoles: Map<String, ProtocolProbes.GamingConsoleResult>,
+        val switches: Map<String, ProtocolProbes.ManagedSwitchResult>
     )
 
     private data class PerHostPhase2(

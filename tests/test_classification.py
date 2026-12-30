@@ -484,6 +484,57 @@ class TestClassification(unittest.TestCase):
         enrich_host_classification(switchbot, gateway_ip="10.10.0.1")
         self.assertEqual(switchbot.category, "smarthome")
 
+    def test_managed_switches_nsdp_snmp_bridge_and_controller_managed_unifi(self) -> None:
+        import struct
+        from netscan.probes_extra import parse_netgear_nsdp_response
+
+        # 1) Adopted UniFi switch exposing only Dropbear SSH :22 (like 10.10.0.2-4)
+        usw = HostRecord(
+            ip="10.10.0.2",
+            mac="68:d7:9a:4d:f1:7e",
+            vendor="Ubiquiti Networks Inc.",
+            services=[ServiceInfo(port=22, banner="SSH-2.0-dropbear_2025.89")],
+        )
+        enrich_host_classification(usw, gateway_ip="10.10.0.1")
+        self.assertEqual(usw.category, "switch_ap")
+        self.assertEqual(usw.best_name, "UniFi Managed Switch / AP")
+        self.assertIn("Managed Switch / AP (Controller-managed)", usw.summary)
+        self.assertIn("Dropbear SSH 2025.89", usw.summary)
+
+        # 2) Netgear NSDP binary response parser
+        model_b = b"GS308EP"
+        name_b = b"Lab-Switch"
+        fw_b = b"1.0.3.9"
+        mac_b = bytes.fromhex("a040a0112233")
+        nsdp_pkt = (
+            b"\x01\x02" + b"\x00" * 22 + b"NSDP" + b"\x00" * 4
+            + struct.pack("!HH", 0x0001, len(model_b)) + model_b
+            + struct.pack("!HH", 0x0003, len(name_b)) + name_b
+            + struct.pack("!HH", 0x0004, 6) + mac_b
+            + struct.pack("!HH", 0x000D, len(fw_b)) + fw_b
+            + struct.pack("!HH", 0x000F, 1) + b"\x08"
+            + b"\xff\xff\x00\x00"
+        )
+        nsdp = parse_netgear_nsdp_response(nsdp_pkt)
+        self.assertIsNotNone(nsdp)
+        self.assertEqual(nsdp["name"], "Lab-Switch")
+        self.assertIn("GS308EP", nsdp["model"])
+        self.assertIn("8 ports", nsdp["model"])
+        self.assertIn("fw 1.0.3.9", nsdp["model"])
+        self.assertEqual(nsdp["mac"], "a0:40:a0:11:22:33")
+
+        # 3) Enterprise SNMP Bridge MIB switch (24 ports)
+        cisco_sw = HostRecord(
+            ip="10.10.0.10",
+            vendor="Cisco Systems, Inc.",
+            snmp={"sysName": "Core-SW1", "sysDescr": "Cisco IOS C2960X-24PS-L", "bridgePorts": 24, "sysServices": 2},
+            services=[ServiceInfo(port=22, banner="SSH-2.0-Cisco-1.25")],
+        )
+        enrich_host_classification(cisco_sw, gateway_ip="10.10.0.1")
+        self.assertEqual(cisco_sw.category, "switch_ap")
+        self.assertEqual(cisco_sw.best_name, "Core-SW1")
+        self.assertIn("Managed Switch (24 ports · SNMP)", cisco_sw.summary)
+
 
 if __name__ == "__main__":
     unittest.main()

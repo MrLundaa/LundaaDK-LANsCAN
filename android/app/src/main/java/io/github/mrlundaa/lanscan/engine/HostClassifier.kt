@@ -140,7 +140,13 @@ object HostClassifier {
                     .replace("Networks", "").replace("Inc.", "").replace("Corp.", "").replace("Ltd.", "").trim()
                 if (shortV.isNotBlank()) "$shortV Router / Firewall (WAN)" else "Stealth Router / Firewall (WAN)"
             }
-            "ubiquiti" in h.vendor.lowercase() -> "UniFi Device"
+            "ubiquiti" in h.vendor.lowercase() -> if (22 in openPortsPre || openPortsPre.any { it in setOf(80, 443, 8080, 8443) } || h.snmpSysDescr.isNotBlank()) "UniFi Managed Switch / AP" else "UniFi Device"
+            listOf("cisco", "aruba", "juniper", "ruckus", "zyxel", "netgear", "tp-link", "d-link", "extreme", "brocade", "allied telesis", "hpe").any { it in h.vendor.lowercase() } &&
+                (22 in openPortsPre || openPortsPre.any { it in setOf(80, 443, 8080, 8443) } || h.snmpSysDescr.isNotBlank()) -> {
+                val shortV = h.vendor.substringBefore(",")
+                    .replace("Systems", "").replace("Technologies", "").replace("Networks", "").replace("Inc.", "").replace("Corp.", "").replace("Ltd.", "").trim()
+                if (shortV.isNotBlank()) "$shortV Managed Switch / AP" else "Managed Switch / AP"
+            }
             "proxmox" in h.vendor.lowercase() -> "Proxmox VM / LXC"
             "qnap" in h.vendor.lowercase() -> "QNAP NAS"
             "synology" in h.vendor.lowercase() -> "Synology NAS"
@@ -442,10 +448,29 @@ object HostClassifier {
             else if (effectiveHints.isNotEmpty()) add(effectiveHints.take(2).joinToString(", "))
             else if (httpTitles.isNotEmpty()) add(httpTitles.first().take(42))
             if (h.cockpitHostname.isNotBlank() && none { "Cockpit" in it }) add("Cockpit")
-            if (isDropbearNetDev && isEmpty()) add("Embedded Switch / AP")
-            if ("dropbear" in sshBannerL) add("Dropbear SSH")
-            else if ("debian" in sshBannerL && size < 3) add("Debian")
+            if ("dropbear" in sshBannerL) {
+                val dbVer = Regex("dropbear[_\\s-]*([0-9]+\\.[0-9]+)").find(sshBannerL)?.groupValues?.get(1)
+                if (category == DeviceCategory.SWITCH_AP && isEmpty()) {
+                    val ctrlNote = if (openPorts.none { it in setOf(80, 443, 8080, 8443) }) "Controller-managed" else "Web + SSH"
+                    add("Managed Switch / AP ($ctrlNote)")
+                }
+                add(if (dbVer != null) "Dropbear SSH $dbVer" else "Dropbear SSH")
+            } else if ("cisco" in sshBannerL) {
+                add("Cisco IOS SSH (Managed)")
+            } else if ("rosssh" in sshBannerL) {
+                add("MikroTik RouterOS SSH (Managed)")
+            } else if ("mocana" in sshBannerL) {
+                add("HPE / Aruba Switch SSH (Managed)")
+            } else if ("debian" in sshBannerL && size < 3) add("Debian")
             else if ("ubuntu" in sshBannerL && size < 3) add("Ubuntu")
+            if (category == DeviceCategory.SWITCH_AP && isEmpty()) {
+                val planes = buildList {
+                    if (openPorts.any { it in setOf(80, 443, 8080, 8443) }) add("Web UI")
+                    if (22 in openPorts) add("SSH")
+                    if (h.snmpSysDescr.isNotBlank()) add("SNMP")
+                }
+                if (planes.isNotEmpty()) add("Managed Switch / AP (${planes.joinToString(" + ")})")
+            }
             if (isStealthWanRouterPre) add("Stealth WAN Firewall · Possible Downstream NAT Router")
             else if ("nintendo" in vendorL && openPorts.isEmpty() && isEmpty()) add("Nintendo Switch / Console (No inbound LAN ports)")
             else if (isStealthDropAllPre && isEmpty() && "nest labs" !in vendorL && "nintendo" !in vendorL) add("Stealth Firewall (ICMP & all TCP dropped · possible WAN router)")

@@ -757,7 +757,7 @@ object ProtocolProbes {
      */
     fun discoverUbnt(ips: List<String>, subnetBroadcast: String = "", targetSet: Set<String> = emptySet()): Map<String, UbntResult> {
         val results = mutableMapOf<String, UbntResult>()
-        val packets = listOf(byteArrayOf(1, 0, 0, 0), byteArrayOf(2, 6, 0, 0))
+        val packets = listOf(byteArrayOf(1, 0, 0, 0), byteArrayOf(2, 6, 0, 0), byteArrayOf(2, 8, 0, 0))
         var sock: DatagramSocket? = null
         try {
             sock = DatagramSocket().apply {
@@ -1158,6 +1158,131 @@ object ProtocolProbes {
         return results
     }
 
+    data class ManagedSwitchResult(
+        val name: String,
+        val model: String,
+        val vendor: String,
+        val mac: String = "",
+        val portCount: Int = 0
+    )
+
+    /** Parse Netgear Switch Discovery Protocol (NSDP, UDP 63322) Read Response (version 1, op 0x02). */
+    fun parseNetgearNsdp(data: ByteArray, len: Int): ManagedSwitchResult? {
+        if (len < 36 || data[0].toInt() != 0x01 || data[1].toInt() != 0x02) return null
+        if (String(data, 24, 4, Charsets.US_ASCII) != "NSDP") return null
+        var pos = 32
+        var model = ""
+        var name = ""
+        var fw = ""
+        var mac = ""
+        var ports = 0
+        while (pos + 4 <= len) {
+            val tlvT = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF)
+            val tlvL = ((data[pos + 2].toInt() and 0xFF) shl 8) or (data[pos + 3].toInt() and 0xFF)
+            pos += 4
+            if (tlvT == 0xFFFF || pos + tlvL > len) break
+            when (tlvT) {
+                0x0001 -> model = String(data, pos, tlvL, Charsets.UTF_8).trim('\u0000', ' ')
+                0x0003 -> name = String(data, pos, tlvL, Charsets.UTF_8).trim('\u0000', ' ')
+                0x0004 -> if (tlvL == 6) mac = (0 until 6).joinToString(":") { "%02x".format(data[pos + it].toInt() and 0xFF) }
+                0x000D -> fw = String(data, pos, tlvL, Charsets.UTF_8).trim('\u0000', ' ')
+                0x000F -> if (tlvL >= 1) ports = data[pos].toInt() and 0xFF
+            }
+            pos += tlvL
+        }
+        if (model.isBlank() && name.isBlank()) return null
+        val extras = listOfNotNull(
+            if (ports > 0) "$ports ports" else null,
+            fw.takeIf { it.isNotBlank() }?.let { "fw $it" }
+        )
+        val desc = when {
+            model.isNotBlank() && extras.isNotEmpty() -> "Netgear $model (${extras.joinToString(" · ")})"
+            model.isNotBlank() -> "Netgear $model"
+            else -> "Netgear Managed Switch"
+        }
+        return ManagedSwitchResult(
+            name = name.ifBlank { "Netgear $model".trim() },
+            model = desc,
+            vendor = "NETGEAR",
+            mac = mac,
+            portCount = ports
+        )
+    }
+
+    /** Universal read-only UDP managed-switch discovery: Netgear NSDP (63322) + TP-Link Omada/JetStream (29810). */
+    fun discoverManagedSwitches(targetSet: Set<String>, subnetBroadcast: String = ""): Map<String, ManagedSwitchResult> {
+        val results = mutableMapOf<String, ManagedSwitchResult>()
+        val nsdpOut = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0x01, 0x01))
+            write(ByteArray(20))
+            write(byteArrayOf(0x00, 0x01))
+            write("NSDP".toByteArray(Charsets.US_ASCII))
+            write(ByteArray(4))
+            for (t in listOf(0x0001, 0x0003, 0x0004, 0x000D, 0x000F, 0xFFFF)) {
+                write(byteArrayOf((t shr 8).toByte(), (t and 0xFF).toByte(), 0x00, 0x00))
+            }
+        }
+        val nsdpReq = nsdpOut.toByteArray()
+        val omadaReq = byteArrayOf(0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+        val dests = buildList {
+            add("255.255.255.255")
+            if (subnetBroadcast.isNotBlank() && subnetBroadcast !in this) add(subnetBroadcast)
+        }
+        var sock: DatagramSocket? = null
+        try {
+            sock = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 250
+            }
+            for (dst in dests) {
+                val addr = try { InetAddress.getByName(dst) } catch (_: Exception) { continue }
+                try { sock.send(DatagramPacket(nsdpReq, nsdpReq.size, addr, 63322)) } catch (_: Exception) {}
+                try { sock.send(DatagramPacket(omadaReq, omadaReq.size, addr, 29810)) } catch (_: Exception) {}
+            }
+            val end = System.currentTimeMillis() + 1200
+            val buf = ByteArray(4096)
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val ip = pkt.address.hostAddress ?: continue
+                    if (targetSet.isNotEmpty() && ip !in targetSet) continue
+                    val sport = pkt.port
+                    if (sport in setOf(63322, 63323, 63324) || (pkt.length >= 28 && String(buf, 24, 4, Charsets.US_ASCII) == "NSDP")) {
+                        parseNetgearNsdp(buf, pkt.length)?.let { results[ip] = it }
+                    } else if (sport == 29810 && pkt.length > 12) {
+                        val txt = String(buf, 0, pkt.length, Charsets.UTF_8)
+                        val idx = txt.indexOf('{')
+                        if (idx >= 0) {
+                            try {
+                                val root = JSONObject(txt.substring(idx))
+                                val body = root.optJSONObject("body") ?: root
+                                val mdl = body.optString("deviceModel", body.optString("model", "")).trim()
+                                val nm = body.optString("deviceName", body.optString("name", "")).trim()
+                                val fw = body.optString("firmwareVersion", body.optString("fwVer", "")).trim()
+                                val mac = OuiLookup.normalizeMac(body.optString("mac", ""))
+                                if (mdl.isNotBlank() || nm.isNotBlank()) {
+                                    results[ip] = ManagedSwitchResult(
+                                        name = nm.ifBlank { "TP-Link $mdl".trim() },
+                                        model = if (mdl.isNotBlank() && fw.isNotBlank()) "TP-Link $mdl · fw $fw" else "TP-Link ${mdl.ifBlank { "Omada Switch" }}",
+                                        vendor = "TP-Link Technologies",
+                                        mac = mac
+                                    )
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                } catch (_: Exception) {
+                    // timeout tick
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            sock?.close()
+        }
+        return results
+    }
+
     // ------------------------------------------------------------------
     // Per-Host UDP / TCP Probes (PTR, NetBIOS+MAC, SNMP, IPP, Cast, etc.)
     // ------------------------------------------------------------------
@@ -1311,13 +1436,19 @@ object ProtocolProbes {
         11 to "HP / Aruba",
         43 to "3Com / HPE",
         171 to "D-Link",
+        207 to "Allied Telesis",
         311 to "Microsoft",
         318 to "APC (Schneider Electric)",
         368 to "Axis Communications",
+        674 to "Dell PowerSwitch",
         890 to "Zyxel",
         1602 to "Canon",
+        1916 to "Extreme Networks",
+        1991 to "Brocade / Ruckus",
+        2011 to "Huawei",
         2435 to "Brother Industries",
         2636 to "Juniper Networks",
+        4413 to "Broadcom / UniFi Switch",
         4526 to "Netgear",
         6574 to "Synology",
         8072 to "Net-SNMP (Linux)",
@@ -1325,12 +1456,12 @@ object ProtocolProbes {
         12356 to "Fortinet",
         14823 to "Aruba Networks",
         14988 to "MikroTik",
-        2011 to "Huawei",
         24681 to "QNAP Systems",
         25053 to "Ruckus Wireless",
+        29671 to "Cisco Meraki",
         39165 to "Hikvision",
         41112 to "Ubiquiti Inc.",
-        4413 to "Broadcom / UniFi Switch"
+        47196 to "Aruba / HPE"
     )
 
     internal fun enterpriseVendorFromOid(oid: String): String {
@@ -1339,28 +1470,31 @@ object ProtocolProbes {
         return SNMP_ENTERPRISE_VENDORS[ent].orEmpty()
     }
 
-    /** Proper BER-decoded SNMPv2c GET sysDescr (.1.1.0), sysObjectID (.1.2.0) & sysName (.1.5.0). */
+    /** Proper BER-decoded SNMPv2c GET sysDescr (.1.1.0), sysObjectID (.1.2.0), sysName (.1.5.0), sysServices (.1.7.0) & Bridge MIB dot1dBaseNumPorts (.17.1.2.0). */
     fun probeSnmp(ip: String): SnmpResult? {
         val oids = listOf(
             byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00), // sysDescr
             byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x02, 0x00), // sysObjectID
-            byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x05, 0x00)  // sysName
+            byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x05, 0x00), // sysName
+            byteArrayOf(0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x07, 0x00), // sysServices
+            byteArrayOf(0x06, 0x09, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x11, 0x01, 0x02, 0x00) // dot1dBaseNumPorts
         )
+        fun encodeBerLen(n: Int): ByteArray = if (n < 0x80) byteArrayOf(n.toByte()) else byteArrayOf(0x81.toByte(), n.toByte())
         for (comm in listOf("public", "private")) {
             var sock: DatagramSocket? = null
             try {
                 val vbOut = ByteArrayOutputStream()
                 for (oid in oids) {
                     val item = oid + byteArrayOf(0x05, 0x00)
-                    vbOut.write(0x30); vbOut.write(item.size); vbOut.write(item)
+                    vbOut.write(0x30); vbOut.write(encodeBerLen(item.size)); vbOut.write(item)
                 }
                 val vbBytes = vbOut.toByteArray()
-                val vbSeq = byteArrayOf(0x30, vbBytes.size.toByte()) + vbBytes
+                val vbSeq = byteArrayOf(0x30) + encodeBerLen(vbBytes.size) + vbBytes
                 val pduBody = byteArrayOf(0x02, 0x02, 0x03, 0xE9.toByte(), 0x02, 0x01, 0x00, 0x02, 0x01, 0x00) + vbSeq
-                val pdu = byteArrayOf(0xA0.toByte(), pduBody.size.toByte()) + pduBody
+                val pdu = byteArrayOf(0xA0.toByte()) + encodeBerLen(pduBody.size) + pduBody
                 val commBytes = comm.toByteArray(Charsets.US_ASCII)
                 val msgBody = byteArrayOf(0x02, 0x01, 0x01, 0x04, commBytes.size.toByte()) + commBytes + pdu
-                val pkt = byteArrayOf(0x30, msgBody.size.toByte()) + msgBody
+                val pkt = byteArrayOf(0x30) + encodeBerLen(msgBody.size) + msgBody
 
                 sock = DatagramSocket().apply { soTimeout = 700 }
                 sock.send(DatagramPacket(pkt, pkt.size, InetAddress.getByName(ip), 161))
@@ -1369,10 +1503,18 @@ object ProtocolProbes {
                 sock.receive(resp)
                 val parsed = parseSnmpResponse(resp.data, resp.length)
                 if (parsed != null) {
+                    val bridgeTag = when {
+                        parsed.bridgePorts > 0 -> "Managed Switch (${parsed.bridgePorts} ports)"
+                        (parsed.sysServices and 0x02) != 0 -> "Managed L2 Switch"
+                        else -> ""
+                    }
+                    val fullDescr = if (bridgeTag.isNotBlank() && parsed.sysDescr.isNotBlank() && "switch" !in parsed.sysDescr.lowercase()) {
+                        "$bridgeTag · ${parsed.sysDescr}"
+                    } else parsed.sysDescr.ifBlank { bridgeTag }
                     return SnmpResult(
-                        sysName = parsed.first,
-                        sysDescr = parsed.second,
-                        enterpriseVendor = enterpriseVendorFromOid(parsed.third),
+                        sysName = parsed.sysName,
+                        sysDescr = fullDescr.take(180),
+                        enterpriseVendor = enterpriseVendorFromOid(parsed.sysObjId),
                         community = comm
                     )
                 }
@@ -1411,8 +1553,15 @@ object ProtocolProbes {
         return nums.joinToString(".")
     }
 
-    /** Returns Triple(sysName, sysDescr, sysObjectId) or null. */
-    private fun parseSnmpResponse(data: ByteArray, len: Int): Triple<String, String, String>? {
+    private data class ParsedSnmp(
+        val sysName: String,
+        val sysDescr: String,
+        val sysObjId: String,
+        val sysServices: Int,
+        val bridgePorts: Int
+    )
+
+    private fun parseSnmpResponse(data: ByteArray, len: Int): ParsedSnmp? {
         if (len < 16 || data[0].toInt() != 0x30) return null
         var pos = decodeBerLen(data, 1, len)?.second ?: return null
         // skip version + community
@@ -1436,6 +1585,8 @@ object ProtocolProbes {
         var sysDescr = ""
         var sysObjId = ""
         var sysName = ""
+        var sysServices = 0
+        var bridgePorts = 0
         while (pos < vblEnd && data[pos].toInt() == 0x30) {
             val (vbLen, vbStart) = decodeBerLen(data, pos + 1, vblEnd) ?: break
             val vbEnd = (vbStart + vbLen).coerceAtMost(vblEnd)
@@ -1452,12 +1603,22 @@ object ProtocolProbes {
                     oid == "1.3.6.1.2.1.1.1.0" && vtag == 0x04 -> sysDescr = String(data, vstart, vlen, Charsets.UTF_8).trim().take(160)
                     oid == "1.3.6.1.2.1.1.2.0" && vtag == 0x06 -> sysObjId = decodeOidBytes(data, vstart, vlen)
                     oid == "1.3.6.1.2.1.1.5.0" && vtag == 0x04 -> sysName = String(data, vstart, vlen, Charsets.UTF_8).trim().take(100)
+                    oid == "1.3.6.1.2.1.1.7.0" && vtag == 0x02 && vlen in 1..4 -> {
+                        var v = 0
+                        for (i in 0 until vlen) v = (v shl 8) or (data[vstart + i].toInt() and 0xFF)
+                        sysServices = v
+                    }
+                    oid == "1.3.6.1.2.1.17.1.2.0" && vtag == 0x02 && vlen in 1..4 -> {
+                        var v = 0
+                        for (i in 0 until vlen) v = (v shl 8) or (data[vstart + i].toInt() and 0xFF)
+                        bridgePorts = v
+                    }
                 }
             }
             pos = vbEnd
         }
-        return if (sysDescr.isNotBlank() || sysName.isNotBlank() || sysObjId.isNotBlank()) {
-            Triple(sysName, sysDescr, sysObjId)
+        return if (sysDescr.isNotBlank() || sysName.isNotBlank() || sysObjId.isNotBlank() || bridgePorts > 0) {
+            ParsedSnmp(sysName, sysDescr, sysObjId, sysServices, bridgePorts)
         } else null
     }
 

@@ -7,6 +7,21 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.11.0] - 2026-12-30
+
+### Added (Universal Managed-Switch Discovery Engine Across All Vendors)
+- **SNMP IEEE 802.1D Bridge MIB & 30 Enterprise OIDs (Desktop & Android Parity):**
+  - Expanded SNMPv2c queries to fetch `sysObjectID` (`.1.2.0`), `sysServices` (`.1.7.0`, proving L2 Managed Switch capability), and **`dot1dBaseNumPorts` (`.17.1.2.0`, reporting exact switch port counts such as `Managed Switch (24 ports · SNMP)`)**, backed by an expanded 30-vendor enterprise OID map (Cisco, HPE/ProCurve, Aruba, Juniper, Dell PowerSwitch, Extreme, Brocade/Ruckus, FortiSwitch, Meraki, Allied Telesis, Ubiquiti/Broadcom, MikroTik, Netgear, TP-Link, ZyXEL, D-Link, Huawei, QNAP).
+- **Netgear NSDP (`UDP 63322`) & TP-Link Omada / JetStream (`UDP 29810`) Switch Discovery (Desktop & Android):**
+  - Added read-only broadcast discovery and binary/JSON parsers for Netgear NSDP (extracting model, switch name, port count, firmware, and MAC) and TP-Link Omada/JetStream switches.
+- **UBNT Discovery v2 (`0x02 0x08 0x00 0x00`) + Multicast (`233.89.188.1:10001`) (Desktop & Android):**
+  - Added UBNT v2 discovery probe alongside v1 to discover modern UniFi gateways, switches, and APs.
+- **Zero-Root Linux LLDP Neighbor Discovery (Desktop):**
+  - Reads LLDP switch neighbor info (chassis MAC, system name, model/firmware `system_desc`, management IP, and switch port ID) via `lldpctl -f json` (`lldpd`) and `nmcli -m multiline device lldp` (NetworkManager) without requiring root privileges.
+- **Clear Managed-Switch Naming & Management-Plane Intelligence (Desktop & Android):**
+  - Replaces generic `"UniFi Device"` fallbacks with **`UniFi Managed Switch / AP`** (and **`<Vendor> Managed Switch / AP`** across Cisco, Aruba, Juniper, Netgear, TP-Link, ZyXEL, D-Link, HPE, etc.) whenever SSH, Web UI, SNMP, or LLDP management is detected.
+  - Surfaces exact management-plane details in host summaries (`Managed Switch / AP (Controller-managed) • Dropbear SSH 2025.89`, `Cisco IOS SSH`, `MikroTik RouterOS SSH`, `HPE / Aruba Switch SSH`, `Web UI + SSH`, `SNMP`, and `LLDP`).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added (Secondary / Shadow NAT Router Detection, Zero-Root Android Stealth Sweep & Universal Gaming Console Discovery)

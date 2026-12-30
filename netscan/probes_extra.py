@@ -428,6 +428,206 @@ def discover_gaming_consoles(
     return results
 
 
+def parse_netgear_nsdp_response(data: bytes) -> dict[str, Any] | None:
+    """Parse Netgear Switch Discovery Protocol (NSDP, UDP 63322) Read Response (version 1, op 0x02)."""
+    if len(data) < 36 or data[0] != 0x01 or data[1] != 0x02:
+        return None
+    if data[24:28] != b"NSDP":
+        return None
+    pos = 32
+    model = name = fw = mac = ""
+    ports = 0
+    try:
+        while pos + 4 <= len(data):
+            tlv_t, tlv_l = struct.unpack("!HH", data[pos:pos + 4])
+            pos += 4
+            if tlv_t == 0xFFFF:
+                break
+            if pos + tlv_l > len(data):
+                break
+            val = data[pos:pos + tlv_l]
+            pos += tlv_l
+            if tlv_t == 0x0001:  # Model
+                model = val.decode("utf-8", errors="ignore").strip("\x00").strip()
+            elif tlv_t == 0x0003:  # Switch Name
+                name = val.decode("utf-8", errors="ignore").strip("\x00").strip()
+            elif tlv_t == 0x0004 and len(val) == 6:  # MAC
+                mac = ":".join(f"{b:02x}" for b in val)
+            elif tlv_t == 0x000D:  # Firmware version
+                fw = val.decode("utf-8", errors="ignore").strip("\x00").strip()
+            elif tlv_t == 0x000F and len(val) >= 1:  # Port count
+                ports = val[0]
+    except Exception:
+        pass
+    if not (model or name):
+        return None
+    details = [x for x in [f"{ports} ports" if ports else "", f"fw {fw}" if fw else ""] if x]
+    desc = f"Netgear {model} ({' · '.join(details)})" if (model and details) else (f"Netgear {model}" if model else "Netgear Managed Switch")
+    return {
+        "type": "Managed Switch (NSDP)",
+        "name": name or f"Netgear {model}".strip(),
+        "model": desc,
+        "vendor": "NETGEAR",
+        "mac": mac,
+        "ports": ports,
+    }
+
+
+def discover_managed_switches(
+    target_set: set[str],
+    timeout: float = 1.2,
+    subnet_broadcast: str = "",
+) -> dict[str, dict[str, Any]]:
+    """Universal read-only UDP switch discovery: Netgear NSDP (63322) + TP-Link Omada/JetStream (29810)."""
+    results: dict[str, dict[str, Any]] = {}
+    dests = ["255.255.255.255"]
+    if subnet_broadcast and subnet_broadcast not in dests:
+        dests.append(subnet_broadcast)
+
+    # Netgear NSDP v1 Read Request (header 32B + TLVs for model, name, mac, fw, ports + end marker)
+    nsdp_hdr = (
+        b"\x01\x01"           # version=1, op=ReadRequest(1)
+        + b"\x00" * 6         # result + reserved
+        + b"\x00" * 6         # client MAC (0 = broadcast)
+        + b"\x00" * 6         # server MAC (0 = all switches)
+        + b"\x00\x00"         # reserved
+        + b"\x00\x01"         # seq=1
+        + b"NSDP"             # signature
+        + b"\x00" * 4         # reserved
+    )
+    nsdp_tlvs = b"".join(struct.pack("!HH", t, 0) for t in (0x0001, 0x0003, 0x0004, 0x000D, 0x000F)) + b"\xff\xff\x00\x00"
+    nsdp_req = nsdp_hdr + nsdp_tlvs
+
+    # TP-Link Omada Discovery Request (UDP 29810)
+    omada_req = b"\x01\x00\x00\x00\x00\x00\x00\x00"
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.25)
+    try:
+        for dst in dests:
+            for port, payload in ((63322, nsdp_req), (29810, omada_req)):
+                try:
+                    sock.sendto(payload, (dst, port))
+                except Exception:
+                    pass
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sock.recvfrom(4096)
+                ip, sport = addr[0], addr[1]
+                if target_set and ip not in target_set:
+                    continue
+                if sport in (63322, 63323, 63324) or (len(data) >= 28 and data[24:28] == b"NSDP"):
+                    parsed = parse_netgear_nsdp_response(data)
+                    if parsed:
+                        results[ip] = parsed
+                elif sport == 29810 and len(data) > 12:
+                    txt = data.decode("utf-8", errors="ignore")
+                    idx = txt.find("{")
+                    if idx >= 0:
+                        try:
+                            j = json.loads(txt[idx:])
+                            body = j.get("body", j) if isinstance(j, dict) else {}
+                            mdl = str(body.get("deviceModel") or body.get("model") or "").strip()
+                            nm = str(body.get("deviceName") or body.get("name") or "").strip()
+                            fw = str(body.get("firmwareVersion") or body.get("fwVer") or "").strip()
+                            mac = str(body.get("mac") or "").replace("-", ":").lower().strip()
+                            if mdl or nm:
+                                results[ip] = {
+                                    "type": "Managed Switch (Omada)",
+                                    "name": nm or f"TP-Link {mdl}".strip(),
+                                    "model": f"TP-Link {mdl} · fw {fw}" if (mdl and fw) else f"TP-Link {mdl or 'Omada Device'}",
+                                    "vendor": "TP-Link Technologies",
+                                    "mac": mac,
+                                }
+                        except Exception:
+                            pass
+            except socket.timeout:
+                continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return results
+
+
+def discover_lldp_unprivileged() -> list[dict[str, str]]:
+    """Zero-root Linux LLDP neighbor reader via NetworkManager (nmcli) or lldpd (lldpctl)."""
+    neighbors: list[dict[str, str]] = []
+    # 1) Try lldpctl -f json (lldpd daemon)
+    if shutil.which("lldpctl"):
+        try:
+            out = subprocess.check_output(["lldpctl", "-f", "json"], text=True, stderr=subprocess.DEVNULL, timeout=2.5)
+            data = json.loads(out)
+            ifaces = (data.get("lldp") or {}).get("interface") or []
+            if isinstance(ifaces, dict):
+                ifaces = [ifaces]
+            for iface in ifaces:
+                for _iname, details in (iface.items() if isinstance(iface, dict) else []):
+                    chassis = details.get("chassis") or {}
+                    port_info = details.get("port") or {}
+                    for sys_name, cinfo in (chassis.items() if isinstance(chassis, dict) else []):
+                        if not isinstance(cinfo, dict):
+                            continue
+                        cmac = str((cinfo.get("id") or {}).get("value") or "").lower()
+                        sdesc = str(cinfo.get("descr") or "").strip()
+                        mgmt = cinfo.get("mgmt-ip") or ""
+                        if isinstance(mgmt, list):
+                            mgmt = str(mgmt[0]) if mgmt else ""
+                        pid = str((port_info.get("id") or {}).get("value") or "").strip()
+                        neighbors.append({
+                            "protocol": "LLDP",
+                            "system_name": sys_name,
+                            "system_desc": sdesc[:140],
+                            "chassis_mac": cmac,
+                            "mgmt_ip": str(mgmt),
+                            "port_id": pid,
+                        })
+            if neighbors:
+                return neighbors
+        except Exception:
+            pass
+    # 2) Try NetworkManager built-in LLDP cache (nmcli -m multiline device lldp)
+    if shutil.which("nmcli"):
+        try:
+            out = subprocess.check_output(
+                ["nmcli", "-m", "multiline", "device", "lldp"],
+                text=True, stderr=subprocess.DEVNULL, timeout=2.5,
+            )
+            cur: dict[str, str] = {}
+            for raw in out.splitlines():
+                line = raw.strip()
+                if not line or ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                k = k.strip().upper()
+                v = v.strip()
+                if k == "NEIGHBOR" and cur:
+                    neighbors.append(cur)
+                    cur = {"protocol": "LLDP"}
+                elif k == "NEIGHBOR":
+                    cur = {"protocol": "LLDP"}
+                elif k == "CHASSIS ID":
+                    cur["chassis_mac"] = v.lower()
+                elif k == "PORT ID":
+                    cur["port_id"] = v
+                elif k == "SYSTEM NAME":
+                    cur["system_name"] = v
+                elif k == "SYSTEM DESCRIPTION":
+                    cur["system_desc"] = v[:140]
+                elif k == "MANAGEMENT ADDRESS":
+                    if "." in v and not cur.get("mgmt_ip"):
+                        cur["mgmt_ip"] = v
+            if cur and (cur.get("chassis_mac") or cur.get("system_name")):
+                neighbors.append(cur)
+        except Exception:
+            pass
+    return neighbors
+
+
 # ------------------------------------------------------------------
 # Smart Home / AV / IoT Direct APIs (Sonos, Samsung TV, Roku, Hue, NUT UPS)
 # ------------------------------------------------------------------

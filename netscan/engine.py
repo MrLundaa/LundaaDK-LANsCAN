@@ -62,6 +62,8 @@ def find_nmap_bin() -> str:
 from .probes_extra import (
     describe_irobot_sku,
     discover_gaming_consoles,
+    discover_lldp_unprivileged,
+    discover_managed_switches,
     discover_miio,
     discover_mndp,
     discover_roomba,
@@ -627,7 +629,7 @@ class NetworkScanner:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.settimeout(0.4)
-        packets = [b"\x01\x00\x00\x00", b"\x02\x06\x00\x00"]
+        packets = [b"\x01\x00\x00\x00", b"\x02\x06\x00\x00", b"\x02\x08\x00\x00"]
         try:
             bcasts = ["255.255.255.255", "233.89.188.1"]
             if subnet_broadcast and subnet_broadcast not in bcasts:
@@ -1628,7 +1630,7 @@ class NetworkScanner:
                 subnet_bcast = str(ipaddress.IPv4Network(f"{config.local_ip}/24", strict=False).broadcast_address)
         except Exception:
             pass
-        with concurrent.futures.ThreadPoolExecutor(max_workers=9) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
             f_mdns = ex.submit(self._discover_mdns, target_set)
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
             f_ubnt = ex.submit(self._discover_ubnt, host_ips, subnet_bcast)
@@ -1637,6 +1639,8 @@ class NetworkScanner:
             f_roomba = ex.submit(discover_roomba, target_set, 1.6, subnet_bcast, host_ips)
             f_miio = ex.submit(discover_miio, target_set, 1.2, subnet_bcast)
             f_consoles = ex.submit(discover_gaming_consoles, target_set, 1.4, subnet_bcast, host_ips)
+            f_switches = ex.submit(discover_managed_switches, target_set, 1.2, subnet_bcast)
+            f_lldp_unpriv = ex.submit(discover_lldp_unprivileged)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
                 for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
@@ -1658,10 +1662,12 @@ class NetworkScanner:
             roomba = f_roomba.result()
             miio = f_miio.result()
             consoles = f_consoles.result()
+            switches = f_switches.result()
+            lldp_unpriv = f_lldp_unpriv.result()
 
-        # Attach privileged DHCP server & LLDP/CDP findings if available
+        # Attach privileged DHCP server & LLDP/CDP findings (plus zero-root Linux LLDP!) if available
         dhcp_list = (priv_data or {}).get("dhcp_servers", [])
-        lldp_list = (priv_data or {}).get("lldp_cdp", [])
+        lldp_list = list((priv_data or {}).get("lldp_cdp", [])) + list(lldp_unpriv or [])
         mac_to_ip = {h.mac.lower(): ip for ip, h in hosts.items() if h.mac}
 
         for d_srv in dhcp_list:
@@ -1690,7 +1696,13 @@ class NetworkScanner:
                 h.wsdd = wsdd[ip]
             if ip in mndp:
                 h.mndp = mndp[ip]
-            if ip in consoles and not h.smart_device:
+            if ip in switches and not h.smart_device:
+                h.smart_device = switches[ip]
+                if not h.mac and switches[ip].get("mac"):
+                    h.mac = switches[ip]["mac"]
+                if not h.vendor and switches[ip].get("vendor"):
+                    h.vendor = switches[ip]["vendor"]
+            elif ip in consoles and not h.smart_device:
                 h.smart_device = consoles[ip]
                 if not h.vendor and consoles[ip].get("vendor"):
                     h.vendor = consoles[ip]["vendor"]

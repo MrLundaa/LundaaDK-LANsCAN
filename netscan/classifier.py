@@ -292,11 +292,16 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     )
     if host.vendor:
         vl = host.vendor.lower()
+        has_ssh_mgmt = 22 in open_ports_pre
+        has_web_mgmt = bool(open_ports_pre & {80, 443, 8080, 8443})
         if is_stealth_wan_router_pre:
             short_v = host.vendor.split(",")[0].replace("Networks", "").replace("Inc.", "").replace("Corp.", "").replace("Ltd.", "").strip()
             candidates.append(f"{short_v} Router / Firewall (WAN)" if short_v else "Stealth Router / Firewall (WAN)")
         elif "ubiquiti" in vl:
-            candidates.append("UniFi Device")
+            candidates.append("UniFi Managed Switch / AP" if (has_ssh_mgmt or has_web_mgmt or host.snmp or host.lldp_info) else "UniFi Device")
+        elif any(k in vl for k in ("cisco", "aruba", "juniper", "ruckus", "zyxel", "netgear", "tp-link", "d-link", "extreme", "brocade", "allied telesis", "hpe")) and (has_ssh_mgmt or has_web_mgmt or host.snmp or host.lldp_info):
+            short_v = host.vendor.split(",")[0].replace("Systems", "").replace("Technologies", "").replace("Networks", "").replace("Inc.", "").replace("Corp.", "").replace("Ltd.", "").strip()
+            candidates.append(f"{short_v} Managed Switch / AP" if short_v else "Managed Switch / AP")
         elif "proxmox" in vl:
             candidates.append("Proxmox VM / LXC")
         elif "qnap" in vl:
@@ -794,8 +799,21 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         parts.append(http_titles[0][:45])
     if host.cockpit and "Cockpit" not in " ".join(parts):
         parts.append("Cockpit")
-    if host.snmp and host.snmp.get("sysDescr") and not parts:
-        parts.append(host.snmp["sysDescr"][:45])
+    if host.snmp:
+        bp = host.snmp.get("bridgePorts")
+        ssvc = host.snmp.get("sysServices")
+        if isinstance(bp, int) and bp > 0:
+            parts.append(f"Managed Switch ({bp} ports · SNMP)")
+        elif isinstance(ssvc, int) and (ssvc & 0x02):
+            parts.append("Managed L2 Switch (SNMP)")
+        if host.snmp.get("sysDescr") and len(parts) < 2:
+            parts.append(host.snmp["sysDescr"][:55])
+    if host.lldp_info:
+        li = host.lldp_info[0]
+        ldesc = str(li.get("system_desc") or li.get("system_name") or "").strip()
+        lport = str(li.get("port_id") or "").strip()
+        if ldesc:
+            parts.append(f"LLDP: {ldesc[:48]}" + (f" (Port {lport})" if lport else ""))
     if host.category != "network" and not host.game_server:
         if 27015 in open_ports or 27016 in open_ports or 27017 in open_ports or 27019 in open_ports:
             parts.append("Valve/Source Game Server")
@@ -815,12 +833,33 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         if s.port == 22 and s.banner:
             bl = s.banner.lower()
             if "dropbear" in bl:
-                parts.append("Dropbear SSH")
+                m_db = re.search(r"dropbear[_\s-]*([0-9]+\.[0-9]+)", bl)
+                db_ver = f"Dropbear SSH {m_db.group(1)}" if m_db else "Dropbear SSH"
+                if detected_cat == "switch_ap" and not parts:
+                    ctrl_note = "Controller-managed" if not (open_ports & {80, 443, 8080, 8443}) else "Web + SSH"
+                    parts.append(f"Managed Switch / AP ({ctrl_note})")
+                parts.append(db_ver)
+            elif "cisco" in bl:
+                parts.append("Cisco IOS SSH (Managed)")
+            elif "rosssh" in bl:
+                parts.append("MikroTik RouterOS SSH (Managed)")
+            elif "mocana" in bl:
+                parts.append("HPE / Aruba Switch SSH (Managed)")
             elif "debian" in bl:
                 parts.append("Debian")
             elif "ubuntu" in bl:
                 parts.append("Ubuntu")
             break
+    if detected_cat == "switch_ap" and not parts:
+        mgmt_planes: list[str] = []
+        if open_ports & {80, 443, 8080, 8443}:
+            mgmt_planes.append("Web UI")
+        if 22 in open_ports:
+            mgmt_planes.append("SSH")
+        if host.snmp:
+            mgmt_planes.append("SNMP")
+        if mgmt_planes:
+            parts.append(f"Managed Switch / AP ({' + '.join(mgmt_planes)})")
     if ssdp_friendly and not parts:
         parts.append(ssdp_friendly[0][:50])
     if is_stealth_wan_router_pre:
