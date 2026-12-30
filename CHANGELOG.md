@@ -7,6 +7,14 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [0.4.2] - 2026-12-30
+
+### Improved & Fixed
+- **Dedicated `DNS Servers` Category (`dns_server`, now 17 built-in categories):** Separated dedicated DNS servers (AdGuard Home, Pi-hole, Technitium, Unbound, CoreDNS) from **Routers & Gateways**, and improved AdGuard Home detection via `/login.html` redirect + port `53` / `agh` naming.
+- **KDE Connect mDNS Identification & Word-Boundary Matching:** Fixed substring bug where `"deco"` (TP-Link Deco) matched inside `_kdeconnect._udp`, misclassifying Linux/KDE PCs and laptops as Switches/APs. LANsCAN now parses `_kdeconnect._udp` TXT records (`desktop`/`laptop` → **PCs & Laptops**, `phone`/`tablet` → **Phones & Tablets**) and uses word-boundary matching for ambiguous keywords.
+- **LG ThinQ HVAC / Appliances & Smart Displays:** Reclassified `LG Innotek` / `LGE_AC` air conditioners & heat pumps (varmepumper) and Google Nest Hub / Lenovo Smart Clock displays from **TVs & Streaming** into **Smart Home & Hubs**.
+- **Multi-App Dashboard Classification Fix:** Prevented multi-app dashboard link hints (e.g., links to Pi-hole/UniFi/QNAP) from leaking into `Routers & Gateways` classification.
+
 ## [0.4.1] - 2026-12-30
 
 ### Added

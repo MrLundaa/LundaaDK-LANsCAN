@@ -5,6 +5,7 @@ import java.net.InetAddress
 enum class DeviceCategory(val key: String, val label: String, val shortLabel: String) {
     ROUTER_GW("router_gw", "Routers & Gateways", "Routers"),
     SWITCH_AP("switch_ap", "Switches & Wi-Fi APs", "Switches/APs"),
+    DNS_SERVER("dns_server", "DNS Servers", "DNS Servers"),
     SERVER("server", "Servers, VMs & Containers", "Servers/VMs"),
     STORAGE("storage", "NAS & Storage", "NAS/Storage"),
     WORKSTATION("workstation", "PCs & Laptops", "PCs/Laptops"),

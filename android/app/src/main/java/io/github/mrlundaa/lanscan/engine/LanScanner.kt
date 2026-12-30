@@ -500,11 +500,12 @@ class LanScanner(private val context: Context) {
         ).firstOrNull().orEmpty()
 
         val openPorts = h.openPorts().toSet()
+        val effectiveHints = if (isDashboard) emptyList() else httpHints
         val blob = listOf(
             bestName,
             h.customLabel,
             h.vendor,
-            httpHints.joinToString(" "),
+            effectiveHints.joinToString(" "),
             httpTitles.joinToString(" "),
             h.services.mapNotNull { it.http?.server }.joinToString(" "),
             h.services.mapNotNull { it.tls?.cn }.joinToString(" "),
@@ -516,6 +517,9 @@ class LanScanner(private val context: Context) {
             h.smartDevice,
             h.wsddInfo
         ).joinToString(" ").lowercase()
+
+        fun hasWord(text: String, vararg words: String): Boolean =
+            words.any { w -> Regex("(?<![a-z0-9])${Regex.escape(w)}(?![a-z0-9])").containsMatchIn(text) }
 
         val avrKeywords = listOf(
             "denon", "marantz", "d&m holdings", "d&m ", "sound united", "heos",
@@ -537,10 +541,21 @@ class LanScanner(private val context: Context) {
         val mdnsL = "${h.mdnsHosts.joinToString(" ")} ${h.mdnsServices.joinToString(" ")}".lowercase()
         val ubntModelL = h.ubntModel.lowercase()
         val isGateway = gatewayIp.isNotBlank() && h.ip == gatewayIp
+        val hasAdguardLogin = 53 in openPorts && h.services.any { it.http?.location?.endsWith("/login.html", ignoreCase = true) == true }
+        val isAdguard = "adguard" in blob || hasAdguardLogin || (53 in openPorts && Regex("(?<![a-z0-9])agh\\d*(?![a-z0-9])").containsMatchIn(blob))
+        val isDedicatedDns = !isGateway && (
+            isAdguard ||
+                listOf("pi-hole", "pihole", "technitium", "unbound", "coredns").any { it in blob } ||
+                (53 in openPorts && 8006 !in openPorts && h.mndpInfo.isBlank() && h.ubntHostname.isBlank())
+            )
+        val isLgAppliance = Regex("lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\\bhvac\\b|daikin|sensibo|tado").containsMatchIn(blob) ||
+            ("lg innotek" in vendorL && listOf("webos", "smart tv", "smarttv", "oled", "qned").none { it in blob })
+        val isSmartDisplay = listOf("nest hub", "smart clock", "smart display").any { it in blob }
 
         val category = when {
             "onvif" in blob || 554 in openPorts || 8554 in openPorts ||
-                listOf("hikvision", "dahua", "reolink", "axis", "amcrest", "frigate", "unifi protect", "ip camera", "doorbell", "nvr", "ring", "eufy", "wyze", "camera").any { it in blob } -> DeviceCategory.CAMERA_SEC
+                listOf("hikvision", "dahua", "reolink", "axis", "amcrest", "frigate", "unifi protect", "ip camera", "doorbell", "ring", "eufy", "wyze").any { it in blob } ||
+                hasWord(blob, "camera", "nvr", "uvc") -> DeviceCategory.CAMERA_SEC
             h.klipperInfo.isNotBlank() || 7125 in openPorts ||
                 listOf("klipper", "fluidd", "mainsail", "octoprint", "moonraker", "bambu", "prusa", "creality", "flashforge", "3d printer").any { it in blob } -> DeviceCategory.PRINTER_3D
             h.ippModel.isNotBlank() || 631 in openPorts || "_ipp" in mdnsL || "_printer" in mdnsL ||
@@ -551,30 +566,38 @@ class LanScanner(private val context: Context) {
                 listOf("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
             isGateway || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
                 listOf("udm", "ucg", "usg", "uxg", "udr", "er-").any { it in ubntModelL } ||
-                listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "router", "gateway", "mikrotik", "adguard", "pi-hole", "wireguard").any { it in blob } ||
-                (53 in openPorts && (80 in openPorts || 443 in openPorts) && h.cockpitHostname.isBlank() && 8006 !in openPorts) -> DeviceCategory.ROUTER_GW
+                listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik").any { it in blob } ||
+                hasWord(blob, "router", "gateway", "udm", "ucg", "usg", "uxg", "udr") -> DeviceCategory.ROUTER_GW
+            isDedicatedDns -> DeviceCategory.DNS_SERVER
             h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() ||
-                listOf("ubiquiti", "cisco", "aruba", "tp-link", "netgear", "switch", "unifi", "u6-", "u7-", "uap-", "usw-", "access point", "omada").any { it in blob } -> DeviceCategory.SWITCH_AP
+                listOf("ubiquiti", "cisco", "aruba", "tp-link", "netgear", "omada").any { it in blob } ||
+                hasWord(blob, "switch", "unifi", "access point", "deco", "eero", "orbi") ||
+                Regex("(?<![a-z0-9])(u6-|u7-|uap-|usw-)").containsMatchIn(blob) -> DeviceCategory.SWITCH_AP
             3260 in openPorts ||
-                listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor", "nas").any { it in blob } -> DeviceCategory.STORAGE
+                listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor").any { it in blob } ||
+                hasWord(blob, "nas") -> DeviceCategory.STORAGE
             isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
                 "_sonos" in mdnsL || "_heos" in mdnsL || "_spotify-connect" in mdnsL ||
                 listOf("sonos", "bose", "homepod", "soundbar", "nest mini", "nest audio", "google home", "echo dot", "bang & olufsen", "wiim", "bluesound").any { it in blob } -> DeviceCategory.AUDIO_AV
-            listOf("playstation", "ps4", "ps5", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest").any { it in blob } -> DeviceCategory.GAMING
+            listOf("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest").any { it in blob } ||
+                hasWord(blob, "ps4", "ps5") -> DeviceCategory.GAMING
+            isLgAppliance || isSmartDisplay || 6053 in openPorts || 8123 in openPorts ||
+                listOf("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp.").any { it in mdnsL } ||
+                listOf("home assistant", "dirigera", "ikea", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "aqara", "wled", "thermostat").any { it in blob } ||
+                hasWord(blob, "hue", "matter") -> DeviceCategory.SMARTHOME
             h.castName.isNotBlank() || 8001 in openPorts || 8060 in openPorts || 6466 in openPorts || 6467 in openPorts ||
                 "_androidtvremote2" in mdnsL || "airplay" in blob ||
                 listOf("chromecast", "apple tv", "appletv", "roku", "fire tv", "nvidia shield", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "smart tv", "kodi").any { it in blob } ||
                 ("lg electronics" in vendorL) -> DeviceCategory.TV_STREAMING
-            6053 in openPorts || 8123 in openPorts ||
-                listOf("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.").any { it in mdnsL } ||
-                listOf("hue", "home assistant", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "nest hub", "smart clock", "aqara", "wled", "thermostat").any { it in blob } -> DeviceCategory.SMARTHOME
             h.probeMethod == "local" || 62078 in openPorts || "_apple-mobdev2" in mdnsL ||
-                listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android", "phone", "tablet").any { it in blob } -> DeviceCategory.MOBILE
+                listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android").any { it in blob } ||
+                hasWord(blob, "phone", "tablet") -> DeviceCategory.MOBILE
             h.cockpitHostname.isNotBlank() || hasMail || h.dbInfo.isNotEmpty() || h.gameServer.isNotBlank() ||
-                8006 in openPorts || 8007 in openPorts || 22 in openPorts || httpHints.isNotEmpty() ||
+                8006 in openPorts || 8007 in openPorts || 22 in openPorts || effectiveHints.isNotEmpty() || isDashboard ||
                 listOf("proxmox", "vmware", "qemu", "raspberry pi", "supermicro").any { it in vendorL } -> DeviceCategory.SERVER
             3389 in openPorts || 548 in openPorts || 5357 in openPorts ||
-                listOf("macbook", "imac", "desktop-", "laptop-", "workstation", "intel", "realtek", "gigabyte", "msi", "asustek", "dell", "lenovo", "microsoft", "apple").any { it in blob } -> DeviceCategory.WORKSTATION
+                listOf("macbook", "imac", "desktop-", "laptop-", "workstation", "intel", "realtek", "gigabyte", "msi", "asustek", "dell", "lenovo", "microsoft", "apple").any { it in blob } ||
+                hasWord(blob, "pc", "laptop", "desktop") -> DeviceCategory.WORKSTATION
             else -> h.category
         }
         val isConsumerIot = isAvr || category in setOf(

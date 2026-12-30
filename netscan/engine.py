@@ -1481,11 +1481,11 @@ class NetworkScanner:
             candidates.append(tls_cns[0])
         if is_multi_app_dashboard and http_titles:
             candidates.append(http_titles[0])
-        if http_hints and not is_multi_app_dashboard:
+        elif http_hints and not is_multi_app_dashboard:
             candidates.append(http_hints[0])
         if http_titles:
             candidates.append(http_titles[0])
-        if http_hints:
+        if http_hints and not is_multi_app_dashboard:
             candidates.append(http_hints[0])
         if host.vendor:
             vl = host.vendor.lower()
@@ -1512,13 +1512,14 @@ class NetworkScanner:
             k in mdns_types_l for k in ("printer", "_ipp.", "_ipps.", "_pdl-datastream", "_print-caps")
         )
 
-        # --- Granular 16-Category Smart Classification ---
+        # --- Granular 17-Category Smart Classification ---
         vendor_l = host.vendor.lower()
         effective_hints = [] if is_multi_app_dashboard else http_hints
         ssdp_l = " ".join((host.ssdp.get("friendly", []) if host.ssdp else []) + (host.ssdp.get("servers", []) if host.ssdp else [])).lower()
+        mdns_svcs = host.mdns.get("services", []) if host.mdns else []
         mdns_txt_l = " ".join(
             f"{s.get('name', '')} {s.get('type', '')} {s.get('txt', '')}"
-            for s in (host.mdns.get("services", []) if host.mdns else [])
+            for s in mdns_svcs
         ).lower()
         smart_type_l = (host.smart_device.get("type", "") if host.smart_device else "").lower()
         name_l = " ".join(candidates + ptr_all + effective_hints + http_titles + tls_cns + [ssdp_l, mdns_txt_l, smart_type_l]).lower()
@@ -1526,11 +1527,55 @@ class NetworkScanner:
         ubnt_model_l = (ubnt_model or "").lower()
         is_gateway = bool(gateway_ip and host.ip == gateway_ip)
 
+        def has_word(text: str, *words: str) -> bool:
+            return any(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text) for w in words)
+
+        # Parse KDE Connect mDNS TXT ("type=desktop|laptop|phone|tablet|tv", "name=...")
+        kde_type = ""
+        kde_name = ""
+        for svc in mdns_svcs:
+            if "_kdeconnect" in str(svc.get("type", "")).lower():
+                kv = svc.get("kv") or {}
+                kde_type = str(kv.get("type", "")).strip().lower()
+                kde_name = str(kv.get("name", "")).strip()
+                break
+
+        # Detect dedicated DNS servers (AdGuard Home, Pi-hole, Technitium, Unbound, Bind, CoreDNS)
+        has_adguard_login = (
+            53 in open_ports
+            and any(
+                s.http and str(s.http.get("location", "")).lower().endswith("/login.html")
+                for s in host.services
+            )
+        )
+        is_adguard = (
+            "adguard" in name_l
+            or has_adguard_login
+            or (53 in open_ports and bool(re.search(r"(?<![a-z0-9])agh\d*(?![a-z0-9])", name_l)))
+        )
+        is_dedicated_dns = (
+            not is_gateway
+            and (
+                is_adguard
+                or any(k in name_l for k in ("pi-hole", "pihole", "technitium", "unbound", "coredns"))
+                or (53 in open_ports and 8006 not in open_ports and not host.mndp and not host.ubnt)
+            )
+        )
+
+        # Smart HVAC / LG ThinQ appliance check (LG Innotek Wi-Fi modules are AC/Heat Pumps/Appliances, not TVs)
+        is_lg_appliance = (
+            bool(re.search(r"lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\bhvac\b|daikin|sensibo|tado", name_l))
+            or ("lg innotek" in vendor_l and not any(k in name_l for k in ("webos", "smart tv", "smarttv", "oled", "qned")))
+        )
+        # Smart displays (Google Nest Hub, Lenovo Smart Clock) belong in Smart Home, not TVs
+        is_smart_display = any(k in name_l for k in ("nest hub", "smart clock", "smart display"))
+
         if (
             (host.wsdd and host.wsdd.get("onvif"))
             or (host.rtsp_sip and host.rtsp_sip.get("rtsp"))
             or any(k in vendor_l for k in ("hikvision", "dahua", "reolink", "axis ", "amcrest", "ubiquiti protect", "wyze", "eufy", "ring ", "arlo", "foscam", "vivotek"))
-            or any(k in name_l for k in ("onvif", "frigate", "unifi protect", "ipcam", "ip camera", "doorbell", "nvr", "hikvision", "dahua", "reolink", "camera"))
+            or any(k in name_l for k in ("onvif", "frigate", "unifi protect", "ipcam", "ip camera", "doorbell", "hikvision", "dahua", "reolink"))
+            or has_word(name_l, "camera", "nvr", "uvc")
             or 554 in open_ports
             or 8554 in open_ports
             or 37777 in open_ports
@@ -1549,7 +1594,7 @@ class NetworkScanner:
             is_mdns_printer
             or 631 in open_ports
             or any(k in vendor_l for k in ("brother", "epson", "seiko epson", "canon", "xerox", "kyocera", "lexmark", "ricoh", "konica", "pantum"))
-            or any(k in name_l for k in ("laserjet", "officejet", "deskjet", "printer", "cups print", "airprint", "brother ", "epson "))
+            or any(k in name_l for k in ("laserjet", "officejet", "deskjet", "printer", "cups print", "airprint"))
         ):
             detected_cat = "printer"
         elif (
@@ -1564,29 +1609,37 @@ class NetworkScanner:
             or 3493 in open_ports
             or 502 in open_ports
             or any(k in vendor_l for k in ("american power conversion", "apc ", "cyberpower", "eaton", "fronius", "sma solar", "solaredge", "enphase", "victron", "wallbox", "easee"))
-            or any(k in name_l for k in ("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "ups ", "powerwall", "enphase", "victron"))
+            or any(k in name_l for k in ("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "powerwall", "enphase", "victron"))
         ):
             detected_cat = "power_iot"
+        elif kde_type in ("desktop", "laptop"):
+            detected_cat = "workstation"
+        elif kde_type in ("phone", "tablet"):
+            detected_cat = "mobile"
         elif (
             is_gateway
             or host.dhcp_server_info is not None
             or host.mndp
-            or any(k in name_l for k in ("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "udm", "ucg", "usg", "router", "gateway", "mikrotik", "adguard", "pi-hole", "pihole", "wireguard", "edgerouter"))
+            or any(k in name_l for k in ("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik"))
+            or has_word(name_l, "router", "gateway", "udm", "ucg", "usg", "uxg", "udr")
             or any(k in ubnt_model_l for k in ("udm", "ucg", "usg", "uxg", "udr", "er-"))
             or 8291 in open_ports
-            or (53 in open_ports and (80 in open_ports or 443 in open_ports) and not host.cockpit and 8006 not in open_ports)
         ):
             detected_cat = "router_gw"
+        elif is_dedicated_dns:
+            detected_cat = "dns_server"
         elif (
             host.ubnt
             or host.lldp_info
             or any(k in vendor_l for k in ("ubiquiti", "mikrotik", "cisco", "aruba", "juniper", "ruckus", "zyxel", "tp-link", "netgear", "d-link", "linksys", "cambium", "meraki"))
-            or any(k in name_l for k in ("switch", "unifi", "u6-", "u7-", "uap-", "usw-", "access point", "omada", "deco", "eero", "orbi"))
+            or has_word(name_l, "switch", "unifi", "access point", "omada", "deco", "eero", "orbi")
+            or bool(re.search(r"(?<![a-z0-9])(u6-|u7-|uap-|usw-)", name_l))
         ):
             detected_cat = "switch_ap"
         elif (
             any(k in vendor_l for k in ("qnap", "synology", "asustor", "terramaster", "buffalo", "western digital", "drobo"))
-            or any(k in name_l for k in ("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "openmediavault", "nas"))
+            or any(k in name_l for k in ("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "openmediavault"))
+            or has_word(name_l, "nas")
             or (3260 in open_ports and 26000 not in open_ports)
         ):
             detected_cat = "storage"
@@ -1604,9 +1657,22 @@ class NetworkScanner:
             detected_cat = "audio_av"
         elif (
             any(k in vendor_l for k in ("nintendo", "sony interactive", "valve"))
-            or any(k in name_l for k in ("playstation", "ps4", "ps5", "xbox", "nintendo", "switch", "steamdeck", "steam deck", "meta quest", "oculus"))
+            or any(k in name_l for k in ("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest", "oculus"))
+            or has_word(name_l, "ps4", "ps5")
         ):
             detected_cat = "gaming"
+        elif (
+            is_lg_appliance
+            or is_smart_display
+            or (host.smart_device and "hue" in smart_type_l)
+            or 6053 in open_ports
+            or 8123 in open_ports
+            or any(k in mdns_types_l for k in ("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp."))
+            or any(k in vendor_l for k in ("philips", "signify", "ikea", "espressif", "tuya", "shelly", "allterco", "irobot", "roborock", "aqara", "lumi", "lutron", "ecobee", "nest", "netatmo", "switchbot", "sonoff", "itead", "meross", "kasa", "nanoleaf", "govee", "lifx", "wemo"))
+            or any(k in name_l for k in ("home assistant", "dirigera", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "thermostat", "smartthings", "homebridge", "wled", "tuya"))
+            or has_word(name_l, "hue", "matter")
+        ):
+            detected_cat = "smarthome"
         elif (
             cast_name
             or any(k in smart_type_l for k in ("samsung tv", "roku", "airplay"))
@@ -1615,24 +1681,17 @@ class NetworkScanner:
             or 6466 in open_ports
             or 6467 in open_ports
             or "_androidtvremote2" in mdns_types_l
+            or kde_type == "tv"
             or any(k in name_l for k in ("chromecast", "apple tv", "appletv", "roku", "fire tv", "firetv", "nvidia shield", "shield tv", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "kodi", "smart tv", "smarttv"))
-            or ("samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or "tv" in name_l))
-            or any(k in vendor_l for k in ("roku", "lg electronics", "lg innotek", "tcl ", "hisense", "vizio", "sony visual"))
+            or ("samsung" in vendor_l and (8001 in open_ports or 8002 in open_ports or has_word(name_l, "tv")))
+            or any(k in vendor_l for k in ("roku", "lg electronics", "tcl ", "hisense", "vizio", "sony visual"))
         ):
             detected_cat = "tv_streaming"
         elif (
-            (host.smart_device and "hue" in smart_type_l)
-            or 6053 in open_ports
-            or 8123 in open_ports
-            or any(k in mdns_types_l for k in ("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue."))
-            or any(k in vendor_l for k in ("philips", "signify", "espressif", "tuya", "shelly", "allterco", "irobot", "roborock", "aqara", "lumi", "lutron", "ecobee", "nest", "netatmo", "switchbot", "sonoff", "itead", "meross", "kasa", "nanoleaf", "govee", "lifx", "wemo"))
-            or any(k in name_l for k in ("home assistant", "hue", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "thermostat", "nest hub", "smart clock", "smartthings", "homebridge", "matter", "wled", "tuya"))
-        ):
-            detected_cat = "smarthome"
-        elif (
             62078 in open_ports
             or "_apple-mobdev2" in mdns_types_l
-            or any(k in name_l for k in ("iphone", "ipad", "pixel-", "pixel ", "galaxy-", "galaxy ", "oneplus", "xiaomi", "redmi", "android-", "phone", "tablet"))
+            or any(k in name_l for k in ("iphone", "ipad", "pixel-", "pixel ", "galaxy-", "galaxy ", "oneplus", "xiaomi", "redmi", "android-"))
+            or has_word(name_l, "phone", "tablet")
             or any(k in vendor_l for k in ("oneplus", "xiaomi", "oppo", "vivo ", "huawei", "motorola", "nothing technology", "fairphone"))
         ):
             detected_cat = "mobile"
@@ -1644,6 +1703,7 @@ class NetworkScanner:
             or 8006 in open_ports
             or 8007 in open_ports
             or bool(effective_hints)
+            or is_multi_app_dashboard
             or (22 in open_ports and len(open_ports) >= 2)
             or any(
                 p in open_ports
@@ -1657,7 +1717,8 @@ class NetworkScanner:
             or 3389 in open_ports
             or 548 in open_ports
             or 5357 in open_ports
-            or any(k in name_l for k in ("macbook", "imac", "desktop-", "laptop-", "workstation", "pc"))
+            or any(k in name_l for k in ("macbook", "imac", "desktop-", "laptop-", "workstation"))
+            or has_word(name_l, "pc", "laptop", "desktop")
         ):
             detected_cat = "workstation"
         else:
@@ -1669,6 +1730,13 @@ class NetworkScanner:
 
         # --- Concise Services / Notes summary ---
         parts: list[str] = []
+        if is_adguard and not any("adguard" in h.lower() for h in effective_hints):
+            parts.append("AdGuard Home (DNS)")
+        if is_lg_appliance and re.search(r"lge_ac|lg_ac", name_l):
+            parts.append("LG ThinQ Air Conditioner / Heat Pump")
+        if kde_type:
+            kde_lbl = f"KDE Connect ({kde_type.title()}" + (f": {kde_name}" if kde_name and kde_name.lower() not in host.best_name.lower() else "") + ")"
+            parts.append(kde_lbl)
         if ubnt_model:
             parts.append(f"UniFi {ubnt_model}")
         if host.mndp:

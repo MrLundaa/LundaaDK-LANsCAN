@@ -34,6 +34,7 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
         "categories": {
             "router_gw": "#60a5fa",
             "switch_ap": "#38bdf8",
+            "dns_server": "#0ea5e9",
             "server": "#a78bfa",
             "storage": "#fbbf24",
             "workstation": "#f472b6",
@@ -91,6 +92,7 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
         "categories": {
             "router_gw": "#5e81ac",
             "switch_ap": "#81a1c1",
+            "dns_server": "#6c98b5",
             "server": "#b48ead",
             "storage": "#ebcb8b",
             "workstation": "#d08770",
@@ -148,6 +150,7 @@ COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
         "categories": {
             "router_gw": "#1d4ed8",
             "switch_ap": "#0284c7",
+            "dns_server": "#0369a1",
             "server": "#7c3aed",
             "storage": "#d97706",
             "workstation": "#db2777",

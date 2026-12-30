@@ -105,6 +105,7 @@ fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
         categories = mapOf(
             DeviceCategory.ROUTER_GW to Color(0xFF2563EB),
             DeviceCategory.SWITCH_AP to Color(0xFF0EA5E9),
+            DeviceCategory.DNS_SERVER to Color(0xFF0284C7),
             DeviceCategory.SERVER to Color(0xFF8B5CF6),
             DeviceCategory.STORAGE to Color(0xFFF59E0B),
             DeviceCategory.WORKSTATION to Color(0xFFEC4899),
@@ -157,6 +158,7 @@ fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
         categories = mapOf(
             DeviceCategory.ROUTER_GW to Color(0xFF60A5FA),
             DeviceCategory.SWITCH_AP to Color(0xFF38BDF8),
+            DeviceCategory.DNS_SERVER to Color(0xFF0EA5E9),
             DeviceCategory.SERVER to Color(0xFFA78BFA),
             DeviceCategory.STORAGE to Color(0xFFFBBF24),
             DeviceCategory.WORKSTATION to Color(0xFFF472B6),
@@ -199,6 +201,7 @@ fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
         categories = mapOf(
             DeviceCategory.ROUTER_GW to Color(0xFF5E81AC),
             DeviceCategory.SWITCH_AP to Color(0xFF81A1C1),
+            DeviceCategory.DNS_SERVER to Color(0xFF6C98B5),
             DeviceCategory.SERVER to Color(0xFFB48EAD),
             DeviceCategory.STORAGE to Color(0xFFEBCB8B),
             DeviceCategory.WORKSTATION to Color(0xFFD08770),
@@ -240,6 +243,7 @@ fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
         categories = mapOf(
             DeviceCategory.ROUTER_GW to Color(0xFF1D4ED8),
             DeviceCategory.SWITCH_AP to Color(0xFF0284C7),
+            DeviceCategory.DNS_SERVER to Color(0xFF0369A1),
             DeviceCategory.SERVER to Color(0xFF7C3AED),
             DeviceCategory.STORAGE to Color(0xFFD97706),
             DeviceCategory.WORKSTATION to Color(0xFFDB2777),
