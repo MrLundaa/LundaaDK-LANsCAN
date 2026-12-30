@@ -234,7 +234,10 @@ object ProtocolProbes {
             "_miio._udp.local",
             "_tuya._udp.local",
             "_steam-link._tcp.local",
-            "_oculusal_sp._tcp.local"
+            "_oculusal_sp._tcp.local",
+            "_ndi._tcp.local",
+            "_netaudio-arc._udp.local",
+            "_dante-arc._udp.local"
         )
         var sock: MulticastSocket? = null
         val group = InetAddress.getByName("224.0.0.251")
@@ -553,6 +556,7 @@ object ProtocolProbes {
                     val isIhsp = "_ihsp" in cleanRrL
                     val isIhsh = "_ihsh" in cleanRrL
                     val isHap = "_hap." in cleanRrL || "_homekit" in cleanRrL
+                    val isDevInfo = "_device-info" in cleanRrL
                     while (tp < endTxt) {
                         val slen = data[tp].toInt() and 0xFF
                         tp++
@@ -574,6 +578,7 @@ object ProtocolProbes {
                                     isIhsp && k in setOf("type", "sv", "pv") -> { kvMap?.set("ihsp_$k", v); instKv["ihsp_$k"] = v }
                                     isIhsh && k in setOf("version", "hwrev") -> { kvMap?.set("ihsh_$k", v); instKv["ihsh_$k"] = v }
                                     isHap && k == "md" -> { kvMap?.set("hap_md", v); instKv["hap_md"] = v }
+                                    isDevInfo && k == "model" -> { kvMap?.set("apple_model", v); instKv["apple_model"] = v }
                                     k == "irobotmcs" && v.startsWith("{") -> {
                                         try {
                                             val rj = JSONObject(v)

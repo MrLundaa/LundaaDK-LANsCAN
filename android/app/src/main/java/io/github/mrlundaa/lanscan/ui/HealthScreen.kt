@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -211,6 +212,32 @@ internal fun HealthDashboardScreen(
                 }
             }
             2 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val allFwds = state.hosts.flatMap { h -> h.upnpForwards.map { h to it } }
+                if (allFwds.isNotEmpty()) {
+                    item {
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFF97316).copy(alpha = 0.14f))
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Active UPnP WAN Port Forwards (${allFwds.size})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFFF97316)
+                                )
+                                allFwds.forEach { (h, fw) ->
+                                    Text(
+                                        "${fw.protocol} :${fw.externalPort} → ${h.ip}:${fw.internalPort} (${fw.description.ifBlank { "UPnP" }})",
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.clickable { onJumpToHost(h.ip, true) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 items(state.hosts) { h ->
                     Card(Modifier.fillMaxWidth().clickable { onJumpToHost(h.ip, false) }) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

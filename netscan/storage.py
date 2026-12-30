@@ -81,6 +81,9 @@ class StorageManager:
             "skipped_update_version": "",
             "subnet_profiles": [],         # list of {"id": "...", "name": "...", "target_range": "...", "gateway_ip": "...", "mode": "full"}
             "watch_interval_min": 0,       # 0 = Off, else rescan interval in minutes
+            "watch_webhook_url": "",       # Optional Discord/Slack/ntfy/Gotify/JSON alert webhook
+            "watch_desktop_notify": True,
+            "suppressed_findings": [],     # list of {"host_id": "<mac_or_ip>", "title": "<finding_title>"}
             "disclaimer_accepted_version": 0,
         }
         if os.path.exists(SETTINGS_PATH):
@@ -225,6 +228,53 @@ class StorageManager:
     def delete_subnet_profile(self, pid: str) -> None:
         profs = [p for p in self.get_subnet_profiles() if p.get("id") != pid]
         self.settings["subnet_profiles"] = profs
+        self.save_settings()
+
+    # ------------------------------------------------------------------
+    # Authorized Finding Whitelist / Suppression & Watchdog Settings
+    # ------------------------------------------------------------------
+    def get_suppressed_finding_keys(self) -> set[tuple[str, str]]:
+        out: set[tuple[str, str]] = set()
+        for item in self.settings.get("suppressed_findings", []) or []:
+            if isinstance(item, dict):
+                hid = str(item.get("host_id") or "").strip().lower()
+                title = str(item.get("title") or "").strip().lower()
+                if hid and title:
+                    out.add((hid, title))
+        return out
+
+    def suppress_finding(self, host_id: str, title: str) -> None:
+        hid = (host_id or "").strip().lower()
+        tl = (title or "").strip()
+        if not hid or not tl:
+            return
+        cur = list(self.settings.get("suppressed_findings", []) or [])
+        if not any(str(x.get("host_id", "")).lower() == hid and str(x.get("title", "")).lower() == tl.lower() for x in cur if isinstance(x, dict)):
+            cur.append({"host_id": hid, "title": tl})
+            self.settings["suppressed_findings"] = cur
+            self.save_settings()
+
+    def unsuppress_finding(self, host_id: str, title: str) -> None:
+        hid = (host_id or "").strip().lower()
+        tl = (title or "").strip().lower()
+        cur = [
+            x for x in (self.settings.get("suppressed_findings", []) or [])
+            if isinstance(x, dict) and not (str(x.get("host_id", "")).lower() == hid and str(x.get("title", "")).lower() == tl)
+        ]
+        self.settings["suppressed_findings"] = cur
+        self.save_settings()
+
+    def get_watchdog_config(self) -> dict[str, Any]:
+        return {
+            "interval_min": int(self.settings.get("watch_interval_min", 0) or 0),
+            "webhook_url": str(self.settings.get("watch_webhook_url", "") or "").strip(),
+            "desktop_notify": bool(self.settings.get("watch_desktop_notify", True)),
+        }
+
+    def set_watchdog_config(self, interval_min: int, webhook_url: str = "", desktop_notify: bool = True) -> None:
+        self.settings["watch_interval_min"] = max(0, int(interval_min))
+        self.settings["watch_webhook_url"] = (webhook_url or "").strip()
+        self.settings["watch_desktop_notify"] = bool(desktop_notify)
         self.save_settings()
 
     def get_all_categories(self) -> list[tuple[str, str]]:

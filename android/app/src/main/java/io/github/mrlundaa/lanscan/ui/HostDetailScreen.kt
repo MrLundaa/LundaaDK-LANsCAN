@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,7 +84,8 @@ internal fun HostDetailInspector(
     onWol: (HostRecord) -> Unit,
     onSaveNotes: (HostRecord, String, String, String) -> Unit,
     onSetCategory: (HostRecord, String) -> Unit,
-    onCreateCustomCategory: (String, String) -> CustomCategory?
+    onCreateCustomCategory: (String, String) -> CustomCategory?,
+    onToggleSuppressFinding: (HostRecord, String, Boolean) -> Unit = { _, _, _ -> }
 ) {
     val palette = LocalLanScanPalette.current
     val effCatKey = host.effectiveCategoryKey(state.validCustomIds())
@@ -382,12 +384,41 @@ internal fun HostDetailInspector(
                             )
                         } else {
                             host.securityFindings.forEach { f ->
-                                SecurityFindingCard(
-                                    finding = f,
-                                    hostHeader = null,
-                                    initiallyExpanded = host.securityFindings.size <= 3,
-                                    onInspectHost = null
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SecurityFindingCard(
+                                        finding = f,
+                                        hostHeader = null,
+                                        initiallyExpanded = host.securityFindings.size <= 3,
+                                        onInspectHost = null
+                                    )
+                                    TextButton(
+                                        onClick = { onToggleSuppressFinding(host, f.title, true) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("✓ Authorize / Suppress on this host", fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                        if (host.suppressedFindings.isNotEmpty()) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Text(
+                                "Authorized / Suppressed (${host.suppressedFindings.size})",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            host.suppressedFindings.forEach { sf ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(sf.title, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { onToggleSuppressFinding(host, sf.title, false) }) {
+                                        Text("Restore", fontSize = 11.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -417,6 +448,12 @@ internal fun HostDetailInspector(
                             if (host.wsddInfo.isNotBlank()) appendLine("\n[WS-Discovery / ONVIF]\n  ${host.wsddInfo}")
                             if (host.ssdpFriendly.isNotEmpty()) appendLine("\n[SSDP / UPnP]\n  ${host.ssdpFriendly.joinToString("\n  ")}")
                             if (host.gameServer.isNotBlank()) appendLine("\n[Game Server]\n  ${host.gameServer}")
+                            if (host.upnpForwards.isNotEmpty()) {
+                                appendLine("\n[Active UPnP WAN Port Forwards]")
+                                host.upnpForwards.forEach { fw ->
+                                    appendLine("  • ${fw.protocol} :${fw.externalPort} -> :${fw.internalPort} (${fw.description.ifBlank { "UPnP" }})")
+                                }
+                            }
                             if (host.rsyncModules.isNotEmpty()) appendLine("\n[rsync Modules]\n  ${host.rsyncModules.joinToString(", ")}")
                         }
                         Surface(tonalElevation = 2.dp, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {

@@ -94,27 +94,36 @@ from .probes_extra import (
     probe_teamspeak,
     probe_valve_a2s,
 )
+from .probes_wave2 import (
+    audit_upnp_port_forwards,
+    check_wave2_security_probes,
+    discover_iot_wave2,
+    discover_ot_proav,
+    probe_iot_and_ai_http,
+    probe_ipmi,
+    probe_redfish,
+)
 from .security import classify_firewall_posture, evaluate_host_security, run_nse_scripts
 
 # Raw printer spooler ports (LPD + JetDirect/AppSocket) — NEVER send HTTP/TLS/banner
 # probes to these ports or network printers will print pages of raw protocol garbage!
 RAW_PRINTER_PORTS = {515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107}
 
-# Comprehensive curated homelab + enterprise + smart-home + game ports (~182 ports)
+# Comprehensive curated homelab + enterprise + OT/ICS + medical + smart-home + game ports (~206 ports)
 # Note: 515 and 9100-9107 are intentionally omitted to keep network printers safe.
 HOMELAB_PORTS = sorted(set([
-    21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
+    21, 22, 23, 25, 53, 80, 81, 88, 102, 104, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
     502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1080, 1255, 1400, 1433, 1521, 1880, 1883, 1900,
     2022, 2049, 2222, 2283, 2323, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3333, 3389,
-    3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5357,
+    3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 4786, 5000, 5001, 5055, 5060, 51820, 51821, 5353, 5357,
     5432, 5540, 5555, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467, 6667, 6680, 6697, 6767,
     6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7547, 7575, 7687, 7777, 7878, 8000, 8001, 8002,
     8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088, 8090, 8095, 8096,
     8112, 8118, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728, 8840, 8880, 8883,
     8888, 8920, 8989, 9000, 9001, 9002, 9042, 9050, 9051, 9080, 9090, 9091, 9092, 9117, 9200, 9443, 9696,
-    9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 14444, 15672, 16000, 16509, 19999,
+    9999, 10000, 10001, 10011, 10022, 10080, 10250, 11112, 11211, 11434, 14444, 15672, 16000, 16509, 19999,
     21115, 21116, 25565, 25566, 25575, 26000, 27015, 27016, 27017, 27018, 27019, 27020, 28016, 28082, 30033,
-    30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 50050, 60128, 62078, 64738,
+    30120, 30814, 32400, 32469, 34197, 37777, 44818, 49152, 50000, 50050, 60128, 62078, 64738,
 ]))
 
 TLS_LIKELY_PORTS = {443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250}
@@ -1331,8 +1340,32 @@ class NetworkScanner:
                 elif 10011 in open_set:
                     host.game_server = probe_teamspeak(host.ip, 10011)
 
-        # Unauthenticated high-risk & threat service checks (Redis, Docker, VNC, MQTT, FTP, ADB, SOCKS5, Tor, Stratum)
+        # Wave 2 per-host probes: Shelly/WLED/Hue/Ollama HTTP, BMC Redfish & IPMI
+        if not self.cancelled:
+            if not host.smart_device and (80 in open_set or 11434 in open_set):
+                iot_ai = probe_iot_and_ai_http(host.ip, open_set)
+                if iot_ai:
+                    host.smart_device = iot_ai
+                    if not host.vendor and iot_ai.get("vendor"):
+                        host.vendor = iot_ai["vendor"]
+                    if not host.mac and iot_ai.get("mac"):
+                        host.mac = iot_ai["mac"]
+            bmc_vendor_hint = any(k in (host.vendor or "").lower() for k in ("dell", "super micro", "supermicro", "hewlett", "hpe", "lenovo", "ibm", "aspeed", "american megatrends", "raritan", "aten", "avocent"))
+            if not host.smart_device and (443 in open_set and (bmc_vendor_hint or host.category in ("server", "unknown"))):
+                rf = probe_redfish(host.ip, 443)
+                if rf:
+                    host.smart_device = rf
+                    if not host.vendor and rf.get("vendor"):
+                        host.vendor = rf["vendor"]
+            if not host.smart_device and bmc_vendor_hint:
+                ipmi_res = probe_ipmi(host.ip)
+                if ipmi_res:
+                    host.smart_device = ipmi_res
+
+        # Unauthenticated high-risk & threat service checks (Redis, Docker, VNC, MQTT, FTP, ADB, SOCKS5, Tor, Stratum, MongoDB, Smart Install)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
+        if not self.cancelled:
+            extra_findings.extend(check_wave2_security_probes(host.ip, open_set))
         host.firewall_status = classify_firewall_posture(host)
         self.enrich_host_classification(host, gateway_ip=gateway_ip)
         evaluate_host_security(
@@ -1630,7 +1663,7 @@ class NetworkScanner:
                 subnet_bcast = str(ipaddress.IPv4Network(f"{config.local_ip}/24", strict=False).broadcast_address)
         except Exception:
             pass
-        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=13) as ex:
             f_mdns = ex.submit(self._discover_mdns, target_set)
             f_ssdp = ex.submit(self._discover_ssdp, target_set)
             f_ubnt = ex.submit(self._discover_ubnt, host_ips, subnet_bcast)
@@ -1640,6 +1673,9 @@ class NetworkScanner:
             f_miio = ex.submit(discover_miio, target_set, 1.2, subnet_bcast)
             f_consoles = ex.submit(discover_gaming_consoles, target_set, 1.4, subnet_bcast, host_ips)
             f_switches = ex.submit(discover_managed_switches, target_set, 1.2, subnet_bcast)
+            f_iot2 = ex.submit(discover_iot_wave2, target_set, 1.3, subnet_bcast)
+            f_ot = ex.submit(discover_ot_proav, target_set, 1.1, subnet_bcast)
+            f_upnp_fwd = ex.submit(audit_upnp_port_forwards, config.gateway_ip, 1.6)
             f_lldp_unpriv = ex.submit(discover_lldp_unprivileged)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
@@ -1663,11 +1699,30 @@ class NetworkScanner:
             miio = f_miio.result()
             consoles = f_consoles.result()
             switches = f_switches.result()
+            iot2 = f_iot2.result()
+            ot_proav = f_ot.result()
+            upnp_forwards = f_upnp_fwd.result()
             lldp_unpriv = f_lldp_unpriv.result()
+
+        # Attach active UPnP IGD WAN -> LAN port forwards to their target internal hosts!
+        for fwd in (upnp_forwards or []):
+            cip = str(fwd.get("internal_client") or "")
+            if cip in hosts:
+                hosts[cip].upnp_forwards.append(fwd)
 
         # Attach privileged DHCP server & LLDP/CDP findings (plus zero-root Linux LLDP!) if available
         dhcp_list = (priv_data or {}).get("dhcp_servers", [])
         lldp_list = list((priv_data or {}).get("lldp_cdp", [])) + list(lldp_unpriv or [])
+        # Attach passive DHCP OS/device fingerprints if captured in privileged mode
+        for dfp in (priv_data or {}).get("dhcp_fingerprints", []):
+            dip = dfp.get("ip", "")
+            dmac = (dfp.get("mac") or "").lower()
+            target_h = hosts.get(dip) or next((x for x in hosts.values() if dmac and (x.mac or "").lower() == dmac), None)
+            if target_h:
+                if dfp.get("fingerprint") and not target_h.dhcp_fingerprint:
+                    target_h.dhcp_fingerprint = dfp["fingerprint"]
+                if dfp.get("hostname") and not target_h.local_hostname:
+                    target_h.local_hostname = dfp["hostname"]
         mac_to_ip = {h.mac.lower(): ip for ip, h in hosts.items() if h.mac}
 
         for d_srv in dhcp_list:
@@ -1706,6 +1761,16 @@ class NetworkScanner:
                 h.smart_device = consoles[ip]
                 if not h.vendor and consoles[ip].get("vendor"):
                     h.vendor = consoles[ip]["vendor"]
+            elif ip in iot2 and not h.smart_device:
+                h.smart_device = iot2[ip]
+                if not h.mac and iot2[ip].get("mac"):
+                    h.mac = iot2[ip]["mac"]
+                if not h.vendor and iot2[ip].get("vendor"):
+                    h.vendor = iot2[ip]["vendor"]
+            elif ip in ot_proav and not h.smart_device:
+                h.smart_device = ot_proav[ip]
+                if not h.mac and ot_proav[ip].get("mac"):
+                    h.mac = ot_proav[ip]["mac"]
             elif ip in roomba and not h.smart_device:
                 h.smart_device = roomba[ip]
                 if not h.mac and roomba[ip].get("mac"):

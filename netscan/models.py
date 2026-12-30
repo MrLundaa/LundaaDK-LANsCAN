@@ -271,6 +271,8 @@ class HostRecord:
     ntp_info: dict[str, Any] | None = None
     lldp_info: list[dict[str, Any]] = field(default_factory=list)
     dhcp_server_info: dict[str, Any] | None = None
+    dhcp_fingerprint: str = ""
+    upnp_forwards: list[dict[str, Any]] = field(default_factory=list)
     cockpit: dict[str, Any] | None = None
     klipper: dict[str, Any] | None = None
     services: list[ServiceInfo] = field(default_factory=list)
@@ -288,6 +290,7 @@ class HostRecord:
     discovery_tags: list[str] = field(default_factory=list)
     dns_mismatch: bool = False
     security_findings: list[dict[str, Any]] = field(default_factory=list)
+    suppressed_findings: list[dict[str, Any]] = field(default_factory=list)
     risk_level: str = "clean"
     risk_score: int = 0
 
@@ -385,6 +388,8 @@ class HostRecord:
             ntp_info=d.get("ntp_info"),
             lldp_info=d.get("lldp_info", []) or [],
             dhcp_server_info=d.get("dhcp_server_info"),
+            dhcp_fingerprint=d.get("dhcp_fingerprint", ""),
+            upnp_forwards=d.get("upnp_forwards", []) or [],
             cockpit=d.get("cockpit"),
             klipper=d.get("klipper"),
             services=svcs,
@@ -400,6 +405,7 @@ class HostRecord:
             discovery_tags=d.get("discovery_tags", []) or [],
             dns_mismatch=bool(d.get("dns_mismatch", False)),
             security_findings=d.get("security_findings", []) or [],
+            suppressed_findings=d.get("suppressed_findings", []) or [],
             risk_level=d.get("risk_level", "clean"),
             risk_score=int(d.get("risk_score", 0) or 0),
             custom_label=d.get("custom_label", ""),

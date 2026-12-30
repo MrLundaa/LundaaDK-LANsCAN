@@ -6,6 +6,7 @@ import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.OuiLookup
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
+import io.github.mrlundaa.lanscan.engine.Wave2Probes
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
@@ -675,5 +676,47 @@ class LanScanUnitTests {
         assertTrue(nsdp?.model.orEmpty().contains("8 ports"))
         assertTrue(nsdp?.model.orEmpty().contains("fw 1.0.3.9"))
         assertEquals("a0:40:a0:11:22:33", nsdp?.mac)
+    }
+
+    @Test
+    fun wave2_appleModelKasaXorUpnpForwardsAndFindingSuppression() {
+        // 1) Apple model decoder
+        assertTrue(Wave2Probes.decodeAppleModel("Mac15,6").contains("MacBook Pro"))
+        assertTrue(Wave2Probes.decodeAppleModel("AppleTV14,1").contains("Apple TV 4K"))
+        assertTrue(Wave2Probes.decodeAppleModel("AudioAccessory5,1").contains("HomePod mini"))
+
+        // 2) TP-Link Kasa XOR roundtrip
+        val json = """{"system":{"get_sysinfo":{"alias":"Desk Lamp","model":"HS105(US)","sw_ver":"1.5.6","mac":"50:C7:BF:11:22:33"}}}"""
+        val enc = Wave2Probes.kasaXorEncrypt(json.toByteArray(Charsets.UTF_8))
+        val kasa = Wave2Probes.parseKasaSysinfo(enc, enc.size)
+        assertTrue(kasa != null)
+        assertEquals("Desk Lamp", kasa?.name)
+        assertTrue(kasa?.model.orEmpty().contains("HS105"))
+        assertEquals("50:c7:bf:11:22:33", kasa?.mac)
+
+        // 3) UPnP IGD port-forward XML + HIGH risk + suppression
+        val xml = "<NewExternalPort>3389</NewExternalPort><NewProtocol>TCP</NewProtocol><NewInternalPort>3389</NewInternalPort><NewInternalClient>10.10.0.50</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>RDP</NewPortMappingDescription>"
+        val fwd = Wave2Probes.parseUpnpPortMappingXml(xml)
+        assertTrue(fwd != null)
+        val exposed = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.50", mac = "aa:bb:cc:dd:ee:50", upnpForwards = listOf(fwd!!)),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.HIGH, exposed.riskLevel)
+        assertTrue(exposed.securityFindings.any { "UPnP" in it.title })
+
+        val title = exposed.securityFindings.first().title
+        val suppressed = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.50", mac = "aa:bb:cc:dd:ee:50", upnpForwards = listOf(fwd)),
+            gatewayIp = "10.10.0.1",
+            suppressedKeys = setOf("aa:bb:cc:dd:ee:50" to title.lowercase())
+        )
+        assertEquals(RiskLevel.CLEAN, suppressed.riskLevel)
+        assertTrue(suppressed.securityFindings.isEmpty())
+        assertEquals(1, suppressed.suppressedFindings.size)
+
+        // 4) Cisco Smart Install :4786 -> CRITICAL
+        val smi = Wave2Probes.checkWave2SecurityProbes("10.10.0.12", setOf(4786))
+        assertTrue(smi.any { it.severity == RiskLevel.CRITICAL && "Smart Install" in it.title })
     }
 }

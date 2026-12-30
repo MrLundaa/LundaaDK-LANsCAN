@@ -179,11 +179,56 @@ def _parse_cdp_frame(payload: bytes) -> dict[str, Any]:
     return info
 
 
-def listen_lldp_cdp(iface: str, duration: float = 5.0) -> list[dict[str, Any]]:
-    """Passively sniff Layer-2 LLDP (0x88cc) and Cisco CDP frames for a few seconds."""
+def _parse_dhcp_client_packet(udp_payload: bytes) -> dict[str, Any] | None:
+    """Passively parse DHCP Discover/Request (UDP 68->67) for Option 12 Hostname, Option 55 PRL, and Option 60 Vendor Class."""
+    if len(udp_payload) < 244 or udp_payload[0] != 1:  # BOOTREQUEST only
+        return None
+    if udp_payload[236:240] != b"\x63\x82\x53\x63":
+        return None
+    chaddr = ":".join(f"{b:02x}" for b in udp_payload[28:34])
+    ciaddr = socket.inet_ntoa(udp_payload[12:16])
+    req_ip = ""
+    hostname = ""
+    vendor_class = ""
+    prl: list[int] = []
+    pos = 240
+    while pos < len(udp_payload):
+        opt = udp_payload[pos]
+        if opt == 255:
+            break
+        if opt == 0:
+            pos += 1
+            continue
+        if pos + 2 > len(udp_payload):
+            break
+        ln = udp_payload[pos + 1]
+        val = udp_payload[pos + 2:pos + 2 + ln]
+        pos += 2 + ln
+        if opt == 12:
+            hostname = val.decode("utf-8", errors="ignore").strip("\x00").strip()
+        elif opt == 50 and len(val) == 4:
+            req_ip = socket.inet_ntoa(val)
+        elif opt == 55:
+            prl = list(val)
+        elif opt == 60:
+            vendor_class = val.decode("utf-8", errors="ignore").strip("\x00").strip()
+    if not (hostname or vendor_class or prl):
+        return None
+    try:
+        from netscan.probes_wave2 import fingerprint_dhcp_options
+        fp = fingerprint_dhcp_options(vendor_class, prl)
+    except Exception:
+        fp = f"DHCP Vendor: {vendor_class[:40]}" if vendor_class else ""
+    ip_out = req_ip if req_ip and req_ip != "0.0.0.0" else (ciaddr if ciaddr != "0.0.0.0" else "")
+    return {"mac": chaddr, "ip": ip_out, "hostname": hostname, "vendor_class": vendor_class, "fingerprint": fp}
+
+
+def listen_lldp_cdp(iface: str, duration: float = 5.0) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Passively sniff Layer-2 LLDP (0x88cc), Cisco CDP, and DHCP Option 12/55/60 client fingerprints."""
     seen: dict[str, dict[str, Any]] = {}
+    dhcp_fps: dict[str, dict[str, Any]] = {}
     if not iface:
-        return []
+        return [], []
     try:
         sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
         sock.bind((iface, 0))
@@ -203,18 +248,27 @@ def listen_lldp_cdp(iface: str, duration: float = 5.0) -> list[dict[str, Any]]:
                     key = f"lldp:{src_mac}:{parsed.get('port_id', '')}"
                     seen[key] = parsed
                 elif dst == b"\x01\x00\x0c\xcc\xcc\xcc" and len(frame) > 22:
-                    # 802.2 LLC/SNAP header (8 bytes) with PID 0x2000 for CDP
                     if frame[20:22] == b"\x20\x00":
                         parsed = _parse_cdp_frame(frame[22:])
                         parsed["src_mac"] = src_mac
                         key = f"cdp:{src_mac}:{parsed.get('port_id', '')}"
                         seen[key] = parsed
+                elif ethertype == 0x0800 and len(frame) > 280:
+                    # IPv4 UDP port 68 -> 67 (Passive DHCP Discover/Request fingerprinting)
+                    ihl = (frame[14] & 0x0F) * 4
+                    proto = frame[23]
+                    if proto == 17 and len(frame) >= 14 + ihl + 8:
+                        sport, dport = struct.unpack("!HH", frame[14 + ihl:14 + ihl + 4])
+                        if dport == 67 and sport == 68:
+                            dfp = _parse_dhcp_client_packet(frame[14 + ihl + 8:])
+                            if dfp and dfp.get("mac"):
+                                dhcp_fps[dfp["mac"]] = dfp
             except socket.timeout:
                 continue
         sock.close()
     except Exception:
         pass
-    return list(seen.values())
+    return list(seen.values()), list(dhcp_fps.values())
 
 
 def parse_nmap_xml(xml_path: str) -> dict[str, dict[str, Any]]:
@@ -319,7 +373,9 @@ def main() -> int:
 
     if args.dhcp_lldp and args.iface:
         result["dhcp_servers"] = detect_dhcp_servers(args.iface, timeout=2.5)
-        result["lldp_cdp"] = listen_lldp_cdp(args.iface, duration=5.0)
+        lldp_items, dhcp_fps = listen_lldp_cdp(args.iface, duration=5.0)
+        result["lldp_cdp"] = lldp_items
+        result["dhcp_fingerprints"] = dhcp_fps
 
     if args.action in ("scan", "full"):
         scan_targets = sorted(result.get("arp", {}).keys()) if args.action == "full" and result.get("arp") else args.targets

@@ -202,6 +202,16 @@ data class ServiceInfo(
     val http: HttpProbeInfo? = null
 )
 
+data class UpnpPortForward(
+    val protocol: String = "TCP",
+    val externalPort: Int = 0,
+    val internalClient: String = "",
+    val internalPort: Int = 0,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val leaseSec: Int = 0
+)
+
 data class SecurityFinding(
     val severity: RiskLevel,
     val category: String,
@@ -251,6 +261,7 @@ data class HostRecord(
     val dbInfo: List<String> = emptyList(),
     val rsyncModules: List<String> = emptyList(),
     val rtspInfo: String = "",
+    val upnpForwards: List<UpnpPortForward> = emptyList(),
     val services: List<ServiceInfo> = emptyList(),
     val deepScanned: Boolean = false,
 
@@ -261,6 +272,7 @@ data class HostRecord(
     val discoveryTags: List<DiscoveryTag> = emptyList(),
     val dnsMismatch: Boolean = false,
     val securityFindings: List<SecurityFinding> = emptyList(),
+    val suppressedFindings: List<SecurityFinding> = emptyList(),
     val riskLevel: RiskLevel = RiskLevel.CLEAN,
     val riskScore: Int = 0,
 

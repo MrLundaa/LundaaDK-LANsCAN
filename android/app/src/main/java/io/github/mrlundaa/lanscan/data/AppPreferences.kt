@@ -304,4 +304,59 @@ class AppPreferences(context: Context) {
         root.remove(id)
         prefs.edit().putString("remembered_networks_json", root.toString()).apply()
     }
+
+    // ------------------------------------------------------------------
+    // Authorized Finding Whitelist / Suppression & Watchdog Settings
+    // ------------------------------------------------------------------
+    fun getSuppressedFindingKeys(): Set<Pair<String, String>> {
+        val raw = prefs.getString("suppressed_findings_json", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableSetOf<Pair<String, String>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val hid = o.optString("host_id", "").trim().lowercase()
+                val tl = o.optString("title", "").trim().lowercase()
+                if (hid.isNotBlank() && tl.isNotBlank()) out.add(hid to tl)
+            }
+            out
+        } catch (_: Exception) { emptySet() }
+    }
+
+    fun suppressFinding(hostId: String, title: String) {
+        val hid = hostId.trim().lowercase()
+        val tl = title.trim()
+        if (hid.isBlank() || tl.isBlank()) return
+        val raw = prefs.getString("suppressed_findings_json", "[]") ?: "[]"
+        val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("host_id").equals(hid, true) && o.optString("title").equals(tl, true)) return
+        }
+        arr.put(JSONObject().put("host_id", hid).put("title", tl))
+        prefs.edit().putString("suppressed_findings_json", arr.toString()).apply()
+    }
+
+    fun unsuppressFinding(hostId: String, title: String) {
+        val hid = hostId.trim().lowercase()
+        val tl = title.trim().lowercase()
+        val raw = prefs.getString("suppressed_findings_json", "[]") ?: "[]"
+        val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (!(o.optString("host_id").equals(hid, true) && o.optString("title").equals(tl, true))) {
+                kept.put(o)
+            }
+        }
+        prefs.edit().putString("suppressed_findings_json", kept.toString()).apply()
+    }
+
+    var watchdogIntervalMin: Int
+        get() = prefs.getInt("watchdog_interval_min", 0)
+        set(value) = prefs.edit().putInt("watchdog_interval_min", value.coerceAtLeast(0)).apply()
+
+    var watchdogWebhookUrl: String
+        get() = prefs.getString("watchdog_webhook_url", "") ?: ""
+        set(value) = prefs.edit().putString("watchdog_webhook_url", value.trim()).apply()
 }

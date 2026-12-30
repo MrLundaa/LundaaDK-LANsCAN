@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .models import HostRecord
+from .probes_wave2 import decode_apple_model
 
 MAIL_PORTS = {25, 110, 143, 465, 587, 993, 995, 4190}
 
@@ -365,8 +366,10 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     ihsp_fw = ""
     ihsp_hw = ""
     hap_model = ""
+    apple_model = ""
     has_matter = False
     has_thread = False
+    has_proav = False
     for svc in mdns_svcs:
         st_l = str(svc.get("type", "")).lower()
         kv = svc.get("kv") or {}
@@ -398,6 +401,12 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         elif "_hap." in st_l or "_homekit" in st_l:
             if not hap_model:
                 hap_model = str(kv.get("md", "")).strip()
+        elif "_device-info" in st_l:
+            raw_am = str(kv.get("model", "")).strip()
+            if raw_am and not apple_model:
+                apple_model = decode_apple_model(raw_am)
+        elif any(k in st_l for k in ("_ndi.", "_netaudio-arc", "_dante-arc")):
+            has_proav = True
 
     # Fallback vendor inference from TLS Subject O= or Thread MeshCoP vn= when MAC/OUI is absent
     if not host.vendor:
@@ -548,11 +557,13 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     ):
         detected_cat = "voip_comm"
     elif (
-        (host.smart_device and host.smart_device.get("type") == "NUT UPS")
+        (host.smart_device and any(k in smart_type_l for k in ("nut ups", "bacnet", "knx")))
         or 3493 in open_ports
         or 502 in open_ports
+        or 102 in open_ports
+        or 44818 in open_ports
         or any(k in vendor_l for k in ("american power conversion", "apc ", "cyberpower", "eaton", "fronius", "sma solar", "solaredge", "enphase", "victron", "wallbox", "easee"))
-        or any(k in name_l for k in ("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "powerwall", "enphase", "victron"))
+        or any(k in name_l for k in ("nut ups", "modbus", "bacnet", "knx", "siemens s7", "inverter", "solar", "ev charger", "wallbox", "powerwall", "enphase", "victron"))
     ):
         detected_cat = "power_iot"
     elif kde_type in ("desktop", "laptop"):
@@ -589,15 +600,16 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
     ):
         detected_cat = "storage"
     elif (
-        any(k in smart_type_l for k in ("denon", "marantz", "sonos"))
+        has_proav
+        or any(k in smart_type_l for k in ("denon", "marantz", "sonos", "art-net"))
         or 1400 in open_ports
         or 1255 in open_ports
         or 60128 in open_ports
         or "_sonos" in mdns_types_l
         or "_heos" in mdns_types_l
         or "_spotify-connect" in mdns_types_l
-        or any(k in vendor_l for k in ("denon", "marantz", "d&m holdings", "sound united", "sonos", "bose", "yamaha", "onkyo", "pioneer", "integra", "harman", "bang & olufsen", "bluesound", "lenbrook", "wiim", "kef", "bowers"))
-        or any(k in name_l for k in ("denon", "marantz", "heos", "avr-", "avc-", "sonos", "bose", "yamaha", "onkyo", "pioneer", "soundbar", "receiver", "wiim", "bluesound"))
+        or any(k in vendor_l for k in ("denon", "marantz", "d&m holdings", "sound united", "sonos", "bose", "yamaha", "onkyo", "pioneer", "integra", "harman", "bang & olufsen", "bluesound", "lenbrook", "wiim", "kef", "bowers", "audinate", "crestron", "extron", "qsc"))
+        or any(k in name_l for k in ("denon", "marantz", "heos", "avr-", "avc-", "sonos", "bose", "yamaha", "onkyo", "pioneer", "soundbar", "receiver", "wiim", "bluesound", "dante", "art-net"))
     ):
         detected_cat = "audio_av"
     elif (
@@ -825,6 +837,30 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
             parts.append("TeamSpeak")
     if 64738 in open_ports:
         parts.append("Mumble")
+    if apple_model and apple_model.lower() not in " ".join(parts).lower():
+        parts.append(apple_model)
+    if has_proav:
+        if "_ndi." in mdns_types_l:
+            parts.append("NDI Pro Video")
+        if "_netaudio-arc" in mdns_types_l or "_dante-arc" in mdns_types_l:
+            parts.append("Dante / AES67 Pro Audio")
+    if 102 in open_ports:
+        parts.append("Siemens S7 PLC (OT)")
+    if 44818 in open_ports:
+        parts.append("EtherNet/IP CIP (OT)")
+    if 104 in open_ports or 11112 in open_ports:
+        parts.append("DICOM Medical Imaging")
+    if 5672 in open_ports or 15672 in open_ports:
+        parts.append("RabbitMQ Broker")
+    if 9092 in open_ports:
+        parts.append("Apache Kafka")
+    if 27017 in open_ports:
+        parts.append("MongoDB")
+    if host.dhcp_fingerprint and not host.os_guess:
+        host.os_guess = host.dhcp_fingerprint
+    if host.upnp_forwards:
+        ext_ports = ", ".join(f"{f.get('protocol', 'TCP')}:{f.get('external_port')}" for f in host.upnp_forwards[:3])
+        parts.append(f"WAN Forwarded ({ext_ports})")
     if 6053 in open_ports:
         parts.append("ESPHome")
     if 502 in open_ports:

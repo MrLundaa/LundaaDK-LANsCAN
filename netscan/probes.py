@@ -612,6 +612,9 @@ def discover_mdns_zeroconf(target_set: set[str], duration: float = 2.6) -> dict[
         "_steam-link._tcp.local.",
         "_oculusal_sp._tcp.local.",
         "_nvstream._tcp.local.",
+        "_ndi._tcp.local.",
+        "_netaudio-arc._udp.local.",
+        "_dante-arc._udp.local.",
     ]
 
     class _Listener(ServiceListener):

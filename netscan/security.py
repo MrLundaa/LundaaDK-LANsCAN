@@ -133,6 +133,7 @@ def evaluate_host_security(
     extra_findings: list[dict[str, Any]] | None = None,
     gateway_ip: str = "",
     known_dns_servers: set[str] | None = None,
+    suppressed_keys: set[tuple[str, str]] | None = None,
 ) -> None:
     """Evaluate all security findings, firewall posture, risk score & risk level for a host."""
     findings: list[dict[str, Any]] = []
@@ -920,7 +921,34 @@ def evaluate_host_security(
                 ),
             )
 
-    # 6) Reverse DNS mismatch warning (informational)
+    # 6) UPnP IGD Active Internet Port-Forwarding Audit
+    dangerous_wan_ports = {21, 22, 23, 135, 139, 445, 1433, 2375, 3306, 3389, 5432, 5555, 5900, 6379, 9200, 27017}
+    for fwd in (host.upnp_forwards or []):
+        if not fwd.get("enabled", True):
+            continue
+        ext_p = int(fwd.get("external_port") or 0)
+        int_p = int(fwd.get("internal_port") or ext_p)
+        proto = str(fwd.get("protocol") or "TCP").upper()
+        desc = str(fwd.get("description") or "UPnP mapping").strip()
+        is_danger = (int_p in dangerous_wan_ports or ext_p in dangerous_wan_ports)
+        add(
+            "high" if is_danger else "medium",
+            "WAN Exposure (UPnP IGD)",
+            f"Active internet port forward via UPnP ({proto} :{ext_p} → :{int_p})",
+            f"Router UPnP IGD forwards external {proto} port {ext_p} to {host.ip}:{int_p} ({desc}).",
+            int_p,
+            explanation=(
+                f"Your router's UPnP IGD table has an active port forward exposing {host.ip}:{int_p} directly to the public internet on external {proto} port {ext_p} ('{desc}')."
+            ),
+            impact=(
+                "Any device on the internet can connect directly to this internal port. Malware, games, or P2P apps often open UPnP forwards without the sysadmin knowing."
+            ),
+            recommendation=(
+                f"Confirm whether '{desc}' requires direct internet access. If not, disable UPnP IGD on your router or remove the forwarding rule."
+            ),
+        )
+
+    # 7) Reverse DNS mismatch warning (informational)
     if host.dns_mismatch:
         add(
             "info",
@@ -944,16 +972,31 @@ def evaluate_host_security(
     sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: (sev_rank.get(f["severity"], 5), f.get("port") or 0))
 
-    score = sum(sev_weight.get(f["severity"], 0) for f in findings)
+    # Apply Authorized Finding Whitelist / Suppression (keyed by (host_id, title))
+    active_findings: list[dict[str, Any]] = []
+    suppressed_list: list[dict[str, Any]] = []
+    host_ids = {x for x in ((host.mac or "").lower(), host.ip) if x}
+    if suppressed_keys:
+        for f in findings:
+            t_l = str(f.get("title") or "").strip().lower()
+            if any((hid, t_l) in suppressed_keys for hid in host_ids):
+                suppressed_list.append(f)
+            else:
+                active_findings.append(f)
+    else:
+        active_findings = findings
+
+    score = sum(sev_weight.get(f["severity"], 0) for f in active_findings)
     score = min(100, score)
 
     highest = "clean"
-    for f in findings:
+    for f in active_findings:
         s = f["severity"]
         if s in RISK_ORDER and RISK_ORDER[s] > RISK_ORDER[highest]:
             highest = s
 
-    host.security_findings = findings
+    host.security_findings = active_findings
+    host.suppressed_findings = suppressed_list
     host.risk_score = score
     host.risk_level = highest
 
@@ -1126,10 +1169,11 @@ def analyze_network_health(hosts: list[HostRecord], dns_domain: str = "") -> dic
         dnsmasq_lines.append(f"host-record={fqdn},{h.ip}")
         adguard_lines.append(f"  - domain: {fqdn}\n    answer: {h.ip}")
 
-    # 4) Duplicate MACs / Multi-IP interfaces + DHCP Servers + LLDP/CDP Switches
+    # 4) Duplicate MACs / Multi-IP interfaces + DHCP Servers + LLDP/CDP Switches + UPnP WAN Port Forwards
     by_mac: dict[str, list[HostRecord]] = {}
     dhcp_servers: list[dict[str, Any]] = []
     lldp_switches: list[dict[str, Any]] = []
+    upnp_forwards: list[dict[str, Any]] = []
     for h in online:
         if h.mac:
             by_mac.setdefault(h.mac.lower(), []).append(h)
@@ -1137,6 +1181,8 @@ def analyze_network_health(hosts: list[HostRecord], dns_domain: str = "") -> dic
             dhcp_servers.append(h.dhcp_server_info)
         for l_it in h.lldp_info:
             lldp_switches.append({"host_ip": h.ip, "host_name": h.display_name(), **l_it})
+        for fwd in h.upnp_forwards:
+            upnp_forwards.append({"host_ip": h.ip, "host_name": h.display_name(), **fwd})
     dup_macs = [
         {"mac": mac, "vendor": hs[0].vendor, "ips": [x.ip for x in hs], "names": [x.display_name() for x in hs]}
         for mac, hs in by_mac.items()
@@ -1153,6 +1199,7 @@ def analyze_network_health(hosts: list[HostRecord], dns_domain: str = "") -> dic
         "dup_macs": dup_macs,
         "dhcp_servers": dhcp_servers,
         "lldp_switches": lldp_switches,
+        "upnp_forwards": upnp_forwards,
         "dns_domain": domain,
         "dns_fix_hosts": "\n".join(hosts_lines),
         "dns_fix_dnsmasq": "\n".join(dnsmasq_lines),

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -260,6 +262,46 @@ internal fun SettingsAndSupportScreen(
                         Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Share")
+                    }
+                }
+            }
+        }
+
+        // Continuous Wi-Fi Watchdog & Push Webhook Alerts
+        Card(Modifier.fillMaxWidth()) {
+            var whInput by remember(state.watchdogWebhookUrl) { mutableStateOf(state.watchdogWebhookUrl) }
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.NotificationsActive, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Wi-Fi Watchdog & Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "Periodically scans your Wi-Fi network in the background and alerts you when new unknown devices or high-risk findings appear.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h").forEach { (mins, lbl) ->
+                        FilterChip(
+                            selected = state.watchdogIntervalMin == mins,
+                            onClick = { vm.setWatchdogConfig(mins, whInput) },
+                            label = { Text(lbl, fontSize = 11.5.sp) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = whInput,
+                    onValueChange = { whInput = it },
+                    label = { Text("Webhook URL (Discord / Slack / ntfy / Gotify)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.setWatchdogConfig(state.watchdogIntervalMin, whInput) }) {
+                        Text("Save Webhook")
+                    }
+                    OutlinedButton(onClick = { vm.testWatchdogWebhook(whInput) }) {
+                        Text("Send Test")
                     }
                 }
             }

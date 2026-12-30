@@ -7,6 +7,28 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.0.0] - 2026-12-30
+
+### Major Release — Complete Sysadmin Network Discovery, Security, Topology & Watchdog Suite (Desktop & Android)
+
+#### Added — Universal Device & Protocol Expansion (Desktop & Android Parity)
+- **Enterprise Server BMC / Out-of-Band Management & NAS:**
+  - Added read-only **IPMI (`UDP 623`)** RMCP/ASF Presence Ping and **DMTF Redfish (`/redfish/v1`)** probing for Dell iDRAC, HPE iLO, Supermicro IPMI, and Lenovo XCC.
+  - Added **Synology Finder (`UDP 9999`)** and **QNAP Qfinder (`UDP 8097`)** broadcast discovery.
+- **Smart Home, Consumer IoT, AI & Apple Hardware Decoding:**
+  - Added **TP-Link Kasa/Tapo (`UDP 9999` XOR cipher)**, **LIFX (`UDP 56700`)**, **Yeelight (`UDP 1982`)**, **Shelly Gen1/2/3 (`/shelly`)**, **WLED (`/json/info`)**, **Philips Hue (`/api/0/config`)**, and **Ollama AI (`:11434/api/tags` — lists loaded LLMs)**.
+  - Added **Apple Hardware Model ID Decoder** (`_device-info._tcp` `model=`) translating raw IDs (`Mac15,6`, `AppleTV14,1`, `AudioAccessory5,1`, etc.) to human-readable Mac / Apple TV / HomePod / iPhone / iPad / Vision Pro models.
+- **Industrial OT, Pro AV, Medical & Enterprise Security Probes:**
+  - Added **BACnet/IP (`UDP 47808`)**, **KNXnet/IP (`UDP 3671`)**, **Siemens S7 (`TCP 102`)**, **EtherNet/IP CIP (`TCP 44818`)**, **Art-Net DMX (`UDP 6454`)**, **NDI Video (`_ndi._tcp`)**, **Dante / AES67 Audio (`_netaudio-arc._udp` / `_dante-arc._udp`)**, **DICOM Medical Imaging (`TCP 104 / 11112`)**, **RabbitMQ (`5672 / 15672`)**, and **Apache Kafka (`9092`)**.
+  - Added critical read-only security probes for **Unauthenticated MongoDB (`TCP 27017`)** and **Cisco Smart Install (`TCP 4786` — CVE-2018-0171)** while strictly keeping raw printer spooler ports (`515`, `9100–9107`) excluded.
+
+#### Added — Flagship Sysadmin Capabilities (Desktop & Android)
+- **UPnP IGD Internet Port-Forwarding Auditor:** Queries the router's UPnP `InternetGatewayDevice` (`WANIPConnection` / `WANPPPConnection`) to expose every active **WAN → LAN port forward**, flags exposed hosts (`HIGH` for RDP/SSH/SMB/DB, `MEDIUM` otherwise), and displays a dedicated **UPnP WAN Forwards** view in Health & Security.
+- **Interactive Visual Network Topology Map:** Zoomable, pannable, click/tap-to-inspect hierarchical LAN graph (`Internet / WAN → Primary Gateway → Managed Switches/APs & Shadow NAT Routers → Clients`) with risk halos, UPnP WAN-forward links, and PNG export (Desktop).
+- **Authorized Finding Whitelist / Suppression:** One-click **"✓ Authorize / Suppress"** and **"Restore"** on any security finding (persisted per host MAC/IP) so intentional lab equipment (sandbox routers, game servers, internal certs) stays clean while unexpected threats stand out immediately.
+- **Continuous Watchdog Mode & Push Webhook Alerts:** Desktop tray + **Discord / Slack / ntfy.sh / Gotify / generic JSON webhook** alerts (with built-in Test Alert), plus zero-dependency Android Wi-Fi-only `JobScheduler` periodic Watchdog monitoring (`15m / 30m / 1h / 3h`) with local notifications and webhook pushes.
+- **Passive DHCP Option 12 / 55 / 60 Fingerprinting (Desktop Privileged Mode):** Passively sniffs DHCP client Discover/Request options during the Layer-2 capture window to identify OS & device families with zero transmitted packets.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added (Universal Managed-Switch Discovery Engine Across All Vendors)

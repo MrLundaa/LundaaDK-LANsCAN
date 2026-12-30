@@ -22,7 +22,8 @@ object HostClassifier {
         h: HostRecord,
         extraFindings: List<SecurityFinding> = emptyList(),
         gatewayIp: String = "",
-        knownDnsServers: Set<String> = emptySet()
+        knownDnsServers: Set<String> = emptySet(),
+        suppressedKeys: Set<Pair<String, String>> = emptySet()
     ): HostRecord {
         val tags = mutableListOf<DiscoveryTag>()
         val allPtrs = h.ptr.values.flatten().distinct()
@@ -199,6 +200,8 @@ object HostClassifier {
         val ihspFw = (h.mdnsTxt["ihsp_sv"] ?: h.mdnsTxt["ihsh_version"] ?: h.mdnsTxt["sv"] ?: h.mdnsTxt["version"]).orEmpty().trim()
         val ihspHw = (h.mdnsTxt["ihsh_hwrev"] ?: h.mdnsTxt["hwrev"]).orEmpty().trim()
         val hapModel = h.mdnsTxt["hap_md"].orEmpty().trim()
+        val appleModel = Wave2Probes.decodeAppleModel(h.mdnsTxt["apple_model"].orEmpty())
+        val hasProAv = listOf("_ndi.", "_netaudio-arc", "_dante-arc").any { it in h.mdnsServices.joinToString(" ").lowercase() }
         val genericCaOrgs = listOf("let's encrypt", "digicert", "zerossl", "sectigo", "globalsign", "cloudflare", "google trust", "internet widgits", "default company", "someorganization")
         val tlsVendorFallback = h.services.mapNotNull { it.tls?.organization?.trim()?.trim('"') }
             .firstOrNull { org -> org.isNotBlank() && genericCaOrgs.none { it in org.lowercase() } }
@@ -331,8 +334,8 @@ object HostClassifier {
                 listOf("printer", "laserjet", "officejet", "brother", "epson", "canon", "xerox", "kyocera", "cups").any { it in blob } -> DeviceCategory.PRINTER
             5060 in openPorts ||
                 listOf("yealink", "polycom", "grandstream", "freepbx", "asterisk", "voip", "sip phone", "intercom").any { it in blob } -> DeviceCategory.VOIP_COMM
-            3493 in openPorts || 502 in openPorts ||
-                listOf("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
+            3493 in openPorts || 502 in openPorts || 102 in openPorts || 44818 in openPorts ||
+                listOf("nut ups", "modbus", "bacnet", "knx", "siemens s7", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
             kdeType in setOf("desktop", "laptop") -> DeviceCategory.WORKSTATION
             kdeType in setOf("phone", "tablet") -> DeviceCategory.MOBILE
             isGateway || isStealthWanRouterPre || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
@@ -347,9 +350,9 @@ object HostClassifier {
             (3260 in openPorts && 26000 !in openPorts) ||
                 listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor", "terramaster", "openmediavault").any { it in blob } ||
                 hasWord(blob, "nas") -> DeviceCategory.STORAGE
-            isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
+            hasProAv || isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
                 "_sonos" in mdnsL || "_heos" in mdnsL || "_spotify-connect" in mdnsL ||
-                listOf("sonos", "bose", "soundbar", "bang & olufsen", "wiim", "bluesound", "kef", "bowers").any { it in blob } -> DeviceCategory.AUDIO_AV
+                listOf("sonos", "bose", "soundbar", "bang & olufsen", "wiim", "bluesound", "kef", "bowers", "dante", "art-net", "audinate", "crestron", "extron").any { it in blob } -> DeviceCategory.AUDIO_AV
             listOf("nintendo", "sony interactive", "valve", "oculus", "meta platforms technologies", "pico interactive", "analogue").any { it in vendorL } ||
                 listOf("_steam-link", "_oculusal_sp").any { it in mdnsL } ||
                 listOf(
@@ -430,6 +433,21 @@ object HostClassifier {
             if (hasThread) add(if (threadTv.isNotBlank()) "Thread $threadTv Border Router" else "Thread Border Router")
             if (hasMatter) add(if (hasThread || isDirigera) "Matter Hub / Bridge" else "Matter Device")
             if (hapModel.isNotBlank() && none { hapModel.lowercase() in it.lowercase() }) add("HomeKit: $hapModel")
+            if (appleModel.isNotBlank() && none { appleModel.lowercase() in it.lowercase() }) add(appleModel)
+            if (hasProAv) {
+                if ("_ndi." in mdnsL) add("NDI Pro Video")
+                if ("_netaudio-arc" in mdnsL || "_dante-arc" in mdnsL) add("Dante / AES67 Pro Audio")
+            }
+            if (102 in openPorts) add("Siemens S7 PLC (OT)")
+            if (44818 in openPorts) add("EtherNet/IP CIP (OT)")
+            if (104 in openPorts || 11112 in openPorts) add("DICOM Medical Imaging")
+            if (5672 in openPorts || 15672 in openPorts) add("RabbitMQ Broker")
+            if (9092 in openPorts) add("Apache Kafka")
+            if (27017 in openPorts) add("MongoDB")
+            if (h.upnpForwards.isNotEmpty()) {
+                val fwds = h.upnpForwards.take(3).joinToString(", ") { "${it.protocol}:${it.externalPort}" }
+                add("WAN Forwarded ($fwds)")
+            }
             if (kdeType.isNotBlank()) {
                 val extra = if (kdeName.isNotBlank() && kdeName.lowercase() !in bestName.lowercase()) ": $kdeName" else ""
                 add("KDE Connect (${kdeType.replaceFirstChar { it.uppercase() }}$extra)")
@@ -897,9 +915,40 @@ object HostClassifier {
                 }
             }
         }
-        val sortedFindings = findings.distinctBy { it.title to it.port }.sortedByDescending { it.severity.order }
-        val maxRisk = sortedFindings.maxByOrNull { it.severity.order }?.severity ?: RiskLevel.CLEAN
-        val score = sortedFindings.fold(0) { acc, finding ->
+        // UPnP IGD Active Internet Port-Forwarding Audit
+        val dangerousWanPorts = setOf(21, 22, 23, 135, 139, 445, 1433, 2375, 3306, 3389, 5432, 5555, 5900, 6379, 9200, 27017)
+        for (fwd in h.upnpForwards) {
+            if (!fwd.enabled) continue
+            val isDanger = fwd.internalPort in dangerousWanPorts || fwd.externalPort in dangerousWanPorts
+            val desc = fwd.description.ifBlank { "UPnP mapping" }
+            findings.add(
+                SecurityFinding(
+                    severity = if (isDanger) RiskLevel.HIGH else RiskLevel.MEDIUM,
+                    category = "WAN Exposure (UPnP IGD)",
+                    title = "Active internet port forward via UPnP (${fwd.protocol} :${fwd.externalPort} → :${fwd.internalPort})",
+                    detail = "Router UPnP IGD forwards external ${fwd.protocol} port ${fwd.externalPort} to ${h.ip}:${fwd.internalPort} ($desc).",
+                    port = fwd.internalPort,
+                    explanation = "Your router's UPnP IGD table has an active port forward exposing ${h.ip}:${fwd.internalPort} directly to the public internet on external ${fwd.protocol} port ${fwd.externalPort} ('$desc').",
+                    impact = "Any host on the internet can reach this internal port directly. Games, P2P apps, or malware frequently create UPnP forwards without admin approval.",
+                    recommendation = "Confirm whether '$desc' needs public internet exposure. Otherwise disable UPnP IGD on your router or remove the forwarding rule."
+                )
+            )
+        }
+
+        val sortedAll = findings.distinctBy { it.title to it.port }.sortedByDescending { it.severity.order }
+        val hostIds = setOfNotNull(h.mac.lowercase().takeIf { it.isNotBlank() }, h.ip.takeIf { it.isNotBlank() })
+        val activeFindings = mutableListOf<SecurityFinding>()
+        val suppressedList = mutableListOf<SecurityFinding>()
+        if (suppressedKeys.isNotEmpty()) {
+            for (f in sortedAll) {
+                val tl = f.title.trim().lowercase()
+                if (hostIds.any { hid -> (hid to tl) in suppressedKeys }) suppressedList.add(f) else activeFindings.add(f)
+            }
+        } else {
+            activeFindings.addAll(sortedAll)
+        }
+        val maxRisk = activeFindings.maxByOrNull { it.severity.order }?.severity ?: RiskLevel.CLEAN
+        val score = activeFindings.fold(0) { acc, finding ->
             acc + when (finding.severity) {
                 RiskLevel.CRITICAL -> 40
                 RiskLevel.HIGH -> 22
@@ -917,7 +966,8 @@ object HostClassifier {
             osGuess = osGuess,
             discoveryTags = tags.distinct(),
             dnsMismatch = dnsMismatch,
-            securityFindings = sortedFindings,
+            securityFindings = activeFindings,
+            suppressedFindings = suppressedList,
             riskLevel = maxRisk,
             riskScore = score
         )

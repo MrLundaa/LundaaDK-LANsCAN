@@ -200,6 +200,27 @@ class HealthDashboardWidget(QWidget):
         dns_lay.addWidget(dns_split)
 
         self.tabs.addTab(dns_tab, "DNS Health && Fixes")
+
+        # Tab 4: UPnP IGD Internet Port Forwards
+        upnp_tab = QWidget()
+        up_lay = QVBoxLayout(upnp_tab)
+        up_lay.addWidget(QLabel(
+            "<small>Active <b>WAN → LAN port forwards</b> discovered via your router's UPnP InternetGatewayDevice (IGD) table. "
+            "Double-click any row to inspect the target internal host.</small>"
+        ))
+        self.upnp_table = QTableWidget(0, 6)
+        self.upnp_table.setHorizontalHeaderLabels(["Protocol", "External Port", "Internal IP", "Host", "Internal Port", "Description"])
+        self.upnp_table.verticalHeader().setVisible(False)
+        self.upnp_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.upnp_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.upnp_table.setAlternatingRowColors(True)
+        uh = self.upnp_table.horizontalHeader()
+        for c in range(5):
+            uh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        uh.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.upnp_table.doubleClicked.connect(lambda idx: self._jump_from_table(self.upnp_table, idx.row(), 2))
+        up_lay.addWidget(self.upnp_table)
+        self.tabs.addTab(upnp_tab, "UPnP WAN Forwards (0)")
         root.addWidget(self.tabs, 1)
 
     @staticmethod
@@ -293,6 +314,25 @@ class HealthDashboardWidget(QWidget):
                 exp_it.setForeground(QColor("#f59e0b"))
             self.certs_table.setItem(r, 7, exp_it)
         self.tabs.setTabText(1, f"TLS Certificates ({len(certs)})")
+
+        # Populate UPnP WAN Port Forwards tab
+        fwds = health.get("upnp_forwards", [])
+        self.upnp_table.setRowCount(len(fwds))
+        for r, fw in enumerate(fwds):
+            p_it = QTableWidgetItem(str(fw.get("protocol", "TCP")))
+            ext_it = QTableWidgetItem(str(fw.get("external_port", "")))
+            ip_it = QTableWidgetItem(str(fw.get("internal_client") or fw.get("host_ip", "")))
+            ip_it.setData(Qt.ItemDataRole.UserRole, str(fw.get("internal_client") or fw.get("host_ip", "")))
+            nm_it = QTableWidgetItem(str(fw.get("host_name", "")))
+            int_it = QTableWidgetItem(str(fw.get("internal_port", "")))
+            desc_it = QTableWidgetItem(str(fw.get("description", "") or "UPnP mapping"))
+            self.upnp_table.setItem(r, 0, p_it)
+            self.upnp_table.setItem(r, 1, ext_it)
+            self.upnp_table.setItem(r, 2, ip_it)
+            self.upnp_table.setItem(r, 3, nm_it)
+            self.upnp_table.setItem(r, 4, int_it)
+            self.upnp_table.setItem(r, 5, desc_it)
+        self.tabs.setTabText(3, f"UPnP WAN Forwards ({len(fwds)})")
 
         # 3) Populate Firewall & OS Posture
         online = [h for h in hosts if h.diff_status != "offline"]

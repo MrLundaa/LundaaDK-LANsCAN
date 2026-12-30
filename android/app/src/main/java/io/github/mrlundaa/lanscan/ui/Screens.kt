@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NetworkPing
@@ -131,6 +132,7 @@ fun LanScanApp(vm: MainViewModel) {
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Settings
     var preferredDetailTab by remember { mutableIntStateOf(0) }
+    var showTopology by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val appScope = rememberCoroutineScope()
@@ -241,10 +243,31 @@ fun LanScanApp(vm: MainViewModel) {
                     onWol = { vm.sendWakeOnLan(it) },
                     onSaveNotes = { h, l, n, ov -> vm.saveHostNotes(h, l, n, ov) },
                     onSetCategory = { h, ov -> vm.setHostCategory(h, ov) },
-                    onCreateCustomCategory = { name, col -> vm.addCustomCategory(name, col) }
+                    onCreateCustomCategory = { name, col -> vm.addCustomCategory(name, col) },
+                    onToggleSuppressFinding = { h, title, sup -> vm.toggleSuppressFinding(h, title, sup) }
                 )
             }
         }
+        return
+    }
+
+    // Interactive Network Topology Map full-screen overlay
+    if (showTopology) {
+        val palette = LocalLanScanPalette.current
+        BackHandler { showTopology = false }
+        TopologyScreen(
+            hosts = state.hosts,
+            gatewayIp = state.env?.gatewayIp.orEmpty(),
+            categoryColorOf = { h ->
+                palette.categoryColorForKey(h.effectiveCategoryKey(state.validCustomIds()), state.customCategories)
+            },
+            onSelectHost = { h ->
+                showTopology = false
+                preferredDetailTab = 0
+                vm.selectHost(h.ip)
+            },
+            onClose = { showTopology = false }
+        )
         return
     }
 
@@ -320,6 +343,9 @@ fun LanScanApp(vm: MainViewModel) {
                         )
                     }
                     if (state.hosts.isNotEmpty()) {
+                        IconButton(onClick = { showTopology = true }) {
+                            Icon(Icons.Default.Hub, contentDescription = "Topology Map")
+                        }
                         IconButton(onClick = { shareText(context, "LANsCAN Report", vm.exportMarkdown()) }) {
                             Icon(Icons.Default.Share, contentDescription = "Share Report")
                         }

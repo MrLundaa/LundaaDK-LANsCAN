@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.mrlundaa.lanscan"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1100
-        versionName = "0.11.0"
+        versionCode = 10000
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

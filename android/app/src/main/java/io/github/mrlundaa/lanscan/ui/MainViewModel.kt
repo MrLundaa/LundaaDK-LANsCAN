@@ -5,11 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.data.AppPreferences
+import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.UpdateInfo
+import io.github.mrlundaa.lanscan.engine.WatchdogJobService
 import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
 import io.github.mrlundaa.lanscan.model.CustomCategory
@@ -62,6 +64,8 @@ data class MainUiState(
     val availableUpdate: UpdateInfo? = null,
     val updateBannerDismissed: Boolean = false,
     val disclaimerAccepted: Boolean = true,
+    val watchdogIntervalMin: Int = 0,
+    val watchdogWebhookUrl: String = "",
     val errorMessage: String? = null,
     val toastMessage: String? = null
 ) {
@@ -129,6 +133,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             subtleRowTint = prefs.subtleRowTint,
             autoCheckUpdates = prefs.autoCheckUpdates,
             disclaimerAccepted = prefs.disclaimerAcceptedVersion >= 1,
+            watchdogIntervalMin = prefs.watchdogIntervalMin,
+            watchdogWebhookUrl = prefs.watchdogWebhookUrl,
             customCategories = prefs.getCustomCategories(),
             rememberedNetworks = prefs.getRememberedNetworks()
         )
@@ -203,6 +209,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun acceptDisclaimer() {
         prefs.disclaimerAcceptedVersion = 1
         _state.update { it.copy(disclaimerAccepted = true) }
+    }
+
+    fun setWatchdogConfig(intervalMin: Int, webhookUrl: String) {
+        val cleanInterval = intervalMin.coerceAtLeast(0)
+        val cleanUrl = webhookUrl.trim()
+        prefs.watchdogIntervalMin = cleanInterval
+        prefs.watchdogWebhookUrl = cleanUrl
+        WatchdogJobService.schedule(getApplication(), cleanInterval)
+        _state.update {
+            it.copy(
+                watchdogIntervalMin = cleanInterval,
+                watchdogWebhookUrl = cleanUrl,
+                toastMessage = if (cleanInterval > 0) "Wi-Fi Watchdog active (every ${cleanInterval}m)" else "Wi-Fi Watchdog disabled"
+            )
+        }
+    }
+
+    fun testWatchdogWebhook(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) {
+            _state.update { it.copy(toastMessage = "Enter a webhook URL first") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = WatchdogJobService.sendWebhookAlert(
+                clean,
+                "LANsCAN Android Watchdog — Test Alert",
+                listOf("Webhook alerts are configured and working cleanly!"),
+                severity = "medium"
+            )
+            _state.update {
+                it.copy(toastMessage = if (ok) "Test alert delivered ($msg)" else "Webhook failed: $msg")
+            }
+        }
+    }
+
+    fun toggleSuppressFinding(host: HostRecord, title: String, suppress: Boolean) {
+        val hostId = (host.mac.ifBlank { host.ip }).trim().lowercase()
+        if (suppress) prefs.suppressFinding(hostId, title) else prefs.unsuppressFinding(hostId, title)
+        val supKeys = prefs.getSuppressedFindingKeys()
+        val gw = _state.value.env?.gatewayIp.orEmpty()
+        val dnsSet = _state.value.env?.dnsServers.orEmpty().toSet()
+        _state.update { st ->
+            val updated = st.hosts.map { h ->
+                if (h.ip == host.ip) {
+                    HostClassifier.enrich(
+                        h,
+                        extraFindings = h.securityFindings + h.suppressedFindings,
+                        gatewayIp = gw,
+                        knownDnsServers = dnsSet,
+                        suppressedKeys = supKeys
+                    )
+                } else h
+            }
+            st.copy(
+                hosts = updated,
+                toastMessage = if (suppress) "Authorized & suppressed finding on ${host.ip}" else "Restored finding on ${host.ip}"
+            )
+        }
     }
 
     fun acceptCurrentAsBaseline() {
@@ -637,10 +702,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             prefs.getAnnotation("ip:${h.ip}")
         }
-        return h.copy(
+        val base = h.copy(
             customLabel = ann.label,
             notes = ann.notes,
             categoryOverride = ann.categoryOverride
         )
+        val supKeys = prefs.getSuppressedFindingKeys()
+        return if (supKeys.isNotEmpty() && (base.securityFindings.isNotEmpty() || base.suppressedFindings.isNotEmpty())) {
+            val gw = _state.value.env?.gatewayIp.orEmpty()
+            val dnsSet = _state.value.env?.dnsServers.orEmpty().toSet()
+            HostClassifier.enrich(
+                base,
+                extraFindings = base.securityFindings + base.suppressedFindings,
+                gatewayIp = gw,
+                knownDnsServers = dnsSet,
+                suppressedKeys = supKeys
+            )
+        } else {
+            base
+        }
     }
 }

@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl
@@ -42,8 +43,10 @@ from .. import __app_name__, __author__, __author_url__, __copyright__, __licens
 from ..exporters import export_csv, export_json, export_markdown
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
+from ..security import evaluate_host_security
 from ..storage import StorageManager
 from ..tools import send_desktop_notification, send_wake_on_lan
+from ..watchdog import evaluate_watchdog_alerts, send_webhook_alert
 from .color_utils import (
     AccentIPDelegate,
     CategoryPillDelegate,
@@ -57,6 +60,7 @@ from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
+from .topology_dialog import TopologyDialog
 from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
 
 
@@ -404,6 +408,8 @@ class MainWindow(QMainWindow):
         watch_menu = QMenu(self.watch_btn)
         for mins, lbl in ((0, "Off"), (2, "Every 2 min"), (5, "Every 5 min"), (15, "Every 15 min"), (30, "Every 30 min")):
             watch_menu.addAction(lbl, lambda _=False, m=mins: self._set_watch_interval(m))
+        watch_menu.addSeparator()
+        watch_menu.addAction("Configure Webhook Alerts (Discord / Slack / ntfy)...", self._on_configure_webhook)
         self.watch_btn.setMenu(watch_menu)
         top_bar.addWidget(self.watch_btn)
 
@@ -411,6 +417,11 @@ class MainWindow(QMainWindow):
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setFrameShadow(QFrame.Shadow.Sunken)
         top_bar.addWidget(sep)
+
+        self.topo_btn = QPushButton("Topology Map")
+        self.topo_btn.setToolTip("Open interactive visual LAN topology map (Gateway -> Switches/APs & Shadow Routers -> Clients)")
+        self.topo_btn.clicked.connect(self._on_open_topology)
+        top_bar.addWidget(self.topo_btn)
 
         self.colors_btn = QPushButton("Colors")
         self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
@@ -691,6 +702,7 @@ class MainWindow(QMainWindow):
         self.detail_panel.annotation_saved.connect(self._on_annotation_saved)
         self.detail_panel.category_quick_changed.connect(self._on_quick_category_change)
         self.detail_panel.manage_categories_requested.connect(lambda: self._on_open_colors(start_tab=1))
+        self.detail_panel.finding_suppressed_changed.connect(self._on_finding_suppressed_changed)
         splitter.addWidget(self.detail_panel)
 
         splitter.setSizes([1080, 380])
@@ -954,6 +966,16 @@ class MainWindow(QMainWindow):
         dns_srvs = info.dns_servers if info else []
         target = self.target_edit.text().strip()
         gw = info.gateway if info else ""
+        suppressed = self.storage.get_suppressed_finding_keys()
+        if suppressed:
+            for h in hosts:
+                evaluate_host_security(
+                    h,
+                    extra_findings=list(h.security_findings) + list(h.suppressed_findings),
+                    gateway_ip=gw,
+                    known_dns_servers=set(dns_srvs),
+                    suppressed_keys=suppressed,
+                )
 
         prev_baseline = self.baseline_hosts
         snap_id = self.storage.save_scan_snapshot(
@@ -1763,6 +1785,87 @@ class MainWindow(QMainWindow):
                 notified = False
         if not notified:
             send_desktop_notification(title, body)
+
+        wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
+        if wh_url:
+            wd_alerts = evaluate_watchdog_alerts(hosts, self.baseline_hosts)
+            lines = [f"• {a['title']} ({a['detail']})" for a in wd_alerts[:12]] or [body]
+            sev = "critical" if any(a["severity"] == "critical" for a in wd_alerts) else "high"
+            threading.Thread(
+                target=send_webhook_alert,
+                args=(wh_url, title, lines, sev),
+                daemon=True,
+            ).start()
+
+    def _on_open_topology(self) -> None:
+        if not self.hosts:
+            QMessageBox.information(self, "Topology Map", "Run a LAN scan first to populate the interactive topology map.")
+            return
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
+        cat_colors = self.storage.get_colors().get("categories", {})
+        dlg = TopologyDialog(
+            hosts=self.hosts,
+            gateway_ip=gw,
+            category_colors=cat_colors,
+            on_select_host=lambda ip: self._reselect_ip(ip),
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_configure_webhook(self) -> None:
+        cfg = self.storage.get_watchdog_config()
+        url, ok = QInputDialog.getText(
+            self,
+            "Watchdog Webhook Alerts",
+            "Webhook URL (Discord, Slack, ntfy.sh, Gotify, or generic JSON POST).\nLeave blank to disable webhook pushes:",
+            text=cfg.get("webhook_url", ""),
+        )
+        if not ok:
+            return
+        clean_url = url.strip()
+        self.storage.set_watchdog_config(cfg.get("interval_min", 0), clean_url, cfg.get("desktop_notify", True))
+        if clean_url:
+            res = QMessageBox.question(
+                self,
+                "Test Webhook",
+                "Webhook URL saved. Send a test Watchdog notification right now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if res == QMessageBox.StandardButton.Yes:
+                ok_send, msg = send_webhook_alert(
+                    clean_url,
+                    "LANsCAN Watchdog — Test Alert",
+                    ["Webhook alerts are configured and working cleanly!"],
+                    severity="medium",
+                )
+                if ok_send:
+                    QMessageBox.information(self, "Webhook Test", f"Test alert delivered ({msg}).")
+                else:
+                    QMessageBox.warning(self, "Webhook Test Failed", f"Could not deliver test alert:\n{msg}")
+        else:
+            self.status_bar.showMessage("Watchdog webhook alerts disabled.", 3000)
+
+    def _on_finding_suppressed_changed(self, host: HostRecord, title: str, suppress: bool) -> None:
+        host_id = (host.mac or host.ip).strip().lower()
+        if suppress:
+            self.storage.suppress_finding(host_id, title)
+            self.status_bar.showMessage(f"Authorized & suppressed finding on {host.ip}: {title}", 4000)
+        else:
+            self.storage.unsuppress_finding(host_id, title)
+            self.status_bar.showMessage(f"Restored finding on {host.ip}: {title}", 4000)
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
+        dns_srvs = set(info.dns_servers) if info else set()
+        evaluate_host_security(
+            host,
+            extra_findings=list(host.security_findings) + list(host.suppressed_findings),
+            gateway_ip=gw,
+            known_dns_servers=dns_srvs,
+            suppressed_keys=self.storage.get_suppressed_finding_keys(),
+        )
+        self._refresh_all_views()
+        self.detail_panel.set_host(host)
 
     def _run_in_terminal(self, cmd: list[str]) -> None:
         if sys.platform == "win32":

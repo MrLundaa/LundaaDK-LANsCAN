@@ -35,18 +35,18 @@ class LanScanner(private val context: Context) {
     companion object {
         // Full Desktop-parity curated homelab + enterprise + mail + smart-home + game ports (~185 ports; excludes 515 & 9100-9107!)
         val CURATED_PORTS = listOf(
-            21, 22, 23, 25, 53, 80, 81, 88, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
+            21, 22, 23, 25, 53, 80, 81, 88, 102, 104, 110, 111, 135, 139, 143, 161, 179, 389, 443, 445, 465,
             502, 548, 554, 587, 631, 636, 873, 902, 993, 995, 1080, 1255, 1400, 1433, 1521, 1880, 1883,
             2022, 2049, 2222, 2283, 2323, 2342, 2375, 2376, 2379, 3000, 3001, 3002, 3128, 3260, 3306, 3333, 3389,
-            3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 5000, 5001, 5055, 5060, 51821, 5357,
+            3478, 3493, 3689, 4000, 4190, 4222, 4443, 4444, 4533, 4786, 5000, 5001, 5055, 5060, 51821, 5357,
             5432, 5540, 5555, 5601, 5672, 5800, 5900, 5984, 5985, 5986, 6053, 6080, 6379, 6443, 6466, 6467,
             6667, 6680, 6697, 6767, 6789, 7000, 7080, 7100, 7125, 7443, 7447, 7474, 7547, 7575, 7687, 7777, 7878,
             8000, 8001, 8002, 8006, 8007, 8008, 8009, 8010, 8060, 8080, 8081, 8082, 8083, 8086, 8088,
             8090, 8095, 8096, 8112, 8118, 8123, 8181, 8188, 8200, 8212, 8291, 8384, 8443, 8529, 8554, 8686, 8728,
             8840, 8880, 8883, 8888, 8920, 8989, 9000, 9001, 9002, 9042, 9050, 9051, 9080, 9090, 9091, 9092, 9117,
-            9200, 9443, 9696, 9999, 10000, 10001, 10011, 10022, 10080, 10250, 11211, 11434, 14444, 15672,
+            9200, 9443, 9696, 9999, 10000, 10001, 10011, 10022, 10080, 10250, 11112, 11211, 11434, 14444, 15672,
             16000, 16509, 19999, 21115, 21116, 25565, 25566, 25575, 26000, 27015, 27016, 27017, 27018, 27019, 27020,
-            28016, 28082, 30033, 30120, 30814, 32400, 32469, 34197, 37777, 49152, 50000, 50050, 60128, 62078, 64738
+            28016, 28082, 30033, 30120, 30814, 32400, 32469, 34197, 37777, 44818, 49152, 50000, 50050, 60128, 62078, 64738
         )
         private val TLS_LIKELY = setOf(443, 636, 4443, 5001, 5986, 6443, 7443, 8006, 8007, 8443, 8883, 8920, 9090, 9443, 10250)
         private val TLS_BANNER = setOf(465, 993, 995)
@@ -111,6 +111,8 @@ class LanScanner(private val context: Context) {
                 val fMiio = async { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) }
                 val fConsoles = async { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) }
                 val fSwitches = async { ProtocolProbes.discoverManagedSwitches(emptyTargetSetForLarge, subnetBcast) }
+                val fWave2 = async { Wave2Probes.discoverIotAndOtWave2(emptyTargetSetForLarge, subnetBcast) }
+                val fUpnpFwd = async { Wave2Probes.auditUpnpPortForwards(gatewayIp) }
                 PassiveDiscoveryBundle(
                     mdns = fMdns.await().filterKeys(targetFilter),
                     ssdp = fSsdp.await().filterKeys(targetFilter),
@@ -120,7 +122,9 @@ class LanScanner(private val context: Context) {
                     roomba = fRoomba.await().filterKeys(targetFilter),
                     miio = fMiio.await().filterKeys(targetFilter),
                     consoles = fConsoles.await().filterKeys(targetFilter),
-                    switches = fSwitches.await().filterKeys(targetFilter)
+                    switches = fSwitches.await().filterKeys(targetFilter),
+                    wave2 = fWave2.await().filterKeys(targetFilter),
+                    upnpForwards = fUpnpFwd.await()
                 )
             }
 
@@ -138,6 +142,7 @@ class LanScanner(private val context: Context) {
                 addAll(passiveResults.miio.keys)
                 addAll(passiveResults.consoles.keys)
                 addAll(passiveResults.switches.keys)
+                addAll(passiveResults.wave2.keys)
                 addAll(arpMap.keys.filter(targetFilter))
             }
             for (pip in passiveIps) {
@@ -154,6 +159,7 @@ class LanScanner(private val context: Context) {
                         pip in passiveResults.miio -> "miio"
                         pip in passiveResults.consoles -> "console"
                         pip in passiveResults.switches -> "nsdp"
+                        pip in passiveResults.wave2 -> "wave2"
                         else -> "arp"
                     }
                     hostMap[pip] = HostRecord(ip = pip, aliveProbe = true, probeMethod = src)
@@ -373,6 +379,8 @@ class LanScanner(private val context: Context) {
                 val miioDesc = passiveResults.miio[r.ip].orEmpty()
                 val consoleRes = passiveResults.consoles[r.ip]
                 val switchRes = passiveResults.switches[r.ip]
+                val wave2Res = passiveResults.wave2[r.ip]
+                val hostUpnpFwds = passiveResults.upnpForwards.filter { it.internalClient == r.ip }
                 val mdHosts = buildList {
                     md?.hostnames?.forEach { if (it.isNotBlank()) add(it) }
                     if (r.mdnsPtr.isNotBlank() && r.mdnsPtr !in this) add(r.mdnsPtr)
@@ -383,6 +391,7 @@ class LanScanner(private val context: Context) {
                     h.mac,
                     u?.mac.orEmpty(),
                     switchRes?.mac.orEmpty(),
+                    wave2Res?.mac.orEmpty(),
                     r.cast?.mac.orEmpty(),
                     rm?.mac.orEmpty(),
                     r.nbMac,
@@ -404,6 +413,7 @@ class LanScanner(private val context: Context) {
                 val inferredVendor = when {
                     switchRes != null && switchRes.vendor.isNotBlank() -> switchRes.vendor
                     consoleRes != null && consoleRes.vendor.isNotBlank() -> consoleRes.vendor
+                    wave2Res != null && wave2Res.vendor.isNotBlank() -> wave2Res.vendor
                     castModelRaw.startsWith("Google ", true) || castModelRaw.startsWith("Nest ", true) || "chromecast" in castModelRaw.lowercase() -> "Google, Inc."
                     rm != null || mdTxt["roomba_name"] != null -> "iRobot Corporation"
                     miioDesc.isNotBlank() -> "Xiaomi / Roborock"
@@ -430,10 +440,15 @@ class LanScanner(private val context: Context) {
                         if (it.name.isNotBlank() && !it.name.equals(it.model, true)) "${it.name} (${it.model})" else it.model
                     }.orEmpty()
                 }
+                val wave2Smart = wave2Res?.let {
+                    if (it.name.isNotBlank() && !it.name.equals(it.model, true)) "${it.name} (${it.model})" else it.model
+                }.orEmpty()
                 val roombaSmart = consoleSmart.ifBlank {
-                    rm?.let {
-                        if (it.name.isNotBlank() && it.name != it.model) "${it.name} (${it.model})" else it.model
-                    }.orEmpty().ifBlank { mdnsRoombaSmart }.ifBlank { miioDesc }
+                    wave2Smart.ifBlank {
+                        rm?.let {
+                            if (it.name.isNotBlank() && it.name != it.model) "${it.name} (${it.model})" else it.model
+                        }.orEmpty().ifBlank { mdnsRoombaSmart }.ifBlank { miioDesc }
+                    }
                 }
 
                 hostMap[r.ip] = enrich(
@@ -453,6 +468,7 @@ class LanScanner(private val context: Context) {
                         castModel = castModelFinal,
                         ippModel = h.ippModel.ifBlank { ippFromMdns },
                         smartDevice = h.smartDevice.ifBlank { roombaSmart },
+                        upnpForwards = hostUpnpFwds,
                         ubntHostname = u?.hostname.orEmpty(),
                         ubntModel = u?.model.orEmpty(),
                         ubntFirmware = u?.firmware.orEmpty(),
@@ -858,7 +874,27 @@ class LanScanner(private val context: Context) {
             else -> ""
         }
 
-        val unauth = ProtocolProbes.checkUnauthServices(host.ip, openSet)
+        // Wave-2 per-host HTTP/BMC probes (Shelly, WLED, Hue, Ollama AI, Redfish, IPMI)
+        if (smartDev.isBlank() && (80 in openSet || 11434 in openSet)) {
+            Wave2Probes.probeIotAndAiHttp(host.ip, openSet)?.let { w2 ->
+                smartDev = if (w2.name.isNotBlank() && !w2.name.equals(w2.model, true)) "${w2.name} (${w2.model})" else w2.model
+                if (harvestedMac.isBlank() && w2.mac.isNotBlank()) harvestedMac = w2.mac
+            }
+        }
+        val bmcVendorHint = listOf("dell", "super micro", "supermicro", "hewlett", "hpe", "lenovo", "ibm", "aspeed", "raritan", "aten")
+            .any { it in host.vendor.lowercase() }
+        if (smartDev.isBlank() && 443 in openSet && (bmcVendorHint || host.category in setOf(DeviceCategory.SERVER, DeviceCategory.UNKNOWN))) {
+            Wave2Probes.probeRedfish(host.ip, 443)?.let { rf ->
+                smartDev = rf.model
+            }
+        }
+        if (smartDev.isBlank() && bmcVendorHint) {
+            Wave2Probes.probeIpmi(host.ip)?.let { ipmi ->
+                smartDev = ipmi.model
+            }
+        }
+
+        val unauth = ProtocolProbes.checkUnauthServices(host.ip, openSet) + Wave2Probes.checkWave2SecurityProbes(host.ip, openSet)
         val merged = host.copy(
             mac = harvestedMac,
             vendor = finalVendor,
@@ -935,7 +971,9 @@ class LanScanner(private val context: Context) {
         val roomba: Map<String, ProtocolProbes.RoombaResult>,
         val miio: Map<String, String>,
         val consoles: Map<String, ProtocolProbes.GamingConsoleResult>,
-        val switches: Map<String, ProtocolProbes.ManagedSwitchResult>
+        val switches: Map<String, ProtocolProbes.ManagedSwitchResult>,
+        val wave2: Map<String, Wave2Probes.Wave2DeviceResult>,
+        val upnpForwards: List<io.github.mrlundaa.lanscan.model.UpnpPortForward>
     )
 
     private data class PerHostPhase2(

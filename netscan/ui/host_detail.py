@@ -120,6 +120,7 @@ class HostDetailPanel(QWidget):
     annotation_saved = Signal(object, str, str, str)
     category_quick_changed = Signal(object, str)
     manage_categories_requested = Signal()
+    finding_suppressed_changed = Signal(object, str, bool)  # (host, title, suppress)
 
     def __init__(self, get_colors_fn, parent=None, get_all_categories_fn=None, get_category_label_fn=None) -> None:
         super().__init__(parent)
@@ -345,9 +346,21 @@ class HostDetailPanel(QWidget):
 
         self.sec_explain_box = QTextBrowser()
         self.sec_explain_box.setOpenExternalLinks(False)
-        self.sec_explain_box.setMinimumHeight(165)
+        self.sec_explain_box.setMinimumHeight(150)
         self.sec_explain_box.setFrameShape(QFrame.Shape.StyledPanel)
         sec_lay.addWidget(self.sec_explain_box, 1)
+
+        sec_act_row = QHBoxLayout()
+        self.btn_suppress_finding = QPushButton("✓ Authorize / Suppress Selected")
+        self.btn_suppress_finding.setToolTip("Mark this finding as intentionally authorized on this device so it no longer raises risk alerts")
+        self.btn_suppress_finding.clicked.connect(self._on_suppress_selected_finding)
+        self.btn_restore_suppressed = QPushButton("Restore Authorized (0)")
+        self.btn_restore_suppressed.setVisible(False)
+        self.btn_restore_suppressed.clicked.connect(self._on_restore_suppressed_finding)
+        sec_act_row.addWidget(self.btn_suppress_finding)
+        sec_act_row.addWidget(self.btn_restore_suppressed)
+        sec_act_row.addStretch(1)
+        sec_lay.addLayout(sec_act_row)
         self.tabs.addTab(sec_tab, "Security")
 
         # Tab C: Protocol Details
@@ -649,6 +662,10 @@ class HostDetailPanel(QWidget):
             self.sec_table.setItem(r, 2, d_it)
         self.sec_table.resizeRowsToContents()
         self.tabs.setTabText(1, f"Security ({len(findings)})")
+        sup_cnt = len(host.suppressed_findings or [])
+        self.btn_suppress_finding.setEnabled(bool(findings))
+        self.btn_restore_suppressed.setVisible(sup_cnt > 0)
+        self.btn_restore_suppressed.setText(f"Restore Authorized ({sup_cnt})")
         if findings:
             self.sec_table.selectRow(0)
             self._render_finding_explanation(findings[0])
@@ -694,6 +711,29 @@ class HostDetailPanel(QWidget):
         menu.addSeparator()
         menu.addAction("+ Manage Custom Categories...", self.manage_categories_requested.emit)
         menu.exec(self.cat_pill.mapToGlobal(self.cat_pill.rect().bottomLeft()))
+
+    def _on_suppress_selected_finding(self) -> None:
+        if not self._host:
+            return
+        findings = getattr(self, "_current_findings", [])
+        rows = self.sec_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        idx = rows[0].row()
+        if 0 <= idx < len(findings):
+            title = str(findings[idx].get("title") or "").strip()
+            if title:
+                self.finding_suppressed_changed.emit(self._host, title, True)
+
+    def _on_restore_suppressed_finding(self) -> None:
+        if not self._host or not self._host.suppressed_findings:
+            return
+        menu = QMenu(self.btn_restore_suppressed)
+        for sf in self._host.suppressed_findings:
+            t = str(sf.get("title") or "").strip()
+            if t:
+                menu.addAction(f"Restore: {t}", lambda _=False, title=t: self._host and self.finding_suppressed_changed.emit(self._host, title, False))
+        menu.exec(self.btn_restore_suppressed.mapToGlobal(self.btn_restore_suppressed.rect().bottomLeft()))
 
     def _on_security_finding_selected(self) -> None:
         findings = getattr(self, "_current_findings", [])
