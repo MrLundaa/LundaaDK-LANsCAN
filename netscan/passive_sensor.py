@@ -159,6 +159,8 @@ class PassiveTrafficSensor:
         self.known_ip_to_mac: dict[str, str] = {}
         self.known_macs: set[str] = set()
         self.known_ips: set[str] = set()
+        self.ip_mac_recent: dict[str, list[tuple[float, str]]] = {}
+        self.ip_conflicts: dict[str, dict[str, Any]] = {}
         self.recent_events: list[dict[str, Any]] = []
 
         if known_hosts:
@@ -196,20 +198,48 @@ class PassiveTrafficSensor:
             prev_mac = self.known_ip_to_mac.get(ip, "")
 
             if nmac and prev_mac and prev_mac != nmac:
-                # Same IP changed MAC in real time -> high-priority MAC swap / possible ARP spoof!
+                # Track recent MACs seen on this IP to distinguish a live IP conflict (flapping MACs) from a single swap
+                now_ts = time.time()
+                hist = [(t, m) for t, m in self.ip_mac_recent.get(ip, []) if now_ts - t <= 300.0]
+                if not any(m == prev_mac for _, m in hist):
+                    hist.append((now_ts, prev_mac))
+                hist.append((now_ts, nmac))
+                self.ip_mac_recent[ip] = hist[-12:]
+                distinct_recent = sorted({m for _, m in hist})
+                is_flap = len(hist) >= 3 and len(distinct_recent) >= 2
+
                 self.known_ip_to_mac[ip] = nmac
                 self.known_macs.add(nmac)
-                ev = {
-                    "timestamp": now,
-                    "network": self.network_label,
-                    "event_type": "MAC_CHANGED",
-                    "severity": "critical",
-                    "ip": ip,
-                    "mac": nmac,
-                    "name": hint or ip,
-                    "source": f"passive-{source.lower()}",
-                    "detail": f"Passive sensor ({source}): MAC changed {prev_mac} -> {nmac}",
-                }
+                if is_flap:
+                    self.ip_conflicts[ip] = {
+                        "ip": ip,
+                        "macs": distinct_recent,
+                        "last_seen": now,
+                        "flaps": len(hist) - 1,
+                    }
+                    ev = {
+                        "timestamp": now,
+                        "network": self.network_label,
+                        "event_type": "IP_CONFLICT",
+                        "severity": "critical",
+                        "ip": ip,
+                        "mac": nmac,
+                        "name": hint or ip,
+                        "source": f"passive-{source.lower()}",
+                        "detail": f"Live IP Conflict on {ip}: multiple MACs fighting ({' vs '.join(distinct_recent)})",
+                    }
+                else:
+                    ev = {
+                        "timestamp": now,
+                        "network": self.network_label,
+                        "event_type": "MAC_CHANGED",
+                        "severity": "critical",
+                        "ip": ip,
+                        "mac": nmac,
+                        "name": hint or ip,
+                        "source": f"passive-{source.lower()}",
+                        "detail": f"Passive sensor ({source}): MAC changed {prev_mac} -> {nmac}",
+                    }
             elif ip not in self.known_ips and (not nmac or nmac not in self.known_macs):
                 self.known_ips.add(ip)
                 if nmac:

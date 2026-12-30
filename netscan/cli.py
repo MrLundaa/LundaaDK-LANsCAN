@@ -205,6 +205,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     cli.add_argument("--mqtt-pass", default="", help="Optional MQTT broker password.")
     cli.add_argument("--mqtt-prefix", default="homeassistant", help="Home Assistant MQTT discovery prefix (default: homeassistant).")
     cli.add_argument("--export-diagram", metavar="PATH", default="", help="Export editable topology diagram (.drawio, .mmd, or .vsdx) after --scan.")
+    cli.add_argument("--update-cve-db", action="store_true", help="Opt-in download of the latest public CISA KEV offline vulnerability pack and exit.")
+    cli.add_argument("--ip-history", metavar="IP", nargs="?", const="ALL", default="", help="Show historical MAC/hostname lease holders for an IP (or all IPs) and exit.")
+    cli.add_argument("--ip-conflicts", action="store_true", help="List any IPs with multiple MACs observed within the last 24h and exit.")
     cli.add_argument(
         "--mcp",
         action="store_true",
@@ -233,6 +236,9 @@ def has_cli_action(args: argparse.Namespace) -> bool:
         or args.mcp
         or args.speedtest_server
         or args.passive_sniffer
+        or args.update_cve_db
+        or bool(args.ip_history)
+        or args.ip_conflicts
     )
 
 
@@ -314,6 +320,29 @@ def run_cli(args: argparse.Namespace) -> int:
     if args.mcp:
         from .mcp_server import serve_mcp_stdio
         return serve_mcp_stdio()
+
+    if args.update_cve_db:
+        from .cve_engine import update_offline_cve_pack
+        res = update_offline_cve_pack()
+        if res.get("ok"):
+            print(f"Updated offline CISA KEV pack: {res['kev_count']} CVEs (v{res.get('catalog_version', '')}) -> {res['path']}")
+            return 0
+        print(f"Failed to update CISA KEV pack: {res.get('error')}", file=sys.stderr)
+        return 1
+
+    if args.ip_conflicts:
+        confs = storage.detect_ip_conflicts(24)
+        if not confs:
+            print("No IP conflicts detected in the last 24 hours.")
+            return 0
+        for c in confs:
+            print(f"CONFLICT: {c['detail']}")
+        return 2
+
+    if args.ip_history:
+        ip_q = "" if args.ip_history == "ALL" else args.ip_history
+        print(json.dumps(storage.get_ip_history(ip_q), indent=2, ensure_ascii=False))
+        return 0
 
     if args.speedtest_server:
         from .speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer
@@ -506,6 +535,7 @@ def run_cli(args: argparse.Namespace) -> int:
         if not args.quiet:
             print(f"Saved trusted baseline for {target} ({len(active_hosts)} hosts).", file=sys.stderr)
 
+    storage.record_ip_history(hosts)
     storage.save_scan_snapshot(
         target_range=target,
         mode=args.mode,

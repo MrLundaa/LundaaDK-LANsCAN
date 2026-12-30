@@ -6,10 +6,164 @@ NVD/CVE version ranges and EOL releases — completely offline with zero cloud t
 
 from __future__ import annotations
 
+import datetime
+import hashlib
+import json
+import os
 import re
+import urllib.request
 from typing import Any
 
 from .models import HostRecord
+
+CISA_KEV_FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+DEFAULT_CVE_PACK_PATH = os.path.join(os.path.expanduser("~"), ".config", "netscan", "cve_pack.json")
+_CVE_ID_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
+
+# High-confidence subset of CISA KEV IDs bundled offline so zero-internet air-gapped scans still tag them
+BUILTIN_KEV_IDS: dict[str, dict[str, str]] = {
+    "CVE-2021-41773": {"name": "Apache HTTP Server Path Traversal", "ransomware": "Unknown"},
+    "CVE-2021-42013": {"name": "Apache HTTP Server Path Traversal & RCE", "ransomware": "Unknown"},
+    "CVE-2017-0144": {"name": "Microsoft SMBv1 EternalBlue RCE", "ransomware": "Known"},
+    "CVE-2017-7269": {"name": "Microsoft IIS 6.0 WebDAV Buffer Overflow", "ransomware": "Unknown"},
+    "CVE-2018-14847": {"name": "MikroTik RouterOS Directory Traversal", "ransomware": "Unknown"},
+    "CVE-2023-44487": {"name": "HTTP/2 Rapid Reset DoS", "ransomware": "Unknown"},
+    "CVE-2018-0171": {"name": "Cisco IOS Smart Install RCE", "ransomware": "Unknown"},
+}
+
+_PACK_CACHE: dict[str, Any] | None = None
+_PACK_CACHE_MTIME: float = -1.0
+
+
+def parse_cisa_kev_catalog(raw_obj: dict[str, Any]) -> dict[str, Any]:
+    """Parse official CISA Known Exploited Vulnerabilities JSON into a compact offline lookup pack."""
+    vulns = raw_obj.get("vulnerabilities")
+    if not isinstance(vulns, list):
+        raise ValueError("Invalid CISA KEV JSON: missing 'vulnerabilities' array.")
+    entries: dict[str, dict[str, str]] = {}
+    for v in vulns:
+        if not isinstance(v, dict):
+            continue
+        cid = str(v.get("cveID") or "").strip().upper()
+        if not cid.startswith("CVE-"):
+            continue
+        entries[cid] = {
+            "name": str(v.get("vulnerabilityName") or "")[:120],
+            "vendor": str(v.get("vendorProject") or "")[:60],
+            "product": str(v.get("product") or "")[:60],
+            "date_added": str(v.get("dateAdded") or ""),
+            "ransomware": str(v.get("knownRansomwareCampaignUse") or "Unknown"),
+            "action": str(v.get("requiredAction") or "")[:180],
+        }
+    return {
+        "source": "CISA KEV Catalog (Public Domain)",
+        "catalog_version": str(raw_obj.get("catalogVersion") or ""),
+        "date_released": str(raw_obj.get("dateReleased") or ""),
+        "updated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "count": len(entries),
+        "kev": entries,
+    }
+
+
+def load_offline_cve_pack(pack_path: str | None = None) -> dict[str, Any]:
+    """Load the locally cached CISA KEV offline pack if present (zero network calls)."""
+    global _PACK_CACHE, _PACK_CACHE_MTIME
+    path = pack_path or DEFAULT_CVE_PACK_PATH
+    if not os.path.exists(path):
+        return {"source": "Built-in Offline Rules", "count": len(BUILTIN_KEV_IDS), "kev": dict(BUILTIN_KEV_IDS), "custom_pack": False}
+    try:
+        mt = os.path.getmtime(path)
+        if pack_path is None and _PACK_CACHE is not None and mt == _PACK_CACHE_MTIME:
+            return _PACK_CACHE
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not isinstance(data.get("kev"), dict):
+            return {"source": "Built-in Offline Rules", "count": len(BUILTIN_KEV_IDS), "kev": dict(BUILTIN_KEV_IDS), "custom_pack": False}
+        merged_kev = {**BUILTIN_KEV_IDS, **data["kev"]}
+        out = {**data, "kev": merged_kev, "count": len(merged_kev), "custom_pack": True, "path": path}
+        if pack_path is None:
+            _PACK_CACHE = out
+            _PACK_CACHE_MTIME = mt
+        return out
+    except Exception:
+        return {"source": "Built-in Offline Rules", "count": len(BUILTIN_KEV_IDS), "kev": dict(BUILTIN_KEV_IDS), "custom_pack": False}
+
+
+def get_cve_pack_status(pack_path: str | None = None) -> dict[str, Any]:
+    """Return metadata about the currently loaded offline vulnerability & CISA KEV pack."""
+    pack = load_offline_cve_pack(pack_path)
+    return {
+        "source": pack.get("source", "Built-in Offline Rules"),
+        "catalog_version": pack.get("catalog_version", "builtin"),
+        "updated_at": pack.get("updated_at", ""),
+        "kev_count": int(pack.get("count", len(BUILTIN_KEV_IDS))),
+        "custom_pack_installed": bool(pack.get("custom_pack", False)),
+        "path": pack.get("path", pack_path or DEFAULT_CVE_PACK_PATH),
+    }
+
+
+def update_offline_cve_pack(
+    pack_path: str | None = None,
+    feed_url: str = CISA_KEV_FEED_URL,
+    timeout: float = 12.0,
+) -> dict[str, Any]:
+    """Opt-in 1-click download of the public CISA KEV JSON catalog into a local offline pack."""
+    global _PACK_CACHE, _PACK_CACHE_MTIME
+    dest = pack_path or DEFAULT_CVE_PACK_PATH
+    try:
+        req = urllib.request.Request(feed_url, headers={"User-Agent": "LANsCAN-CVE-Updater/1.7", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_bytes = resp.read(12_000_000)
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        parsed_raw = json.loads(raw_bytes.decode("utf-8", errors="ignore"))
+        pack = parse_cisa_kev_catalog(parsed_raw)
+        pack["sha256"] = sha256
+        os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(pack, f, indent=2, ensure_ascii=False)
+        if pack_path is None:
+            _PACK_CACHE = None
+            _PACK_CACHE_MTIME = -1.0
+        return {
+            "ok": True,
+            "kev_count": pack["count"],
+            "catalog_version": pack.get("catalog_version", ""),
+            "sha256": sha256[:16],
+            "path": dest,
+            "error": "",
+        }
+    except Exception as e:
+        return {"ok": False, "kev_count": 0, "error": str(e), "path": dest}
+
+
+def enrich_findings_with_kev(
+    findings: list[dict[str, Any]],
+    pack: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Cross-reference any CVE IDs in security findings against the local offline CISA KEV pack."""
+    kev_map = (pack or load_offline_cve_pack()).get("kev") or BUILTIN_KEV_IDS
+    for f in findings:
+        blob = f"{f.get('title', '')} {f.get('detail', '')}"
+        matched = [cid.upper() for cid in _CVE_ID_RE.findall(blob) if cid.upper() in kev_map]
+        if not matched:
+            continue
+        cid = matched[0]
+        meta = kev_map[cid]
+        f["kev"] = True
+        f["kev_cve"] = cid
+        if "[CISA KEV]" not in str(f.get("title", "")):
+            f["title"] = f"[CISA KEV] {f.get('title', '')}"
+        ransom = str(meta.get("ransomware") or "Unknown")
+        if ransom.lower() == "known":
+            f["severity"] = "critical"
+        elif str(f.get("severity", "")).lower() in ("low", "medium"):
+            f["severity"] = "high"
+        note = f" Actively exploited in the wild per CISA KEV ({cid}" + (", known ransomware use" if ransom.lower() == "known" else "") + ")."
+        if note.strip() not in str(f.get("impact", "")):
+            f["impact"] = (str(f.get("impact") or "").rstrip() + note).strip()
+        if meta.get("action") and meta["action"] not in str(f.get("recommendation", "")):
+            f["recommendation"] = (str(f.get("recommendation") or "").rstrip() + f" CISA guidance: {meta['action']}").strip()
+    return findings
 
 
 def _ver_tuple(ver_str: str) -> tuple[int, ...]:
@@ -276,4 +430,4 @@ def evaluate_offline_cves(host: HostRecord) -> list[dict[str, Any]]:
                 "Upgrade RouterOS immediately, rotate all passwords, and restrict Winbox to management VLANs.",
             )
 
-    return findings
+    return enrich_findings_with_kev(findings)

@@ -6,10 +6,137 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
+import shutil
 import socket
+import subprocess
+import sys
 from typing import Any
 
 from .models import HostRecord
+
+# Known BLE personal trackers & covert BLE-advertising camera / IoT keywords
+BLE_TRACKER_SIGNATURES: tuple[tuple[str, str, str], ...] = (
+    ("airtag", "Apple AirTag / Find My Tracker", "high"),
+    ("find my", "Apple Find My Accessory / Tracker", "high"),
+    ("smarttag", "Samsung Galaxy SmartTag", "high"),
+    ("tile", "Tile Bluetooth Tracker", "high"),
+    ("chipolo", "Chipolo Bluetooth Tracker", "high"),
+    ("pebblebee", "Pebblebee GPS/BLE Tracker", "high"),
+    ("smarttrack", "Eufy SmartTrack Link/Card", "high"),
+    ("itag", "Generic iTag BLE Tracker", "medium"),
+    ("nutale", "Nutale BLE Tracker", "medium"),
+)
+
+BLE_CAMERA_SIGNATURES: tuple[tuple[str, str, str], ...] = (
+    ("v380", "V380 Hidden/Mini Wi-Fi Camera (BLE Setup)", "high"),
+    ("ipcam", "Covert IP Camera (BLE Pairing)", "high"),
+    ("minicam", "Mini Spy Camera (BLE Advertising)", "high"),
+    ("esp32-cam", "ESP32-CAM DIY Camera Module", "high"),
+    ("ty-", "Tuya Smart-Cam / IoT BLE Device", "medium"),
+    ("tuya", "Tuya Smart-Cam / IoT BLE Device", "medium"),
+    ("hi35", "HiSilicon Camera SoC (BLE)", "medium"),
+    ("espressif", "Espressif ESP32 BLE Module", "medium"),
+)
+
+_BLE_DEV_RE = re.compile(r"Device\s+([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s*(.*)")
+
+
+def classify_ble_device(mac: str, name: str, rssi: int | None = None) -> dict[str, Any]:
+    """Classify a nearby Bluetooth / BLE advertisement for personal trackers or covert spy cameras."""
+    nm = (name or "").strip()
+    low = nm.lower()
+    level = "clean"
+    category = "BLE Device"
+    reason = ""
+
+    for kw, label, sev in BLE_TRACKER_SIGNATURES:
+        if kw in low:
+            level = sev
+            category = "BLE Tracker"
+            reason = f"Matches personal tracker signature ({label})"
+            break
+
+    if level == "clean":
+        for kw, label, sev in BLE_CAMERA_SIGNATURES:
+            if kw in low:
+                level = sev
+                category = "BLE Camera / IoT"
+                reason = f"Matches covert camera / IoT BLE setup signature ({label})"
+                break
+
+    proximity = ""
+    if rssi is not None:
+        if rssi >= -55:
+            proximity = f"Very Close ({rssi} dBm)"
+        elif rssi >= -72:
+            proximity = f"Same Room ({rssi} dBm)"
+        else:
+            proximity = f"Nearby ({rssi} dBm)"
+
+    return {
+        "mac": mac.upper(),
+        "name": nm or "(Unnamed BLE)",
+        "rssi": rssi,
+        "proximity": proximity,
+        "category": category,
+        "level": level,
+        "reason": reason,
+    }
+
+
+def parse_bluetoothctl_devices(raw_output: str) -> list[dict[str, Any]]:
+    """Parse `bluetoothctl devices` / scan output into classified BLE/Bluetooth device records."""
+    by_mac: dict[str, dict[str, Any]] = {}
+    for line in (raw_output or "").splitlines():
+        m = _BLE_DEV_RE.search(line)
+        if not m:
+            continue
+        mac = m.group(1).upper()
+        rest = m.group(2).strip()
+        # Strip RSSI suffixes if present in scan output
+        rssi: int | None = None
+        rm = re.search(r"RSSI:\s*(-?\d+)", rest, re.IGNORECASE)
+        if rm:
+            rssi = int(rm.group(1))
+            rest = re.sub(r"RSSI:\s*-?\d+", "", rest, flags=re.IGNORECASE).strip()
+        # Ignore bare MAC echoed as name
+        if rest.replace("-", ":").upper() == mac:
+            rest = ""
+        cur = by_mac.get(mac)
+        rec = classify_ble_device(mac, rest or (cur["name"] if cur else ""), rssi=rssi if rssi is not None else (cur["rssi"] if cur else None))
+        by_mac[mac] = rec
+    order = {"high": 0, "medium": 1, "clean": 2}
+    return sorted(by_mac.values(), key=lambda x: (order.get(x["level"], 3), -(x["rssi"] if x["rssi"] is not None else -120)))
+
+
+def scan_nearby_ble_devices(duration_sec: int = 5) -> dict[str, Any]:
+    """Read-only nearby Bluetooth/BLE tracker & covert-camera scan (uses `bluetoothctl` on Linux)."""
+    if not sys.platform.startswith("linux"):
+        return {
+            "available": False,
+            "devices": [],
+            "flagged": [],
+            "note": "Nearby BLE tracker scanning via BlueZ is supported on Linux (use your OS Bluetooth settings or Android companion on other platforms).",
+        }
+    bt = shutil.which("bluetoothctl")
+    if not bt:
+        return {"available": False, "devices": [], "flagged": [], "note": "`bluetoothctl` (BlueZ) not found on PATH."}
+    try:
+        # Brief bounded scan + read discovered devices (zero root required)
+        dur = max(2, min(12, int(duration_sec)))
+        subprocess.run([bt, "--timeout", str(dur), "scan", "on"], capture_output=True, text=True, timeout=dur + 4)
+        proc = subprocess.run([bt, "devices"], capture_output=True, text=True, timeout=5)
+        devs = parse_bluetoothctl_devices(proc.stdout)
+        flagged = [d for d in devs if d["level"] in ("high", "medium")]
+        return {
+            "available": True,
+            "devices": devs,
+            "flagged": flagged,
+            "note": f"Scanned nearby BLE/Bluetooth devices ({len(devs)} seen, {len(flagged)} tracker/camera match(es)).",
+        }
+    except Exception as e:
+        return {"available": False, "devices": [], "flagged": [], "note": f"BLE scan unavailable: {e}"}
 
 # Common IP camera, NVR, P2P spy-cam, and covert streaming ports (printer spooler ports strictly excluded!)
 SPYCAM_PORTS: tuple[int, ...] = (554, 8554, 1935, 5000, 6668, 8899, 10554, 34567, 37777)

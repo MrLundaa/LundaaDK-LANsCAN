@@ -30,6 +30,7 @@ NETWORKS_PATH = os.path.join(CONFIG_DIR, "networks.json")
 TIMELINE_PATH = os.path.join(CONFIG_DIR, "timeline.json")
 UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
 SITES_PATH = os.path.join(CONFIG_DIR, "remote_sites.json")
+IP_HISTORY_PATH = os.path.join(CONFIG_DIR, "ip_history.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
 
 
@@ -1022,3 +1023,106 @@ class StorageManager:
             "storage_crit_pct": float(cfg.get("storage_crit_pct") or 95.0),
         }
         self.save_settings()
+
+    # ------------------------------------------------------------------
+    # Per-IP Lease / Holder History Audit Trail & IP-Conflict Detector
+    # ------------------------------------------------------------------
+    def _load_ip_history(self) -> dict[str, list[dict[str, Any]]]:
+        if os.path.exists(IP_HISTORY_PATH):
+            try:
+                with open(IP_HISTORY_PATH, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    return raw
+            except Exception:
+                pass
+        return {}
+
+    def _save_ip_history(self, data: dict[str, list[dict[str, Any]]]) -> None:
+        _ensure_dirs()
+        with open(IP_HISTORY_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    def record_ip_history(self, hosts: list[HostRecord]) -> list[dict[str, Any]]:
+        """Update per-IP lease/holder history for all online hosts and return any detected IP conflicts."""
+        hist = self._load_ip_history()
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        today_cut = (datetime.datetime.now() - datetime.timedelta(hours=24)).isoformat(timespec="seconds")
+        conflicts: list[dict[str, Any]] = []
+
+        for h in hosts:
+            if h.diff_status == "offline" or not h.ip:
+                continue
+            mac_l = (h.mac or "").strip().lower()
+            entries = hist.get(h.ip) or []
+            matched = None
+            for e in entries:
+                if mac_l and (e.get("mac") or "").lower() == mac_l:
+                    matched = e
+                    break
+                if not mac_l and not e.get("mac") and e.get("name") == h.display_name():
+                    matched = e
+                    break
+            if matched is not None:
+                matched["last_seen"] = now
+                matched["seen_count"] = int(matched.get("seen_count", 1)) + 1
+                if h.display_name() and h.display_name() != "(Unnamed)":
+                    matched["name"] = h.display_name()
+                if h.vendor:
+                    matched["vendor"] = h.vendor
+            else:
+                entries.insert(0, {
+                    "mac": mac_l,
+                    "name": h.display_name(),
+                    "vendor": h.vendor or "",
+                    "first_seen": now,
+                    "last_seen": now,
+                    "seen_count": 1,
+                })
+            entries.sort(key=lambda x: str(x.get("last_seen", "")), reverse=True)
+            hist[h.ip] = entries[:25]
+
+            # Detect IP conflict: >= 2 distinct real MACs observed on the same IP within last 24h
+            recent_macs = sorted({
+                str(e.get("mac")).lower()
+                for e in entries
+                if e.get("mac") and str(e.get("last_seen", "")) >= today_cut
+            })
+            if len(recent_macs) >= 2:
+                conflicts.append({
+                    "ip": h.ip,
+                    "macs": recent_macs,
+                    "last_seen": now,
+                    "detail": f"Multiple MACs held {h.ip} within 24h: {', '.join(recent_macs)}",
+                })
+
+        self._save_ip_history(hist)
+        return conflicts
+
+    def get_ip_history(self, ip: str = "") -> dict[str, list[dict[str, Any]]] | list[dict[str, Any]]:
+        """Return historical MAC/hostname holders for a single IP (list) or all IPs (dict)."""
+        hist = self._load_ip_history()
+        if ip:
+            return list(hist.get(ip.strip()) or [])
+        return hist
+
+    def detect_ip_conflicts(self, window_hours: int = 24) -> list[dict[str, Any]]:
+        """Return all IPs where >= 2 distinct MAC addresses were seen within `window_hours`."""
+        hist = self._load_ip_history()
+        cutoff = (datetime.datetime.now() - datetime.timedelta(hours=max(1, int(window_hours)))).isoformat(timespec="seconds")
+        out: list[dict[str, Any]] = []
+        for ip, entries in hist.items():
+            macs = sorted({
+                str(e.get("mac")).lower()
+                for e in entries
+                if e.get("mac") and str(e.get("last_seen", "")) >= cutoff
+            })
+            if len(macs) >= 2:
+                out.append({
+                    "ip": ip,
+                    "macs": macs,
+                    "holders": [e for e in entries if str(e.get("last_seen", "")) >= cutoff],
+                    "detail": f"{ip} claimed by {len(macs)} MACs within {window_hours}h: {', '.join(macs)}",
+                })
+        out.sort(key=lambda x: tuple(int(p) for p in x["ip"].split(".")) if x["ip"].count(".") == 3 else (0,))
+        return out

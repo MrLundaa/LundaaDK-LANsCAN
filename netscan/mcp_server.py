@@ -100,6 +100,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": "Export the current LAN topology (including custom switch/Wi-Fi/hypervisor links) as a Mermaid flowchart.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "get_ip_history",
+        "description": "Return per-IP historical MAC/hostname lease holders and any 24h IP-conflict alerts.",
+        "inputSchema": {"type": "object", "properties": {"ip": {"type": "string"}}},
+    },
+    {
+        "name": "get_cve_pack_status",
+        "description": "Return status and count of the loaded offline CISA KEV & CVE vulnerability pack.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -211,6 +221,16 @@ def handle_mcp_request(req: dict[str, Any], storage: StorageManager | None = Non
                 tr = nets[0].get("target_range", "") if nets else ""
                 ov = st.get_topology_overrides(f"{tr}@{gw}".strip("@"))
                 payload = export_topology_mermaid(hosts, gateway_ip=gw, overrides=ov)
+            elif name == "get_ip_history":
+                ip_q = str(args.get("ip") or "").strip()
+                payload = {
+                    "ip": ip_q or "all",
+                    "history": st.get_ip_history(ip_q),
+                    "conflicts_24h": st.detect_ip_conflicts(24),
+                }
+            elif name == "get_cve_pack_status":
+                from .cve_engine import get_cve_pack_status
+                payload = get_cve_pack_status()
             else:
                 return {
                     "jsonrpc": "2.0",

@@ -491,6 +491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusMsg = "Found ${annotated.size} active hosts — network remembered for future change monitoring."
                 }
                 prefs.recordUptimeSample(cur.targetRange, finalHosts)
+                prefs.recordIpHistory(finalHosts)
 
                 _state.update {
                     it.copy(

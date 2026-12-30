@@ -541,4 +541,74 @@ class AppPreferences(context: Context) {
         root.remove(ip)
         prefs.edit().putString("topology_links_json", root.toString()).apply()
     }
+
+    // ---- Per-IP Lease History Audit Log & IP-Conflict Detection ----
+    data class IpHolderRecord(
+        val mac: String,
+        val name: String,
+        val vendor: String,
+        val firstSeen: String,
+        val lastSeen: String,
+        val seenCount: Int
+    )
+
+    fun recordIpHistory(hosts: List<HostRecord>) {
+        val raw = prefs.getString("ip_history_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        val now = nowIso()
+        for (h in hosts) {
+            if (h.diffStatus == DiffStatus.OFFLINE || h.ip.isBlank()) continue
+            val macL = h.mac.trim().lowercase()
+            val arr = root.optJSONArray(h.ip) ?: JSONArray()
+            var matched = false
+            for (i in 0 until arr.length()) {
+                val e = arr.optJSONObject(i) ?: continue
+                if (macL.isNotBlank() && e.optString("mac", "").lowercase() == macL) {
+                    e.put("last_seen", now)
+                    e.put("seen_count", e.optInt("seen_count", 1) + 1)
+                    if (h.displayName() != "(Unnamed)") e.put("name", h.displayName())
+                    if (h.vendor.isNotBlank()) e.put("vendor", h.vendor)
+                    matched = true
+                    break
+                }
+            }
+            if (!matched) {
+                arr.put(
+                    JSONObject()
+                        .put("mac", macL)
+                        .put("name", h.displayName())
+                        .put("vendor", h.vendor)
+                        .put("first_seen", now)
+                        .put("last_seen", now)
+                        .put("seen_count", 1)
+                )
+            }
+            root.put(h.ip, arr)
+        }
+        prefs.edit().putString("ip_history_json", root.toString()).apply()
+    }
+
+    fun getIpHistory(ip: String): List<IpHolderRecord> {
+        val raw = prefs.getString("ip_history_json", "{}") ?: "{}"
+        return try {
+            val arr = JSONObject(raw).optJSONArray(ip.trim()) ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    add(
+                        IpHolderRecord(
+                            mac = e.optString("mac", ""),
+                            name = e.optString("name", ""),
+                            vendor = e.optString("vendor", ""),
+                            firstSeen = e.optString("first_seen", ""),
+                            lastSeen = e.optString("last_seen", ""),
+                            seenCount = e.optInt("seen_count", 1)
+                        )
+                    )
+                }
+            }.sortedByDescending { it.lastSeen }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 }

@@ -1061,6 +1061,15 @@ class MainWindow(QMainWindow):
             self.baseline_id = self._active_network_meta.get("id") or snap_id
 
         self.storage.record_uptime_sample(target, hosts)
+        for cf in self.storage.record_ip_history(hosts):
+            self.storage.append_custom_timeline_event(
+                event_type="IP_CONFLICT",
+                severity="critical",
+                ip=cf["ip"],
+                name=cf["ip"],
+                detail=cf["detail"],
+                network=target,
+            )
 
         selected_ip = self._selected_host_ip()
         self.hosts = hosts
@@ -1884,6 +1893,7 @@ class MainWindow(QMainWindow):
             target_range=self.target_edit.text().strip(),
             category_colors=cat_colors,
             on_select_host=lambda ip: self._reselect_ip(ip),
+            storage=self.storage,
             parent=self,
         )
         dlg.exec()

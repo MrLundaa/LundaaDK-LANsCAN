@@ -11,7 +11,7 @@
 A native **Linux**, **Windows 11**, **macOS**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, IPAM visualizer, sysadmin diagnostic toolbox, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `1.6.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `1.7.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -68,6 +68,11 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
   - **Zero-Cloud Android ↔ `--web` Hub Live Companion Sync:** Connect Android directly to your self-hosted `--web` server over LAN, WireGuard, or Tailscale to view Desktop/Docker SNMP, Proxmox VM nesting & Event Timelines and trigger remote scans.
   - **Pure-Stdlib Home Assistant MQTT 3.1.1 Auto-Discovery:** Exposes every LAN host as a Home Assistant `device_tracker` (`home`/`not_home`) plus 5 Hub sensors, alongside Telegram, Pushover, and Microsoft Teams webhooks.
   - **Editable Topology Diagram Exports:** Export custom-arranged topologies to **Draw.io (`.drawio`)**, **Mermaid (`.mmd`)**, and **Microsoft Visio (`.vsdx`)** from Desktop, Web Hub, CLI (`--export-diagram`), and MCP.
+- **CISA KEV Threat Intel, Authorized Quarantine, IP Conflict & Lease History, and BLE Tracker Check (`v1.7.0`):**
+  - **1-Click Offline CISA KEV Pack Updater** (`--update-cve-db` / Desktop *Enterprise Monitor*): stays 100% offline during scans while tagging actively exploited vulnerabilities with `[CISA KEV]` across Desktop & Android.
+  - **Opt-In Authorized Infrastructure Quarantine (Zero ARP Spoofing):** Isolate or release hosts cleanly via SNMPv2c Switch Port `ifAdminStatus`, UniFi Controller, AdGuard Home, or OPNsense Firewall Alias with mandatory exact-target confirmation.
+  - **Live IP-Conflict Detector & Per-IP Lease History Audit:** Click any cell in the Visual `/24` IPAM Grid (or use `--ip-history` / `--ip-conflicts` / MCP `get_ip_history`) to inspect historical IP holders and 24h multi-MAC conflicts.
+  - **BLE Tracker & Covert-Camera Add-on:** Flags nearby AirTags, SmartTags, Tile trackers, and V380/ESP32-CAM BLE setup beacons inside the Travel Hidden Camera Check.
 - **Built-In Release Update Checker:**
   - Optional read-only GitHub Releases update check on Desktop and Android FOSS builds (zero telemetry; disabled automatically in Google Play builds for Play Policy compliance).
 
@@ -78,18 +83,18 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
 Download pre-built packages from the [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) page (includes `SHA256SUMS.txt`):
 
 ### Android (Phones & Tablets — Material 3)
-1. Download **`LANsCAN-1.6.0-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
-2. *(Google Play bundle `LANsCAN-1.6.0-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
+1. Download **`LANsCAN-1.7.0-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
+2. *(Google Play bundle `LANsCAN-1.7.0-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
 
 ### Windows 10 / 11 (x64 Installer `.exe`)
-1. Download **`LANsCAN-Setup-1.6.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
+1. Download **`LANsCAN-Setup-1.7.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
    - *(Note: Because the installer is currently unsigned, Windows SmartScreen may show "Windows protected your PC" — click **More info → Run anyway**.)*
 2. Works completely standalone out of the box (built-in Python TCP scanner, mDNS via `zeroconf`, multi-resolver DNS, NetBIOS, SNMP, IPP, TLS cert inspection, and IEEE OUI vendor lookup).
 3. *(Optional)* Install [Nmap](https://nmap.org/download.html#windows) if you also want Nmap NSE vulnerability auditing — LANsCAN detects `nmap.exe` automatically.
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 ```bash
-sudo pacman -U lanscan-1.6.0-1-any.pkg.tar.zst
+sudo pacman -U lanscan-1.7.0-1-any.pkg.tar.zst
 
 # Recommended optional discovery tools:
 sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
@@ -97,7 +102,7 @@ sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
 
 ### Debian / Ubuntu / Linux Mint / Pop!_OS
 ```bash
-sudo apt install ./lanscan_1.6.0_all.deb
+sudo apt install ./lanscan_1.7.0_all.deb
 
 # Recommended optional discovery tools:
 sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient nfs-common openssl
@@ -106,11 +111,11 @@ sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient n
 ### Fedora / RHEL / Rocky / AlmaLinux / openSUSE
 ```bash
 # Fedora / RHEL:
-sudo dnf install ./lanscan-1.6.0-1.*.noarch.rpm
+sudo dnf install ./lanscan-1.7.0-1.*.noarch.rpm
 sudo dnf install nmap arp-scan avahi-tools bind-utils samba-client nfs-utils openssl
 
 # openSUSE:
-sudo zypper install ./lanscan-1.6.0-1.*.noarch.rpm
+sudo zypper install ./lanscan-1.7.0-1.*.noarch.rpm
 ```
 
 ### Universal Linux Installer (Any Distro)
@@ -124,7 +129,7 @@ cd LundaaDK-LANsCAN
 ### Python (`pipx` / `pip`), Flatpak & AppImage
 ```bash
 # pipx:
-pipx install lanscan-1.6.0-py3-none-any.whl
+pipx install lanscan-1.7.0-py3-none-any.whl
 
 # Flatpak:
 flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.mrlundaa.LANsCAN.yml

@@ -7,6 +7,23 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.7.0] - 2026-12-31
+
+### Major Release — Offline CISA KEV Updater, Authorized Infrastructure Quarantine (Zero ARP Spoofing), Live IP-Conflict & Lease History Audit, and BLE Tracker & Covert-Camera Scanner
+
+#### Added
+- **1-Click Offline CISA KEV & Vulnerability Pack Updater (`netscan/cve_engine.py`, `CveEngine.kt`, `enterprise_dialog.py`, `web_server.py`, `cli.py`, `mcp_server.py`):**
+  - Keeps scanning 100% offline by default while adding an opt-in 1-click updater (`--update-cve-db`, Desktop *Enterprise Monitor → Threat Intel & Quarantine*, Web `POST /api/cve-pack/update`) that downloads and SHA-256-verifies the public-domain CISA Known Exploited Vulnerabilities (KEV) catalog into `~/.config/netscan/cve_pack.json`.
+  - Automatically tags matched CVEs with `[CISA KEV]` and escalates known-ransomware KEVs to `CRITICAL` on both Desktop and Android (with built-in offline KEV coverage even on air-gapped networks).
+- **Opt-In Authorized Host Quarantine & Release — Zero ARP Spoofing (`netscan/quarantine.py`, `enterprise_dialog.py`):**
+  - Pure-stdlib infrastructure quarantine engine supporting **SNMPv2c Switch Port Admin-Down/Up** (`IF-MIB::ifAdminStatus` RFC 1905 `SetRequest`), **UniFi OS / Network Controller** (`block-sta` / `unblock-sta`), **AdGuard Home** (`disallowed_clients`), and **OPNsense Firewall Alias** (`add`/`delete`).
+  - Guarded by mandatory exact target IP/MAC confirmation, stores zero credentials on disk, and logs `HOST_QUARANTINED` / `HOST_RELEASED` directly to the Event Timeline.
+- **Live IP-Conflict Detector & Per-IP Historical Lease Audit (`netscan/passive_sensor.py`, `storage.py`, `ipam_dialog.py`, `web_server.py`, `cli.py`, `mcp_server.py`, Android `AppPreferences.kt` & `MainViewModel.kt`):**
+  - Detects real-time ARP MAC flapping (`IP_CONFLICT` critical alerts) in the Passive Traffic Sensor and 24-hour multi-MAC conflicts across scans.
+  - Records persistent per-IP MAC/hostname/vendor history (`ip_history.json`) with an interactive **Per-IP Lease History & Conflict Drawer** in the Visual `/24` IPAM Grid, CLI (`--ip-history`, `--ip-conflicts`), Web Hub (`/api/ip-history`, `/api/ip-conflicts`), and MCP (`get_ip_history`).
+- **BLE Tracker & Covert-Camera Add-on Inside Travel Hidden Camera Check (`netscan/spy_check.py`, `spy_check_dialog.py`, Android `SpyCheck.kt`):**
+  - Read-only nearby BLE tracker & covert-camera analyzer detecting Apple AirTag/Find My, Samsung SmartTag, Tile, Chipolo, Pebblebee, Eufy SmartTrack, V380, Tuya, and ESP32-CAM BLE beacons with RSSI proximity estimates (`Very Close` / `Same Room` / `Nearby`).
+
 ## [1.6.0] - 2026-12-30
 
 ### Major Release — Proxmox Hypervisor Auto-Topology & Storage/OOM Alerts, Zero-Cloud Android ↔ Hub Sync, Home Assistant MQTT Auto-Discovery & Editable Diagram Exports (`.drawio` / `.mmd` / `.vsdx`)

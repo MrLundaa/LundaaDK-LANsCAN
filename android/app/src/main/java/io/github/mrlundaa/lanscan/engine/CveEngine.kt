@@ -10,6 +10,37 @@ import io.github.mrlundaa.lanscan.model.SecurityFinding
  */
 object CveEngine {
 
+    val BUILTIN_KEV_IDS: Set<String> = setOf(
+        "CVE-2021-41773",
+        "CVE-2021-42013",
+        "CVE-2017-0144",
+        "CVE-2017-7269",
+        "CVE-2018-14847",
+        "CVE-2023-44487",
+        "CVE-2018-0171"
+    )
+    private val CVE_ID_REGEX = Regex("\\bCVE-\\d{4}-\\d{4,7}\\b", RegexOption.IGNORE_CASE)
+
+    fun enrichWithKev(
+        findings: List<SecurityFinding>,
+        extraKevIds: Set<String> = emptySet()
+    ): List<SecurityFinding> {
+        val kevSet = BUILTIN_KEV_IDS + extraKevIds.map { it.uppercase() }
+        return findings.map { f ->
+            val blob = "${f.title} ${f.detail}"
+            val matched = CVE_ID_REGEX.findAll(blob).map { it.value.uppercase() }.firstOrNull { it in kevSet }
+            if (matched == null) {
+                f
+            } else {
+                val newTitle = if ("[CISA KEV]" in f.title) f.title else "[CISA KEV] ${f.title}"
+                val newSev = if (f.severity.order < RiskLevel.HIGH.order) RiskLevel.HIGH else f.severity
+                val note = " Actively exploited in the wild per CISA KEV ($matched)."
+                val newImpact = if (note.trim() in f.impact) f.impact else (f.impact.trimEnd() + note).trim()
+                f.copy(severity = newSev, title = newTitle, impact = newImpact)
+            }
+        }
+    }
+
     private fun verList(s: String): List<Int> =
         Regex("\\d+").findAll(s).take(4).mapNotNull { it.value.toIntOrNull() }.toList().ifEmpty { listOf(0) }
 
@@ -229,6 +260,6 @@ object CveEngine {
             }
         }
 
-        return out
+        return enrichWithKev(out)
     }
 }

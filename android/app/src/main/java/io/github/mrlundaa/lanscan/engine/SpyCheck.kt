@@ -195,8 +195,80 @@ object SpyCheck {
             tips = listOf(
                 "Inspect smoke detectors, USB wall chargers, bedside alarm clocks, air purifiers, photo frames, and mirrors.",
                 "Dim the lights and shine a flashlight slowly — camera lenses produce a small bright pinpoint reflection.",
+                "Check nearby Bluetooth/BLE devices for unknown AirTags, SmartTags, Tile trackers, or V380/ESP32-CAM setup beacons.",
                 "Note: Some covert cameras use a separate Wi-Fi SSID, cellular SIM, or local SD card without joining your Wi-Fi."
             )
+        )
+    }
+
+    data class BleDeviceAlert(
+        val mac: String,
+        val name: String,
+        val rssi: Int?,
+        val proximity: String,
+        val category: String,
+        val level: String, // "high" | "medium" | "clean"
+        val reason: String
+    )
+
+    private val BLE_TRACKERS = listOf(
+        Triple("airtag", "Apple AirTag / Find My Tracker", "high"),
+        Triple("find my", "Apple Find My Accessory / Tracker", "high"),
+        Triple("smarttag", "Samsung Galaxy SmartTag", "high"),
+        Triple("tile", "Tile Bluetooth Tracker", "high"),
+        Triple("chipolo", "Chipolo Bluetooth Tracker", "high"),
+        Triple("pebblebee", "Pebblebee Tracker", "high"),
+        Triple("smarttrack", "Eufy SmartTrack Tracker", "high"),
+        Triple("itag", "Generic iTag BLE Tracker", "medium")
+    )
+
+    private val BLE_CAMERAS = listOf(
+        Triple("v380", "V380 Hidden/Mini Wi-Fi Camera (BLE Setup)", "high"),
+        Triple("ipcam", "Covert IP Camera (BLE Pairing)", "high"),
+        Triple("minicam", "Mini Spy Camera (BLE Advertising)", "high"),
+        Triple("esp32-cam", "ESP32-CAM Camera Module", "high"),
+        Triple("tuya", "Tuya Smart-Cam / IoT BLE Device", "medium"),
+        Triple("espressif", "Espressif ESP32 BLE Module", "medium")
+    )
+
+    fun classifyBleAdvertisement(mac: String, name: String, rssi: Int? = null): BleDeviceAlert {
+        val nm = name.trim()
+        val low = nm.lowercase()
+        var level = "clean"
+        var cat = "BLE Device"
+        var reason = ""
+        for ((kw, lbl, sev) in BLE_TRACKERS) {
+            if (kw in low) {
+                level = sev
+                cat = "BLE Tracker"
+                reason = "Matches personal tracker signature ($lbl)"
+                break
+            }
+        }
+        if (level == "clean") {
+            for ((kw, lbl, sev) in BLE_CAMERAS) {
+                if (kw in low) {
+                    level = sev
+                    cat = "BLE Camera / IoT"
+                    reason = "Matches covert camera / IoT BLE signature ($lbl)"
+                    break
+                }
+            }
+        }
+        val prox = when {
+            rssi == null -> ""
+            rssi >= -55 -> "Very Close ($rssi dBm)"
+            rssi >= -72 -> "Same Room ($rssi dBm)"
+            else -> "Nearby ($rssi dBm)"
+        }
+        return BleDeviceAlert(
+            mac = mac.uppercase(),
+            name = nm.ifBlank { "(Unnamed BLE)" },
+            rssi = rssi,
+            proximity = prox,
+            category = cat,
+            level = level,
+            reason = reason
         )
     }
 }

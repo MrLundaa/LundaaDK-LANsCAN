@@ -34,12 +34,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..cve_engine import get_cve_pack_status, update_offline_cve_pack
 from ..flow_collector import FlowTopTalkersCollector
 from ..ha_mqtt import publish_home_assistant_discovery
 from ..hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
 from ..ldap_enrich import enrich_hosts_with_ad, query_ad_computers
 from ..models import HostRecord
 from ..netbox_dcim import build_printable_asset_sheet_html, export_netbox_csv, sync_hosts_to_netbox
+from ..quarantine import execute_quarantine_action
 from ..service_monitor import CriticalServiceMonitor
 from ..storage import StorageManager
 from ..trap_syslog import SyslogAndTrapReceiver
@@ -90,6 +92,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._build_netbox_dcim_tab()
         self._build_hypervisor_tab()
         self._build_ha_mqtt_tab()
+        self._build_threat_quarantine_tab()
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.75;'>100% pure-stdlib RFC protocols (mDNS / Syslog / SNMP Traps / NetFlow v5 / sFlow v5 / LDAPv3) — zero cloud dependencies.</small>"))
@@ -773,3 +776,115 @@ class EnterpriseMonitorDialog(QDialog):
             )
         else:
             self.mqtt_status_lbl.setText(f"<span style='color:#ef4444;'>MQTT publish failed: {res.get('error')}</span>")
+
+    # ---------------- Tab 10: Threat Intel (CISA KEV) & Authorized Quarantine ----------------
+    def _build_threat_quarantine_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+
+        # 1) Offline CISA KEV & CVE Pack Updater
+        lay.addWidget(QLabel("<b>1. Offline CISA KEV &amp; Vulnerability Pack (100% Opt-In Update):</b>"))
+        r_kev = QHBoxLayout()
+        st = get_cve_pack_status()
+        self.kev_status_lbl = QLabel(
+            f"Loaded: <b>{st['source']}</b> · Version: <code>{st['catalog_version']}</code> · "
+            f"<b>{st['kev_count']}</b> Known Exploited CVEs"
+            + (f" (updated {st['updated_at']})" if st.get("updated_at") else "")
+        )
+        self.kev_status_lbl.setWordWrap(True)
+        r_kev.addWidget(self.kev_status_lbl, 1)
+        kev_btn = QPushButton("Update Offline CISA KEV Pack Now")
+        kev_btn.clicked.connect(self._update_kev_pack)
+        r_kev.addWidget(kev_btn)
+        lay.addLayout(r_kev)
+
+        # 2) Authorized Infrastructure Quarantine (Zero ARP Spoofing)
+        lay.addWidget(QLabel("<br><b>2. Opt-In Authorized Host Quarantine / Release (Zero ARP Spoofing):</b>"))
+        q1 = QHBoxLayout()
+        q1.addWidget(QLabel("Provider:"))
+        self.q_prov = QComboBox()
+        self.q_prov.addItem("SNMPv2c Switch Port (ifAdminStatus)", "snmp")
+        self.q_prov.addItem("UniFi Controller (block-sta / unblock-sta)", "unifi")
+        self.q_prov.addItem("AdGuard Home (disallowed_clients)", "adguard")
+        self.q_prov.addItem("OPNsense Firewall Alias", "opnsense")
+        q1.addWidget(self.q_prov, 1)
+        self.q_target = QLineEdit()
+        self.q_target.setPlaceholderText("Target IP or MAC to isolate")
+        q1.addWidget(self.q_target, 1)
+        self.q_endpoint = QLineEdit()
+        self.q_endpoint.setPlaceholderText("Switch IP or Controller URL")
+        q1.addWidget(self.q_endpoint, 2)
+        lay.addLayout(q1)
+
+        q2 = QHBoxLayout()
+        self.q_param = QLineEdit()
+        self.q_param.setPlaceholderText("ifIndex (SNMP) / Site (UniFi) / Alias (OPNsense)")
+        q2.addWidget(self.q_param, 1)
+        self.q_user = QLineEdit()
+        self.q_user.setPlaceholderText("RW Community (SNMP) / User / API Key")
+        q2.addWidget(self.q_user, 1)
+        self.q_secret = QLineEdit()
+        self.q_secret.setPlaceholderText("Password / API Secret (never stored)")
+        self.q_secret.setEchoMode(QLineEdit.Password)
+        q2.addWidget(self.q_secret, 1)
+        lay.addLayout(q2)
+
+        q3 = QHBoxLayout()
+        self.q_confirm = QLineEdit()
+        self.q_confirm.setPlaceholderText("MANDATORY: Re-type exact Target IP/MAC to confirm")
+        q3.addWidget(self.q_confirm, 2)
+        btn_iso = QPushButton("Quarantine / Isolate Host")
+        btn_iso.setStyleSheet("background:#b91c1c;color:#fff;font-weight:bold;padding:5px 10px;")
+        btn_iso.clicked.connect(lambda: self._run_quarantine(True))
+        btn_rel = QPushButton("Release / Unblock Host")
+        btn_rel.clicked.connect(lambda: self._run_quarantine(False))
+        q3.addWidget(btn_iso)
+        q3.addWidget(btn_rel)
+        lay.addLayout(q3)
+
+        self.q_status_lbl = QLabel(
+            "Every quarantine or release action requires exact target confirmation, uses native infrastructure APIs (zero ARP spoofing), and logs to the Event Timeline."
+        )
+        self.q_status_lbl.setWordWrap(True)
+        lay.addWidget(self.q_status_lbl)
+        lay.addStretch(1)
+        self.tabs.addTab(tab, "Threat Intel & Quarantine")
+
+    def _update_kev_pack(self) -> None:
+        res = update_offline_cve_pack()
+        if res.get("ok"):
+            self.kev_status_lbl.setText(
+                f"<span style='color:#4ade80;'>Updated CISA KEV offline pack ({res['kev_count']} CVEs, v{res.get('catalog_version', '')}, sha256:{res.get('sha256', '')}).</span>"
+            )
+        else:
+            self.kev_status_lbl.setText(f"<span style='color:#ef4444;'>KEV update failed: {res.get('error')}</span>")
+
+    def _run_quarantine(self, isolate: bool) -> None:
+        prov = str(self.q_prov.currentData() or "snmp")
+        tgt = self.q_target.text().strip()
+        ep = self.q_endpoint.text().strip()
+        extra = self.q_param.text().strip()
+        kwargs: dict[str, Any] = {
+            "base_url": ep,
+            "switch_ip": ep,
+            "username": self.q_user.text().strip(),
+            "community": self.q_user.text().strip(),
+            "password": self.q_secret.text(),
+            "site": extra or "default",
+            "alias_name": extra or "LANsCAN_Quarantine",
+            "if_index": int(extra) if extra.isdigit() else 0,
+        }
+        res = execute_quarantine_action(prov, tgt, self.q_confirm.text().strip(), quarantine=isolate, **kwargs)
+        if res.get("ok"):
+            ev_type = "HOST_QUARANTINED" if isolate else "HOST_RELEASED"
+            self._storage.append_custom_timeline_event(
+                event_type=ev_type,
+                severity="high" if isolate else "low",
+                ip=tgt,
+                name=tgt,
+                detail=str(res.get("detail") or ev_type),
+            )
+            self.q_status_lbl.setText(f"<span style='color:#4ade80;'><b>{ev_type}:</b> {res.get('detail')}</span>")
+            self.q_confirm.clear()
+        else:
+            self.q_status_lbl.setText(f"<span style='color:#ef4444;'>Action blocked/failed: {res.get('error')}</span>")

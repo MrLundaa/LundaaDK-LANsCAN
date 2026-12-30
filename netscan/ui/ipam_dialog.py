@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ..dhcp_monitor import fetch_dhcp_pool_status
 from ..models import DEFAULT_COLORS, HostRecord
+from ..storage import StorageManager
 
 
 class _DhcpWorker(QThread):
@@ -47,17 +48,22 @@ class IpamDialog(QDialog):
         target_range: str = "",
         category_colors: dict[str, str] | None = None,
         on_select_host: Callable[[str], None] | None = None,
+        storage: StorageManager | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("LANsCAN — Visual /24 IPAM Subnet Utilization Grid")
-        self.resize(1040, 720)
+        self.setWindowTitle("LANsCAN — Visual /24 IPAM Subnet Utilization Grid & Lease History")
+        self.resize(1060, 760)
         self._hosts = list(hosts)
         self._cat_colors = category_colors or DEFAULT_COLORS["categories"]
         self._on_select = on_select_host
+        self._storage = storage
         self._by_ip: dict[str, HostRecord] = {h.ip: h for h in self._hosts}
         self._dhcp_leases: dict[str, dict[str, str]] = {}
         self._dhcp_worker: _DhcpWorker | None = None
+        self._conflicts: dict[str, dict] = {
+            c["ip"]: c for c in (self._storage.detect_ip_conflicts(24) if self._storage else [])
+        }
 
         # Discover all /24 prefixes present across hosts and target_range
         prefixes: list[str] = []
@@ -169,6 +175,21 @@ class IpamDialog(QDialog):
         scroll.setWidget(self.grid_holder)
         layout.addWidget(scroll, 1)
 
+        # Per-IP Lease History Audit Drawer
+        hist_row = QHBoxLayout()
+        self.history_lbl = QLabel(
+            "<b>Per-IP Lease History & Conflict Audit:</b> Click any IP cell above to see who held that IP over time."
+        )
+        self.history_lbl.setWordWrap(True)
+        self.history_lbl.setStyleSheet("padding: 7px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 12px;")
+        hist_row.addWidget(self.history_lbl, 1)
+        self.open_host_btn = QPushButton("Inspect Selected Host")
+        self.open_host_btn.setVisible(False)
+        self.open_host_btn.clicked.connect(self._open_selected_host)
+        hist_row.addWidget(self.open_host_btn)
+        layout.addLayout(hist_row)
+        self._selected_ip = ""
+
         self._suggested_ip = ""
         self._render_grid()
 
@@ -226,41 +247,49 @@ class IpamDialog(QDialog):
                         border = "2px solid #f59e0b"
                     else:
                         border = "1px solid rgba(255,255,255,0.22)"
+                if ip in self._conflicts:
+                    border = "3px solid #f43f5e"
                 btn.setStyleSheet(
                     f"QPushButton {{ background: {bg}; color: {fg}; border: {border}; border-radius: 5px; }}"
                     f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
                 )
                 lease = self._dhcp_leases.get(ip)
                 lease_tip = f"\nDHCP Lease: {lease.get('hostname') or '—'} ({lease.get('expires') or 'active'})" if lease else ""
+                conf_tip = f"\n⚠ IP CONFLICT (24h): {', '.join(self._conflicts[ip]['macs'])}" if ip in self._conflicts else ""
                 tip = (
                     f"{ip} — {h.display_name()}\n"
                     f"Status: {'OFFLINE (baseline)' if is_off else 'ONLINE'}\n"
                     f"MAC: {h.mac or '—'} ({h.vendor or 'Unknown'})\n"
                     f"Switch Port: {h.switch_port or '—'}\n"
-                    f"Risk: {h.risk_level.upper()} ({len(h.security_findings)} finding(s)){lease_tip}"
+                    f"Risk: {h.risk_level.upper()} ({len(h.security_findings)} finding(s)){lease_tip}{conf_tip}"
                 )
                 btn.setToolTip(tip)
-                btn.clicked.connect(lambda _=False, target_ip=ip: self._pick_host(target_ip))
+                btn.clicked.connect(lambda _=False, target_ip=ip: self._inspect_cell_history(target_ip))
             else:
                 btn.setStyleSheet(
                     "QPushButton { background: #111827; color: #4b5563; border: 1px solid #1f2937; border-radius: 5px; }"
                     "QPushButton:hover { border: 1px solid #38bdf8; color: #cbd5e1; }"
                 )
-                btn.setToolTip(f"{ip} — FREE / Available (click to copy IP)")
-                btn.clicked.connect(lambda _=False, free_ip=ip: self._copy_ip(free_ip))
+                btn.setToolTip(f"{ip} — FREE / Available (click to copy IP & check lease history)")
+                btn.clicked.connect(lambda _=False, free_ip=ip: self._click_free_cell(free_ip))
 
             self.grid_layout.addWidget(btn, r, c)
 
         used_total = online_cnt + offline_cnt
         free_cnt = max(0, 254 - used_total)
         util_pct = (used_total / 254.0) * 100.0
+        conf_in_prefix = sum(1 for cip in self._conflicts if cip.startswith(prefix + "."))
+        conf_html = (
+            f" &nbsp;|&nbsp; <span style='color:#f43f5e;'><b>IP Conflicts (24h):</b> {conf_in_prefix}</span>"
+            if conf_in_prefix else ""
+        )
         self.kpi_lbl.setText(
             f"<b>{prefix}.0/24</b> &nbsp;|&nbsp; "
             f"<span style='color:#4ade80;'><b>Online:</b> {online_cnt}</span> &nbsp;|&nbsp; "
             f"<span style='color:#94a3b8;'><b>Offline Baseline:</b> {offline_cnt}</span> &nbsp;|&nbsp; "
             f"<span style='color:#38bdf8;'><b>Free Usable:</b> {free_cnt}</span> &nbsp;|&nbsp; "
             f"<b>Utilization:</b> {util_pct:.1f}% &nbsp;|&nbsp; "
-            f"<span style='color:{'#ef4444' if risk_cnt else '#22c55e'};'><b>Hosts w/ Risk:</b> {risk_cnt}</span>"
+            f"<span style='color:{'#ef4444' if risk_cnt else '#22c55e'};'><b>Hosts w/ Risk:</b> {risk_cnt}</span>{conf_html}"
         )
         self._update_suggested_ip()
 
@@ -314,6 +343,38 @@ class IpamDialog(QDialog):
         warn = f" &nbsp;|&nbsp; <span style='color:#ef4444;'><b>{res['warning']}</b></span>" if res.get("warning") else ""
         self.dhcp_status_lbl.setText(f"<b>{res.get('provider', 'DHCP')}:</b> {pool_s}{warn}")
         self._render_grid()
+
+    def _click_free_cell(self, ip: str) -> None:
+        self._copy_ip(ip)
+        self._inspect_cell_history(ip)
+
+    def _inspect_cell_history(self, ip: str) -> None:
+        self._selected_ip = ip
+        has_host = ip in self._by_ip
+        self.open_host_btn.setVisible(has_host and self._on_select is not None)
+        entries = self._storage.get_ip_history(ip) if self._storage else []
+        if not isinstance(entries, list):
+            entries = []
+        conf = self._conflicts.get(ip)
+        hdr = f"<b>Lease History for <code>{ip}</code></b>"
+        if conf:
+            hdr += f" &nbsp;<span style='color:#f43f5e;'><b>[IP CONFLICT: {', '.join(conf['macs'])}]</b></span>"
+        if entries:
+            parts = [
+                f"<code>{e.get('mac') or 'no-mac'}</code> ({e.get('name') or '—'}, {e.get('vendor') or 'Unknown'} · "
+                f"seen {e.get('seen_count', 1)}x, last {e.get('last_seen', '')})"
+                for e in entries[:4]
+            ]
+            self.history_lbl.setText(hdr + "<br>" + " &nbsp;|&nbsp; ".join(parts))
+        elif has_host:
+            h = self._by_ip[ip]
+            self.history_lbl.setText(hdr + f"<br>Currently held by <b>{h.display_name()}</b> (<code>{h.mac or '—'}</code>).")
+        else:
+            self.history_lbl.setText(hdr + " — Never observed on this network (copied to clipboard).")
+
+    def _open_selected_host(self) -> None:
+        if self._selected_ip:
+            self._pick_host(self._selected_ip)
 
     def _pick_host(self, ip: str) -> None:
         if self._on_select:

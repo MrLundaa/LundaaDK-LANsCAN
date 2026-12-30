@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from . import __app_name__, __version__
+from .cve_engine import get_cve_pack_status, update_offline_cve_pack
 from .diagram_export import build_topology_vsdx_bytes, export_topology_drawio, export_topology_mermaid
 from .engine import NetworkScanner
 from .exporters import _build_topology_svg, compute_security_grade
@@ -293,6 +294,16 @@ class WebAgentState:
                 self.storage.record_timeline_events(target, results, [])
 
             self.storage.record_uptime_sample(target, results)
+            ip_conflicts = self.storage.record_ip_history(results)
+            for cf in ip_conflicts:
+                self.storage.append_custom_timeline_event(
+                    event_type="IP_CONFLICT",
+                    severity="critical",
+                    ip=cf["ip"],
+                    name=cf["ip"],
+                    detail=cf["detail"],
+                    network=target,
+                )
             self.storage.save_scan_snapshot(target, self.mode, dur, results, cfg.dns_servers)
 
             wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
@@ -684,6 +695,14 @@ def create_web_server(
                 self._send_json(state.service_monitor.snapshot())
             elif path == "/api/nodes":
                 self._send_json(state.storage.list_remote_sites())
+            elif path == "/api/ip-history":
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                ip_q = (qs.get("ip") or [""])[0].strip()
+                self._send_json({"ip": ip_q or "all", "history": state.storage.get_ip_history(ip_q)})
+            elif path == "/api/ip-conflicts":
+                self._send_json(state.storage.detect_ip_conflicts(24))
+            elif path == "/api/cve-pack":
+                self._send_json(get_cve_pack_status())
             else:
                 self._send_json({"error": "Not found"}, 404)
 
@@ -695,6 +714,9 @@ def create_web_server(
             if path == "/api/scan":
                 threading.Thread(target=state.run_scan_once, daemon=True).start()
                 self._send_json({"status": "scan_started"}, 202)
+            elif path == "/api/cve-pack/update":
+                res = update_offline_cve_pack()
+                self._send_json(res, 200 if res.get("ok") else 500)
             elif path == "/api/nodes/sync":
                 try:
                     clen = int(self.headers.get("Content-Length", "0"))

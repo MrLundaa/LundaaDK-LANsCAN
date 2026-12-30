@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import HostRecord
-from ..spy_check import SPYCAM_PORTS, analyze_hidden_cameras, probe_spycam_ports
+from ..spy_check import SPYCAM_PORTS, analyze_hidden_cameras, probe_spycam_ports, scan_nearby_ble_devices
 
 
 class _SpyProbeWorker(QThread):
@@ -31,6 +31,13 @@ class _SpyProbeWorker(QThread):
     def run(self) -> None:
         res = probe_spycam_ports(self._ips)
         self.done.emit(res)
+
+
+class _BleScanWorker(QThread):
+    done = Signal(dict)
+
+    def run(self) -> None:
+        self.done.emit(scan_nearby_ble_devices(duration_sec=5))
 
 
 class SpyCheckDialog(QDialog):
@@ -53,6 +60,8 @@ class SpyCheckDialog(QDialog):
         self._on_select = on_select_host
         self._extra_ports: dict[str, list[int]] = {}
         self._worker: _SpyProbeWorker | None = None
+        self._ble_worker: _BleScanWorker | None = None
+        self._ble_devices: list[dict[str, Any]] = []
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -74,6 +83,11 @@ class SpyCheckDialog(QDialog):
         self.probe_btn.setToolTip("Probes common RTSP/ONVIF/DVR/P2P camera ports (554, 8554, 1935, 5000, 6668, 8899, 10554, 34567, 37777). Never touches printer ports.")
         self.probe_btn.clicked.connect(self._run_active_probe)
         bar.addWidget(self.probe_btn)
+
+        self.ble_btn = QPushButton("Scan Nearby BLE Trackers & Cams")
+        self.ble_btn.setToolTip("Passive nearby Bluetooth LE scan for AirTag, SmartTag, Tile, and BLE-advertising mini spy cameras (Linux BlueZ).")
+        self.ble_btn.clicked.connect(self._run_ble_scan)
+        bar.addWidget(self.ble_btn)
         bar.addStretch(1)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.accept)
@@ -92,6 +106,12 @@ class SpyCheckDialog(QDialog):
         layout.addWidget(self.table, 1)
 
         # Physical Checklist Tips
+        self.ble_lbl = QLabel("")
+        self.ble_lbl.setWordWrap(True)
+        self.ble_lbl.setVisible(False)
+        self.ble_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; font-size: 12px;")
+        layout.addWidget(self.ble_lbl)
+
         self.tips_lbl = QLabel("")
         self.tips_lbl.setWordWrap(True)
         self.tips_lbl.setStyleSheet("padding: 8px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 12px;")
@@ -114,6 +134,33 @@ class SpyCheckDialog(QDialog):
         self.probe_btn.setText(f"Re-Probe Covert Camera Ports ({len(SPYCAM_PORTS)} ports)")
         self._extra_ports = found
         self._refresh()
+
+    def _run_ble_scan(self) -> None:
+        self.ble_btn.setEnabled(False)
+        self.ble_btn.setText("Scanning BLE (5s)...")
+        self._ble_worker = _BleScanWorker()
+        self._ble_worker.done.connect(self._on_ble_done)
+        self._ble_worker.start()
+
+    def _on_ble_done(self, res: dict[str, Any]) -> None:
+        self.ble_btn.setEnabled(True)
+        self.ble_btn.setText("Scan Nearby BLE Trackers & Cams")
+        self.ble_lbl.setVisible(True)
+        self._ble_devices = list(res.get("flagged") or [])
+        if not res.get("available"):
+            self.ble_lbl.setText(f"<b>Nearby BLE Scan:</b> {res.get('note', 'Unavailable')}")
+            return
+        flagged = res.get("flagged") or []
+        if flagged:
+            items = "".join(
+                f"<li><b>[{d['level'].upper()}] {d['name']}</b> (<code>{d['mac']}</code>"
+                + (f" · {d['proximity']}" if d.get("proximity") else "")
+                + f") — {d['reason']}</li>"
+                for d in flagged[:10]
+            )
+            self.ble_lbl.setText(f"<span style='color:#f97316;'><b>BLE Tracker / Covert-Cam Alert ({len(flagged)}):</b></span><ul>{items}</ul>")
+        else:
+            self.ble_lbl.setText(f"<span style='color:#4ade80;'><b>BLE Scan Clear:</b></span> {res.get('note', '')}")
 
     def _refresh(self) -> None:
         res = analyze_hidden_cameras(

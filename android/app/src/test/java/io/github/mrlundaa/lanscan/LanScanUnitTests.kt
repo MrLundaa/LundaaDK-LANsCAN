@@ -913,4 +913,26 @@ class LanScanUnitTests {
         assertEquals("VM 210", parsed.upstreamPortName)
         assertEquals(listOf(3389), parsed.openPorts())
     }
+
+    @Test
+    fun wave9_cisaKevBadges_andBleTrackerSpyCheck() {
+        val apacheHost = HostRecord(
+            ip = "10.10.0.99",
+            services = listOf(ServiceInfo(port = 80, http = HttpProbeInfo(server = "Apache/2.4.49 (Unix)")))
+        )
+        val cves = CveEngine.evaluateOfflineCves(apacheHost)
+        assertTrue(cves.any { "[CISA KEV]" in it.title && it.severity == RiskLevel.CRITICAL })
+
+        val airtag = SpyCheck.classifyBleAdvertisement("11:22:33:44:55:66", "Apple AirTag", -50)
+        assertEquals("high", airtag.level)
+        assertEquals("BLE Tracker", airtag.category)
+        assertTrue("Very Close" in airtag.proximity)
+
+        val v380 = SpyCheck.classifyBleAdvertisement("AA:BB:CC:11:22:33", "V380-MiniCam", -66)
+        assertEquals("high", v380.level)
+        assertEquals("BLE Camera / IoT", v380.category)
+
+        val headphones = SpyCheck.classifyBleAdvertisement("DE:AD:BE:EF:00:01", "Sony WH-1000XM5", -78)
+        assertEquals("clean", headphones.level)
+    }
 }
