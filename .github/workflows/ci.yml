@@ -17,6 +17,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Qt6 / PySide6 runtime for UI import verification
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+          python3 -m pip install --quiet PySide6
+
       - name: Check version consistency across packaging files
         run: |
           python3 - <<'EOF'
@@ -39,6 +45,8 @@ jobs:
           EOF
 
       - name: Compile check, CLI version & Python unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           python3 -m compileall -q netscan main.py scripts tests
           python3 main.py --version
@@ -61,7 +69,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install PySide6 for UI import verification
+        run: python -m pip install --quiet PySide6
+
       - name: Compile check, CLI version, unit tests & Windows adapter detection smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           python -m compileall -q netscan main.py scripts tests
           python main.py --version

@@ -169,6 +169,9 @@ class TestFlagshipFeatures(unittest.TestCase):
             self.assertGreater(os.path.getsize(out_p), 2000)
 
     def test_all_new_ui_dialogs_import_cleanly(self) -> None:
+        import importlib.util
+        if importlib.util.find_spec("PySide6") is None:
+            self.skipTest("PySide6 not installed in this environment")
         from netscan.ui.ipam_dialog import IpamDialog
         from netscan.ui.main_window import MainWindow
         from netscan.ui.spy_check_dialog import SpyCheckDialog

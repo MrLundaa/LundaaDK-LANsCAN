@@ -154,6 +154,9 @@ class TestWave2AndSysadminFeatures(unittest.TestCase):
     def test_ui_modules_import_cleanly(self) -> None:
         # Guard against runtime UI ImportErrors (py_compile only checks syntax)
         import importlib
+        import importlib.util
+        if importlib.util.find_spec("PySide6") is None:
+            self.skipTest("PySide6 not installed in this environment")
         for mod in (
             "netscan.ui.main_window",
             "netscan.ui.topology_dialog",
