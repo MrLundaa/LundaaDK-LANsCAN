@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..models import HostRecord, RISK_COLORS
+from ..models import DEFAULT_COLORS, HostRecord
 
 
 class _ZoomGraphicsView(QGraphicsView):
@@ -53,7 +53,7 @@ class _HostNodeItem(QGraphicsRectItem):
         self.setCursor(Qt.PointingHandCursor)
         self.setAcceptHoverEvents(True)
 
-        risk_col = RISK_COLORS.get(host.risk_level, "#334155")
+        risk_col = DEFAULT_COLORS.get("risk", {}).get(host.risk_level, "#334155")
         border_col = risk_col if host.risk_level in ("critical", "high", "medium") else cat_color
         pen_w = 2.6 if host.risk_level in ("critical", "high") else 1.8
         self.setBrush(QBrush(QColor("#111c32")))

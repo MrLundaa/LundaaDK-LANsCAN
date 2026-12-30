@@ -151,6 +151,17 @@ class TestWave2AndSysadminFeatures(unittest.TestCase):
         self.assertTrue(any("MAC changed" in a["title"] for a in alerts))
         self.assertTrue(any("New device joined" in a["title"] for a in alerts))
 
+    def test_ui_modules_import_cleanly(self) -> None:
+        # Guard against runtime UI ImportErrors (py_compile only checks syntax)
+        import importlib
+        for mod in (
+            "netscan.ui.main_window",
+            "netscan.ui.topology_dialog",
+            "netscan.ui.health_dashboard",
+            "netscan.ui.host_detail",
+        ):
+            importlib.import_module(mod)
+
 
 if __name__ == "__main__":
     unittest.main()

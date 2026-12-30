@@ -7,6 +7,12 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.0.1] - 2026-12-30
+
+### Fixed
+- **Desktop Startup Hotfix (`ImportError` in `topology_dialog.py`):** Fixed `netscan/ui/topology_dialog.py` importing `DEFAULT_COLORS` (`DEFAULT_COLORS["risk"]`) instead of nonexistent `RISK_COLORS`, restoring clean Desktop startup on Linux and Windows.
+- Added automated runtime UI module import verification (`test_ui_modules_import_cleanly`) to prevent future UI import regressions.
+
 ## [1.0.0] - 2026-12-30
 
 ### Major Release — Complete Sysadmin Network Discovery, Security, Topology & Watchdog Suite (Desktop & Android)
