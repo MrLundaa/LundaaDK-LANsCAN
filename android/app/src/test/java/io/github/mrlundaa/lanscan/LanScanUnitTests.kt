@@ -1,0 +1,230 @@
+package io.github.mrlundaa.lanscan
+
+import io.github.mrlundaa.lanscan.engine.HostClassifier
+import io.github.mrlundaa.lanscan.engine.LanScanner
+import io.github.mrlundaa.lanscan.engine.NetworkEnv
+import io.github.mrlundaa.lanscan.engine.OuiLookup
+import io.github.mrlundaa.lanscan.engine.ProtocolProbes
+import io.github.mrlundaa.lanscan.engine.UpdateChecker
+import io.github.mrlundaa.lanscan.model.DeviceCategory
+import io.github.mrlundaa.lanscan.model.HostRecord
+import io.github.mrlundaa.lanscan.model.HttpProbeInfo
+import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.model.ServiceInfo
+import io.github.mrlundaa.lanscan.model.TlsCertInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LanScanUnitTests {
+
+    @Test
+    fun parseTargetIps_supportsCidrDashShortDashAndSingleIp() {
+        assertEquals(listOf("10.10.0.1", "10.10.0.2"), NetworkEnv.parseTargetIps("10.10.0.0/30"))
+        assertEquals(listOf("10.10.0.5", "10.10.0.6", "10.10.0.7"), NetworkEnv.parseTargetIps("10.10.0.5-10.10.0.7"))
+        assertEquals(listOf("10.10.0.5", "10.10.0.6", "10.10.0.7"), NetworkEnv.parseTargetIps("10.10.0.5-7"))
+        assertEquals(listOf("10.10.0.42"), NetworkEnv.parseTargetIps("10.10.0.42"))
+        assertTrue(NetworkEnv.parseTargetIps("   ").isEmpty())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseTargetIps_rejectsInvertedRange() {
+        NetworkEnv.parseTargetIps("10.10.0.20-10.10.0.10")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseTargetIps_rejectsOversizedRange() {
+        NetworkEnv.parseTargetIps("10.10.0.1-10.10.25.254")
+    }
+
+    @Test
+    fun ouiLookup_normalizesMacDetectsVendorAndExtractsFromText() {
+        assertEquals("b8:27:eb:a8:75:32", OuiLookup.normalizeMac("B8-27-EB-A8-75-32"))
+        assertEquals("", OuiLookup.normalizeMac("00:00:00:00:00:00"))
+        assertEquals("", OuiLookup.normalizeMac("ff:ff:ff:ff:ff:ff"))
+        assertEquals("", OuiLookup.normalizeMac("not-a-mac"))
+
+        assertTrue(OuiLookup.lookupVendor("bc:24:11:aa:bb:cc").contains("Proxmox", ignoreCase = true))
+        assertTrue(OuiLookup.lookupVendor("7a:51:22:11:33:44").contains("Randomized", ignoreCase = true))
+
+        assertEquals("b8:27:eb:a8:75:32", OuiLookup.extractMacFromText("agh2 [b8:27:eb:a8:75:32]._workstation._tcp"))
+        assertEquals("68:ec:8a:11:22:33", OuiLookup.extractMacFromText("type=DIRIGERA ethmac=68:EC:8A:11:22:33"))
+    }
+
+    @Test
+    fun updateChecker_comparesSemVerAccurately() {
+        assertEquals(Triple(0, 4, 3), UpdateChecker.parseSemVer("v0.4.3"))
+        assertEquals(Triple(1, 10, 2), UpdateChecker.parseSemVer("1.10.2"))
+        assertEquals(Triple(0, 0, 0), UpdateChecker.parseSemVer("invalid"))
+
+        assertTrue(UpdateChecker.isNewer("v0.4.4", "0.4.3"))
+        assertTrue(UpdateChecker.isNewer("0.5.0", "0.4.9"))
+        assertFalse(UpdateChecker.isNewer("0.4.3", "0.4.3"))
+        assertFalse(UpdateChecker.isNewer("0.4.2", "0.4.3"))
+    }
+
+    @Test
+    fun deviceCategory_countLegacyMigrationAndEffectiveKey() {
+        assertEquals(17, DeviceCategory.entries.size)
+        assertEquals(DeviceCategory.ROUTER_GW, DeviceCategory.fromKey("network"))
+        assertEquals(DeviceCategory.PRINTER, DeviceCategory.fromKey("iot_printer"))
+        assertEquals(DeviceCategory.DNS_SERVER, DeviceCategory.fromKey("dns_server"))
+        assertEquals(DeviceCategory.UNKNOWN, DeviceCategory.fromKey("does_not_exist"))
+
+        val host = HostRecord(ip = "10.10.0.50", category = DeviceCategory.SERVER, categoryOverride = "custom_lab")
+        assertEquals("custom_lab", host.effectiveCategoryKey(setOf("custom_lab")))
+        assertEquals("server", host.effectiveCategoryKey(emptySet()))
+    }
+
+    @Test
+    fun rawPrinterSpoolerPorts_areExplicitlyGuarded() {
+        assertTrue(515 in ProtocolProbes.RAW_PRINTER_PORTS)
+        assertTrue(9100 in ProtocolProbes.RAW_PRINTER_PORTS)
+        assertTrue(9107 in ProtocolProbes.RAW_PRINTER_PORTS)
+        assertTrue(LanScanner.CURATED_PORTS.none { it in ProtocolProbes.RAW_PRINTER_PORTS })
+    }
+
+    @Test
+    fun enrich_denonAvrPort23AndExpiredSelfSignedCertAreLowWithExplanations() {
+        val raw = HostRecord(
+            ip = "10.10.0.52",
+            vendor = "D&M Holdings Inc.",
+            smartDevice = "Denon AVR-X3800H (Denon/Marantz AVR)",
+            services = listOf(
+                ServiceInfo(port = 23),
+                ServiceInfo(
+                    port = 10443,
+                    tls = TlsCertInfo(
+                        cn = "Denon AVR",
+                        issuer = "Denon AVR",
+                        notAfter = "2025-01-01",
+                        daysLeft = -100,
+                        selfSigned = true,
+                        tlsVersion = "TLSv1.2"
+                    )
+                )
+            )
+        )
+        val enriched = HostClassifier.enrich(raw, gatewayIp = "10.10.0.1")
+        assertEquals(DeviceCategory.AUDIO_AV, enriched.category)
+        assertEquals(RiskLevel.LOW, enriched.riskLevel)
+        assertEquals(2, enriched.securityFindings.size)
+        for (f in enriched.securityFindings) {
+            assertEquals(RiskLevel.LOW, f.severity)
+            assertTrue(f.explanation.isNotBlank())
+            assertTrue(f.impact.isNotBlank())
+            assertTrue(f.recommendation.isNotBlank())
+        }
+    }
+
+    @Test
+    fun enrich_genericTelnetIsHighRisk() {
+        val enriched = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.15", vendor = "Super Micro Computer", services = listOf(ServiceInfo(port = 23))),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(RiskLevel.HIGH, enriched.riskLevel)
+        assertEquals(23, enriched.securityFindings.first().port)
+    }
+
+    @Test
+    fun enrich_realWorldLanFixturesClassifyAccurately() {
+        // 1) AdGuard Home DNS Server (agh1 on Proxmox)
+        val agh1 = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.5",
+                vendor = "Proxmox Server Solutions GmbH",
+                ptr = mapOf("10.10.0.5" to listOf("agh1.lan")),
+                cockpitHostname = "agh1",
+                services = listOf(
+                    ServiceInfo(port = 53),
+                    ServiceInfo(port = 80, http = HttpProbeInfo(location = "/login.html", title = "Login")),
+                    ServiceInfo(port = 9090)
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.DNS_SERVER, agh1.category)
+        assertTrue(agh1.summary.contains("AdGuard Home", ignoreCase = true))
+
+        // 2) KDE Connect Desktop & Fedora Laptop (must NOT false-positive on "deco")
+        val pc = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.10",
+                vendor = "GIGA-BYTE TECHNOLOGY",
+                mdnsServices = listOf("abc._kdeconnect._udp"),
+                mdnsTxt = mapOf("kde_type" to "desktop", "kde_name" to "LundaaDK-PC")
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.WORKSTATION, pc.category)
+
+        val laptop = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.127",
+                vendor = "Randomized MAC (Private)",
+                ptr = mapOf("10.10.0.5" to listOf("JukeBox")),
+                mdnsServices = listOf("xyz._kdeconnect._udp"),
+                mdnsTxt = mapOf("kde_type" to "laptop", "kde_name" to "fedora")
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.WORKSTATION, laptop.category)
+        assertEquals("JukeBox", laptop.bestName)
+
+        // 3) LG Innotek Air Conditioner / Heat Pump -> Smart Home
+        val lgAc = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.30",
+                vendor = "LG Innotek",
+                ptr = mapOf("10.10.0.5" to listOf("LGE_AC2_open"))
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, lgAc.category)
+
+        // 4) Google Nest Hub & Lenovo Smart Clock -> Smart Home
+        val nestHub = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.50", castName = "Hub Stue", castModel = "Google Nest Hub"),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, nestHub.category)
+
+        val smartClock = HostClassifier.enrich(
+            HostRecord(ip = "10.10.0.57", castName = "Hub Køkken", castModel = "Lenovo Smart Clock"),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, smartClock.category)
+
+        // 5) Multi-app dashboard -> Server
+        val dashboard = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.248",
+                services = listOf(
+                    ServiceInfo(
+                        port = 80,
+                        http = HttpProbeInfo(
+                            title = "LundaaNET - Netværksoversigt",
+                            hints = listOf("Pi-hole", "UniFi", "QNAP", "Proxmox VE", "Home Assistant")
+                        )
+                    )
+                )
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SERVER, dashboard.category)
+        assertEquals("LundaaNET - Netværksoversigt", dashboard.bestName)
+
+        // 6) IKEA Dirigera -> Smart Home
+        val dirigera = HostClassifier.enrich(
+            HostRecord(
+                ip = "10.10.0.45",
+                vendor = "IKEA of Sweden AB",
+                mdnsTxt = mapOf("type" to "DIRIGERA")
+            ),
+            gatewayIp = "10.10.0.1"
+        )
+        assertEquals(DeviceCategory.SMARTHOME, dirigera.category)
+    }
+}

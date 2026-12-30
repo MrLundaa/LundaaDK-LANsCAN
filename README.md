@@ -8,7 +8,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011%20%7C%20Android-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![Qt6 / PySide6](https://img.shields.io/badge/GUI-Qt6%20%7C%20Material%203-41cd52.svg)](https://doc.qt.io/qtforpython-6/)
 
-A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, and security auditor — built to find **everything** on your LAN where traditional IP scanners fall short.
+A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
 > **Current Version:** `0.4.3` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
@@ -19,26 +19,33 @@ A native **Linux**, **Windows 11**, and **Android (Phone & Tablet)** local netwo
 
 ## Why LANsCAN?
 
-Traditional scanners (like Angry IP Scanner) rely mostly on ICMP ping and a single reverse DNS lookup—missing ping-blocking devices, static-IP homelab containers, smart-home speakers, printers, cameras, and mail/game servers.
+Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup — missing ping-blocking devices, static-IP homelab containers, smart-home hubs, AV receivers, printers, cameras, DNS servers, and mail/game servers.
 
-**LANsCAN** combines **20+ active & passive discovery layers** into one fast, color-coded native desktop app that works out of the box **without root** (plus an optional single-prompt `pkexec` Aggressive Mode for Layer-2 & OS-level visibility).
+**LANsCAN** combines **20+ active & passive discovery layers**, **17 granular device categories + custom categories**, **per-network intruder/change monitoring**, and **plain-English security explanations** into one fast, 100% local, zero-telemetry app across Desktop and Android.
 
 ### Highlights
 
-- **Multi-Layer Host Discovery:** Parallel ICMP ping (**RTT latency in ms & TTL**), TCP connect probes (`open` or `ECONNREFUSED`), UDP ARP-nudges, kernel ARP inspection, local OUI vendor lookup, and **IPv6 neighbor mapping**.
+- **Multi-Layer Host Discovery & Offline Vendor Identification:**
+  - Parallel ICMP ping (**RTT latency in ms & TTL**), TCP connect probes (`open` or `ECONNREFUSED`), UDP ARP-nudges, kernel ARP inspection, **full 38,900+ offline IEEE OUI vendor lookup** (on both Desktop and Android), randomized MAC detection, and **IPv6 neighbor mapping**.
 - **20+ Protocol & Device Resolvers:**
-  - **Network & Infra:** Multi-resolver Reverse DNS (flags PTR mismatches + DNS `version.bind`), NTP stratum, **Ubiquiti Discovery (`UDP 10001`)**, **MikroTik MNDP (`UDP 5678`)**, **pure-Python SNMP v2c**, **WS-Discovery / ONVIF (`UDP 3702`)**, mDNS/Avahi (full UTF-8 decoding), NetBIOS, SSDP/UPnP.
+  - **Network & Infra:** Multi-resolver Reverse DNS (flags PTR mismatches + DNS `version.bind`), NTP stratum, **Ubiquiti Discovery (`UDP 10001`)**, **MikroTik MNDP (`UDP 5678`)**, **pure-Python / Kotlin SNMP v2c**, **WS-Discovery / ONVIF (`UDP 3702`)**, full **mDNS / Bonjour** (30+ service types + TXT record parsing for KDE Connect, IKEA Dirigera, Google Cast, AirPlay, Matter/HomeKit, ESPHome), NetBIOS, SSDP/UPnP.
   - **Mail, Web & Homelab:** Full Mail server detection (**SMTP/SMTPS/Submission/IMAP/IMAPS/POP3/POP3S/ManageSieve** — extracts SMTP FQDN & identifies Stalwart, Postfix, Dovecot, Exim, Exchange, etc.), HTTP/HTTPS titles, Basic Auth realms, favicon hashing, 95+ homelab app fingerprints, Cockpit (`:9090`), and Klipper/Moonraker (`:7125`).
-  - **Smart Home, AV & Printers:** Google Cast, **Philips Hue**, **Sonos**, **Samsung Tizen TV**, **Roku**, **NUT UPS**, ESPHome, and **safe IPP printer queries (`:631`)** — raw printer spooler ports (`515`, `9100–9107`) are strictly excluded so printers never spew garbage pages.
+  - **Smart Home, AV & Printers:** Google Cast (HTTP `:8008` + HTTPS `:8443`), **Denon/Marantz AVR**, **Philips Hue**, **Sonos**, **Samsung Tizen TV**, **Roku**, **LG ThinQ HVAC/appliances**, **NUT UPS**, ESPHome, and **safe IPP printer queries (`:631`)** — raw printer spooler ports (`515`, `9100–9107`) are strictly excluded so printers never spew garbage pages.
   - **Enterprise, Databases & Game Servers:** MySQL/MariaDB version handshake, PostgreSQL, Elasticsearch, InfluxDB, Memcached, etcd, SMB/NFS/anonymous rsync, RTSP cameras, SIP VoIP, RDP/LDAPS/Kubernetes TLS inspection, **Valve `A2S_INFO`** (exact game, server name, live map & players), **Minecraft Java**, and TeamSpeak 3.
-- **Privileged Aggressive Mode (Single `pkexec` Prompt):**
+- **17 Granular Device Categories + Unlimited Custom Categories:**
+  - Built-in smart classification for **Routers & Gateways**, **Switches & Wi-Fi APs**, **DNS Servers** (AdGuard Home, Pi-hole, Technitium, Unbound), **Servers/VMs**, **NAS & Storage**, **PCs & Laptops**, **Phones & Tablets**, **TVs & Streaming**, **Audio & AV Receivers**, **Gaming Consoles**, **Cameras & Security**, **Smart Home & Hubs**, **Printers**, **3D Printers**, **VoIP & Intercoms**, **UPS/Solar/Sensors**, and **Uncategorized** — plus **user-created custom categories** and 1-click persistent MAC-keyed category overrides.
+- **Per-Network Memory & Intruder / Change Monitoring:**
+  - Automatically remembers each scanned subnet (`range + gateway`) as an isolated baseline.
+  - Highlights **NEW** (possible intruder), **CHANGED** (IP/MAC/name changes, `±ports`, or risk escalations), and **OFFLINE** devices with clean corner-patch triangles, frames, halo status dots, a Changes Banner, and 1-click **Accept Baseline**.
+- **Context-Aware Security Auditing with Plain-English Explanations:**
+  - Every security finding explains **What is going on**, **Why it matters**, and **What to do**, with smart device context (e.g., Denon/Marantz AVR LAN control `:23` and factory self-signed IoT certs are scored `LOW` with clear home-LAN guidance instead of false-alarm `HIGH`).
+  - Includes **Firewall Posture**, **TLS Certificate Expiry Tracker**, unauthenticated service checks (Redis, Docker API, VNC, MQTT, Elasticsearch, Memcached, etcd, anonymous FTP/rsync, SMB guest shares), Nmap **NSE Security & Vulnerability Audits** (Desktop), duplicate MAC detection, and a **Missing-PTR DNS Fix Generator** (AdGuard Home YAML, `/etc/hosts` / Pi-hole, `dnsmasq`).
+- **Desktop Aggressive Mode (Single `pkexec` Prompt on Linux):**
   - Layer-2 **`arp-scan`**, **TCP SYN (`-sS`)**, **OS & kernel fingerprinting (`nmap -O`)**, **top LAN UDP services**, **Rogue / Multiple DHCP Server Detector**, and **Passive Layer-2 LLDP / CDP Switch Listener**.
-- **Security Auditing & Health Dashboard:**
-  - Per-host **Risk Scoring (`Clean` → `Critical`)**, **Firewall Posture** (`open / filtered / closed` counts), **TLS Certificate Expiry Tracker**, unauthenticated service checks (Redis, Docker API, VNC, MQTT, Elasticsearch, Memcached, etcd, anonymous FTP/rsync, SMB guest shares), Nmap **NSE Security & Vulnerability Audits**, duplicate MAC detection, and a **Missing-PTR DNS Fix Generator** (AdGuard Home YAML, `/etc/hosts` / Pi-hole, `dnsmasq`).
-- **Clean, Customizable Qt6 GUI:**
-  - Compact zero-horizontal-scrollbar overview table + rich Details Inspector with Quick Actions (Open Web UI, SSH in terminal, Ping, Full `1–65535` Deep Scan, NSE Security Audit, Copy IP/MAC).
-  - Fully **user-customizable colors** for Device Categories, Discovery Badges, Risk Levels, and Diff Statuses.
-  - Persistent MAC-keyed labels & notes, scan history & baseline diffing (`NEW` / `CHANGED` / `OFFLINE`), and **Markdown / CSV / JSON** exports.
+- **Android Companion Features (Material 3, Zero Location Permissions):**
+  - Adaptive **Tablet split-view + Phone layout**, Light/Dark/System theme, matching color palettes, live **Wi-Fi Link Inspector** (signal dBm, band/channel, link speed, Wi-Fi 4/5/6/6E/7), **5× Ping Diagnostics**, Wake-on-LAN, Full `1–65535` Deep Scan, and Markdown Share export.
+- **Built-In Release Update Checker:**
+  - Optional read-only GitHub Releases update check on Desktop and Android FOSS builds (zero telemetry; disabled automatically in Google Play builds for Play Policy compliance).
 
 ---
 
@@ -47,18 +54,18 @@ Traditional scanners (like Angry IP Scanner) rely mostly on ICMP ping and a sing
 Download pre-built packages from the [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) page (includes `SHA256SUMS.txt`):
 
 ### Android (Phones & Tablets — Material 3)
-1. Download **`LANsCAN-0.3.0-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, matching desktop color palettes, and zero tracking).
-2. *(Google Play bundle `LANsCAN-0.3.0-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
+1. Download **`LANsCAN-0.4.3-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
+2. *(Google Play bundle `LANsCAN-0.4.3-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
 
 ### Windows 10 / 11 (x64 Installer `.exe`)
-1. Download **`LANsCAN-Setup-0.2.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
+1. Download **`LANsCAN-Setup-0.4.3-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
    - *(Note: Because the installer is currently unsigned, Windows SmartScreen may show "Windows protected your PC" — click **More info → Run anyway**.)*
 2. Works completely standalone out of the box (built-in Python TCP scanner, mDNS via `zeroconf`, multi-resolver DNS, NetBIOS, SNMP, IPP, TLS cert inspection, and IEEE OUI vendor lookup).
-3. *(Optional)* Install [Nmap](https://nmap.org/download.html#windows) if you also want Nmap NSE vulnerability auditing—LANsCAN auto-detects `nmap.exe` automatically.
+3. *(Optional)* Install [Nmap](https://nmap.org/download.html#windows) if you also want Nmap NSE vulnerability auditing — LANsCAN detects `nmap.exe` automatically.
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 ```bash
-sudo pacman -U lanscan-0.2.0-1-any.pkg.tar.zst
+sudo pacman -U lanscan-0.4.3-1-any.pkg.tar.zst
 
 # Recommended optional discovery tools:
 sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
@@ -66,7 +73,7 @@ sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
 
 ### Debian / Ubuntu / Linux Mint / Pop!_OS
 ```bash
-sudo apt install ./lanscan_0.2.0_all.deb
+sudo apt install ./lanscan_0.4.3_all.deb
 
 # Recommended optional discovery tools:
 sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient nfs-common openssl
@@ -75,11 +82,11 @@ sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient n
 ### Fedora / RHEL / Rocky / AlmaLinux / openSUSE
 ```bash
 # Fedora / RHEL:
-sudo dnf install ./lanscan-0.2.0-1.*.noarch.rpm
+sudo dnf install ./lanscan-0.4.3-1.*.noarch.rpm
 sudo dnf install nmap arp-scan avahi-tools bind-utils samba-client nfs-utils openssl
 
 # openSUSE:
-sudo zypper install ./lanscan-0.2.0-1.*.noarch.rpm
+sudo zypper install ./lanscan-0.4.3-1.*.noarch.rpm
 ```
 
 ### Universal Linux Installer (Any Distro)
@@ -93,7 +100,7 @@ cd LundaaDK-LANsCAN
 ### Python (`pipx` / `pip`), Flatpak & AppImage
 ```bash
 # pipx:
-pipx install lanscan-0.1.0-py3-none-any.whl
+pipx install lanscan-0.4.3-py3-none-any.whl
 
 # Flatpak:
 flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.mrlundaa.LANsCAN.yml
@@ -102,10 +109,16 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.gi
 ./packaging/appimage/build_appimage.sh
 ```
 
-### Run Directly From Source
+### Run Directly From Source & Run Tests
 ```bash
 ./netscan.sh
 ./netscan.sh --version
+
+# Run Desktop automated unit tests:
+python3 -m unittest discover -s tests -v
+
+# Run Android unit tests:
+cd android && ./gradlew testFossDebugUnitTest testPlayDebugUnitTest
 ```
 
 ---

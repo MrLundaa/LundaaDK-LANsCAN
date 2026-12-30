@@ -1,0 +1,535 @@
+package io.github.mrlundaa.lanscan.engine
+
+import io.github.mrlundaa.lanscan.model.DeviceCategory
+import io.github.mrlundaa.lanscan.model.DiscoveryTag
+import io.github.mrlundaa.lanscan.model.HostRecord
+import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.model.SecurityFinding
+
+/**
+ * Pure Kotlin 17-category device classifier, name synthesizer, summary builder,
+ * and context-aware security risk evaluator (mirrors Desktop netscan/classifier.py & security.py).
+ */
+object HostClassifier {
+    private val MAIL_PORTS = setOf(25, 110, 143, 465, 587, 993, 995, 4190)
+    private val GENERIC_HTTP_TITLES = setOf(
+        "login", "loading...", "error", "unauthorized", "not found", "404 not found",
+        "301 moved permanently", "302 found", "400 bad request", "403 forbidden", "redirect"
+    )
+
+    /** Synthesize bestName, granular 17-category classification, tags, summary, OS hint, and security risk score. */
+    fun enrich(h: HostRecord, extraFindings: List<SecurityFinding> = emptyList(), gatewayIp: String = ""): HostRecord {
+        val tags = mutableListOf<DiscoveryTag>()
+        val allPtrs = h.ptr.values.flatten().distinct()
+        val nonSysPtrs = h.ptr.filterKeys { it != "sys" }
+        val dnsMismatch = nonSysPtrs.size >= 2 && nonSysPtrs.values.map { it.sorted() }.distinct().size > 1
+
+        if (allPtrs.isNotEmpty()) tags.add(DiscoveryTag.DNS)
+        if (dnsMismatch) tags.add(DiscoveryTag.DNS_MISMATCH)
+        if (h.mdnsHosts.isNotEmpty() || h.mdnsServices.isNotEmpty()) tags.add(DiscoveryTag.MDNS)
+        if (h.wsddInfo.isNotBlank()) tags.add(DiscoveryTag.WSDD)
+        if (h.castName.isNotBlank() || h.castModel.isNotBlank()) tags.add(DiscoveryTag.CAST)
+        if (h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank()) tags.add(DiscoveryTag.UBNT)
+        if (h.mndpInfo.isNotBlank()) tags.add(DiscoveryTag.MNDP)
+        if (h.ssdpFriendly.isNotEmpty()) tags.add(DiscoveryTag.SSDP)
+        if (h.netbiosNames.isNotEmpty()) tags.add(DiscoveryTag.NETBIOS)
+        if (h.snmpSysDescr.isNotBlank() || h.snmpSysName.isNotBlank()) tags.add(DiscoveryTag.SNMP)
+        if (h.ippModel.isNotBlank()) tags.add(DiscoveryTag.IPP)
+        if (h.cockpitHostname.isNotBlank()) tags.add(DiscoveryTag.COCKPIT)
+
+        var mailHost = ""
+        var mailSoft = ""
+        val httpTitles = mutableListOf<String>()
+        val httpHints = mutableListOf<String>()
+        val tlsCns = mutableListOf<String>()
+        var hasTls = false
+        var hasHttp = false
+        var hasMail = false
+
+        for (s in h.services) {
+            if (s.port in MAIL_PORTS) {
+                hasMail = true
+                if (s.banner.isNotBlank()) {
+                    if (s.port in setOf(25, 465, 587) && mailHost.isBlank()) {
+                        Regex("^220[-\\s]+([a-zA-Z0-9][a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})\\b").find(s.banner)?.let {
+                            val c = it.groupValues[1]
+                            if (!c.equals("localhost", true)) mailHost = c
+                        }
+                    }
+                    if (mailSoft.isBlank()) {
+                        val b = s.banner.lowercase()
+                        mailSoft = when {
+                            "stalwart" in b -> "Stalwart Mail"
+                            "postfix" in b -> "Postfix Mail"
+                            "dovecot" in b -> "Dovecot Mail"
+                            "exim" in b -> "Exim Mail"
+                            "exchange" in b -> "Exchange Mail"
+                            else -> ""
+                        }
+                    }
+                }
+            }
+            s.http?.let { ht ->
+                hasHttp = true
+                if (ht.title.isNotBlank() && ht.title.lowercase() !in GENERIC_HTTP_TITLES) {
+                    if (ht.title !in httpTitles) httpTitles.add(ht.title)
+                }
+                for (hint in ht.hints) if (hint !in httpHints) httpHints.add(hint)
+            }
+            s.tls?.let { tl ->
+                hasTls = true
+                if (tl.cn.isNotBlank() && !tl.cn.startsWith("*") && !tl.cn.equals("localhost", true)) {
+                    if (tl.cn !in tlsCns) tlsCns.add(tl.cn)
+                }
+                tl.sans.filter { !it.startsWith("*") && !it.equals("localhost", true) }.forEach { if (it !in tlsCns) tlsCns.add(it) }
+            }
+        }
+        if (hasTls) tags.add(DiscoveryTag.TLS)
+        if (hasHttp) tags.add(DiscoveryTag.HTTP)
+        if (hasMail) tags.add(DiscoveryTag.MAIL)
+        if (h.dbInfo.isNotEmpty()) tags.add(DiscoveryTag.DB)
+        if (h.gameServer.isNotBlank()) tags.add(DiscoveryTag.GAME)
+
+        val isDashboard = httpHints.size >= 3
+        val cleanMdnsHost = h.mdnsHosts.firstOrNull { mh ->
+            val short = mh.removeSuffix(".local")
+            !Regex("^[0-9a-fA-F\\-]{12,}$").matches(short)
+        }
+        val vendorFallbackName = when {
+            "ubiquiti" in h.vendor.lowercase() -> "UniFi Device"
+            "proxmox" in h.vendor.lowercase() -> "Proxmox VM / LXC"
+            "qnap" in h.vendor.lowercase() -> "QNAP NAS"
+            "synology" in h.vendor.lowercase() -> "Synology NAS"
+            "nest labs" in h.vendor.lowercase() -> "Nest Device"
+            "nintendo" in h.vendor.lowercase() -> "Nintendo Device"
+            "philips" in h.vendor.lowercase() || "signify" in h.vendor.lowercase() -> "Philips Hue Bridge"
+            else -> null
+        }
+        val bestName = listOfNotNull(
+            h.ubntHostname.takeIf { it.isNotBlank() },
+            h.snmpSysName.takeIf { it.isNotBlank() },
+            h.castName.takeIf { it.isNotBlank() },
+            h.cockpitHostname.takeIf { it.isNotBlank() },
+            mailHost.takeIf { it.isNotBlank() },
+            h.ippModel.takeIf { it.isNotBlank() },
+            h.smartDevice.substringBefore(" (").takeIf { it.isNotBlank() },
+            allPtrs.firstOrNull(),
+            h.netbiosNames.firstOrNull(),
+            cleanMdnsHost,
+            h.ssdpFriendly.firstOrNull()?.substringBefore(" / "),
+            tlsCns.firstOrNull(),
+            if (isDashboard) httpTitles.firstOrNull() else httpHints.firstOrNull(),
+            httpTitles.firstOrNull(),
+            if (!isDashboard) httpHints.firstOrNull() else null,
+            vendorFallbackName,
+            h.bestName.takeIf { it.isNotBlank() }
+        ).firstOrNull().orEmpty()
+
+        val openPorts = h.openPorts().toSet()
+        val effectiveHints = if (isDashboard) emptyList() else httpHints
+        val mdnsTxtFlat = h.mdnsTxt.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        val blob = listOf(
+            bestName,
+            h.customLabel,
+            h.vendor,
+            h.castModel,
+            effectiveHints.joinToString(" "),
+            httpTitles.joinToString(" "),
+            h.services.mapNotNull { it.http?.server }.joinToString(" "),
+            h.services.mapNotNull { it.tls?.cn }.joinToString(" "),
+            h.ssdpFriendly.joinToString(" "),
+            h.mdnsHosts.joinToString(" "),
+            h.mdnsServices.joinToString(" "),
+            mdnsTxtFlat,
+            allPtrs.joinToString(" "),
+            h.netbiosNames.joinToString(" "),
+            h.smartDevice,
+            h.rtspInfo,
+            h.wsddInfo
+        ).joinToString(" ").lowercase()
+
+        val kdeType = h.mdnsTxt["kde_type"].orEmpty().lowercase()
+        val kdeName = h.mdnsTxt["kde_name"].orEmpty()
+        val isDirigera = h.mdnsTxt["type"].equals("DIRIGERA", ignoreCase = true) ||
+            h.mdnsTxt["mn"].equals("DIRIGERA", ignoreCase = true) ||
+            "dirigera" in blob
+
+        fun hasWord(text: String, vararg words: String): Boolean =
+            words.any { w -> Regex("(?<![a-z0-9])${Regex.escape(w)}(?![a-z0-9])").containsMatchIn(text) }
+
+        val avrKeywords = listOf(
+            "denon", "marantz", "d&m holdings", "d&m ", "sound united", "heos",
+            "avr-", "avc-", "onkyo", "pioneer", "integra", "yamaha", "rx-v", "rx-a",
+            "anthem", "arcam", "nad electronics", "harman kardon", "av receiver", "surround receiver"
+        )
+        val isAvr = avrKeywords.any { it in blob }
+        val avrBrand = when {
+            "denon" in blob || "heos" in blob || "d&m" in blob -> "Denon / Marantz"
+            "marantz" in blob -> "Marantz"
+            "yamaha" in blob -> "Yamaha"
+            "onkyo" in blob || "integra" in blob -> "Onkyo / Integra"
+            "pioneer" in blob -> "Pioneer"
+            isAvr -> "AV Receiver"
+            else -> ""
+        }
+
+        val vendorL = h.vendor.lowercase()
+        val mdnsL = "${h.mdnsHosts.joinToString(" ")} ${h.mdnsServices.joinToString(" ")}".lowercase()
+        val ubntModelL = h.ubntModel.lowercase()
+        val isGateway = gatewayIp.isNotBlank() && h.ip == gatewayIp
+        val hasAdguardLogin = 53 in openPorts && h.services.any { it.http?.location?.endsWith("/login.html", ignoreCase = true) == true }
+        val isAdguard = "adguard" in blob || hasAdguardLogin || (53 in openPorts && Regex("(?<![a-z0-9])agh\\d*(?![a-z0-9])").containsMatchIn(blob))
+        val isDedicatedDns = !isGateway && (
+            isAdguard ||
+                listOf("pi-hole", "pihole", "technitium", "unbound", "coredns").any { it in blob } ||
+                (53 in openPorts && 8006 !in openPorts && h.mndpInfo.isBlank() && h.ubntHostname.isBlank())
+            )
+        val isLgAppliance = Regex("lge_ac|lg_ac|lg_smart_ac|thinq|varmepumpe|heatpump|aircon|\\bhvac\\b|daikin|sensibo|tado").containsMatchIn(blob) ||
+            ("lg innotek" in vendorL && listOf("webos", "smart tv", "smarttv", "oled", "qned").none { it in blob })
+        val isSmartDisplay = listOf("nest hub", "smart clock", "smart display").any { it in blob }
+
+        val category = when {
+            "onvif" in blob || h.rtspInfo.isNotBlank() || 554 in openPorts || 8554 in openPorts || 37777 in openPorts ||
+                listOf("hikvision", "dahua", "reolink", "axis", "amcrest", "frigate", "unifi protect", "ip camera", "doorbell", "ring", "eufy", "wyze").any { it in blob } ||
+                hasWord(blob, "camera", "nvr", "uvc") -> DeviceCategory.CAMERA_SEC
+            h.klipperInfo.isNotBlank() || 7125 in openPorts ||
+                listOf("klipper", "fluidd", "mainsail", "octoprint", "moonraker", "bambu", "prusa", "creality", "flashforge", "3d printer").any { it in blob } -> DeviceCategory.PRINTER_3D
+            h.ippModel.isNotBlank() || 631 in openPorts || "_ipp" in mdnsL || "_printer" in mdnsL ||
+                listOf("printer", "laserjet", "officejet", "brother", "epson", "canon", "xerox", "kyocera", "cups").any { it in blob } -> DeviceCategory.PRINTER
+            5060 in openPorts ||
+                listOf("yealink", "polycom", "grandstream", "freepbx", "asterisk", "voip", "sip phone", "intercom").any { it in blob } -> DeviceCategory.VOIP_COMM
+            3493 in openPorts || 502 in openPorts ||
+                listOf("nut ups", "modbus", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
+            kdeType in setOf("desktop", "laptop") -> DeviceCategory.WORKSTATION
+            kdeType in setOf("phone", "tablet") -> DeviceCategory.MOBILE
+            isGateway || h.mndpInfo.isNotBlank() || 8291 in openPorts ||
+                listOf("udm", "ucg", "usg", "uxg", "udr", "er-").any { it in ubntModelL } ||
+                listOf("pfsense", "opnsense", "openwrt", "fritz!box", "fritzbox", "dream machine", "edgerouter", "mikrotik").any { it in blob } ||
+                hasWord(blob, "router", "gateway", "udm", "ucg", "usg", "uxg", "udr") -> DeviceCategory.ROUTER_GW
+            isDedicatedDns -> DeviceCategory.DNS_SERVER
+            h.ubntHostname.isNotBlank() || h.ubntModel.isNotBlank() ||
+                listOf("ubiquiti", "cisco", "aruba", "tp-link", "netgear", "omada").any { it in blob } ||
+                hasWord(blob, "switch", "unifi", "access point", "deco", "eero", "orbi") ||
+                Regex("(?<![a-z0-9])(u6-|u7-|uap-|usw-)").containsMatchIn(blob) -> DeviceCategory.SWITCH_AP
+            3260 in openPorts ||
+                listOf("qnap", "synology", "diskstation", "truenas", "freenas", "unraid", "proxmox backup", "asustor").any { it in blob } ||
+                hasWord(blob, "nas") -> DeviceCategory.STORAGE
+            isAvr || 1400 in openPorts || 1255 in openPorts || 60128 in openPorts ||
+                "_sonos" in mdnsL || "_heos" in mdnsL || "_spotify-connect" in mdnsL ||
+                listOf("sonos", "bose", "homepod", "soundbar", "nest mini", "nest audio", "google home", "echo dot", "bang & olufsen", "wiim", "bluesound").any { it in blob } -> DeviceCategory.AUDIO_AV
+            listOf("playstation", "xbox", "nintendo", "steamdeck", "steam deck", "meta quest").any { it in blob } ||
+                hasWord(blob, "ps4", "ps5") -> DeviceCategory.GAMING
+            isLgAppliance || isSmartDisplay || isDirigera || 6053 in openPorts || 8123 in openPorts ||
+                listOf("_hap.", "_matter.", "_esphomelib.", "_home-assistant.", "_hue.", "_ihsp.").any { it in mdnsL } ||
+                listOf("home assistant", "dirigera", "ikea", "zigbee2mqtt", "esphome", "shelly", "tasmota", "roomba", "roborock", "tuya", "espressif", "aqara", "wled", "thermostat").any { it in blob } ||
+                hasWord(blob, "hue", "matter") -> DeviceCategory.SMARTHOME
+            h.castName.isNotBlank() || kdeType == "tv" || 8001 in openPorts || 8060 in openPorts || 6466 in openPorts || 6467 in openPorts ||
+                "_androidtvremote2" in mdnsL || "airplay" in blob ||
+                listOf("chromecast", "apple tv", "appletv", "roku", "fire tv", "nvidia shield", "samsung tv", "lg webos", "webos", "bravia", "android tv", "google tv", "smart tv", "kodi").any { it in blob } ||
+                ("lg electronics" in vendorL) -> DeviceCategory.TV_STREAMING
+            h.probeMethod == "local" || 62078 in openPorts || "_apple-mobdev2" in mdnsL ||
+                listOf("iphone", "ipad", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "android").any { it in blob } ||
+                hasWord(blob, "phone", "tablet") -> DeviceCategory.MOBILE
+            h.cockpitHostname.isNotBlank() || hasMail || h.dbInfo.isNotEmpty() || h.gameServer.isNotBlank() ||
+                8006 in openPorts || 8007 in openPorts || 22 in openPorts || effectiveHints.isNotEmpty() || isDashboard ||
+                listOf("proxmox", "vmware", "qemu", "raspberry pi", "supermicro").any { it in vendorL } -> DeviceCategory.SERVER
+            3389 in openPorts || 548 in openPorts || 5357 in openPorts ||
+                listOf("macbook", "imac", "desktop-", "laptop-", "workstation", "intel", "realtek", "gigabyte", "msi", "asustek", "dell", "lenovo", "microsoft", "apple").any { it in blob } ||
+                hasWord(blob, "pc", "laptop", "desktop") -> DeviceCategory.WORKSTATION
+            else -> h.category
+        }
+        val isConsumerIot = isAvr || category in setOf(
+            DeviceCategory.AUDIO_AV,
+            DeviceCategory.TV_STREAMING,
+            DeviceCategory.GAMING,
+            DeviceCategory.SMARTHOME,
+            DeviceCategory.PRINTER,
+            DeviceCategory.PRINTER_3D,
+            DeviceCategory.CAMERA_SEC,
+            DeviceCategory.POWER_IOT,
+            DeviceCategory.VOIP_COMM
+        )
+
+        val osGuess = h.osGuess.ifBlank {
+            val sshB = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()
+            when {
+                "ubuntu" in sshB -> "Ubuntu Linux (SSH)"
+                "debian" in sshB -> "Debian Linux (SSH)"
+                "dropbear" in sshB -> "Embedded Linux (Dropbear)"
+                h.ttl != null && h.ttl <= 64 -> "Linux / Unix / Mobile (TTL≤64)"
+                h.ttl != null && h.ttl <= 128 -> "Windows (TTL≤128)"
+                h.ttl != null -> "Network Appliance (TTL≤255)"
+                else -> ""
+            }
+        }
+
+        val sshBannerL = h.services.firstOrNull { it.port == 22 }?.banner?.lowercase().orEmpty()
+        val summaryParts = buildList {
+            if (isAdguard && effectiveHints.none { "adguard" in it.lowercase() }) add("AdGuard Home (DNS)")
+            if (isLgAppliance && Regex("lge_ac|lg_ac").containsMatchIn(blob)) add("LG ThinQ Air Conditioner / Heat Pump")
+            if (isDirigera) add("IKEA Dirigera Smart Hub")
+            if (kdeType.isNotBlank()) {
+                val extra = if (kdeName.isNotBlank() && kdeName.lowercase() !in bestName.lowercase()) ": $kdeName" else ""
+                add("KDE Connect (${kdeType.replaceFirstChar { it.uppercase() }}$extra)")
+            }
+            if (h.ubntModel.isNotBlank()) add("UniFi ${h.ubntModel}")
+            if (h.mndpInfo.isNotBlank()) add("MikroTik ${h.mndpInfo}")
+            if (h.gameServer.isNotBlank()) add(h.gameServer)
+            if (mailSoft.isNotBlank()) add(mailSoft) else if (hasMail) add("Mail Server")
+            if (h.ippModel.isNotBlank()) add(h.ippModel)
+            if (h.castModel.isNotBlank()) add(h.castModel)
+            if (h.klipperInfo.isNotBlank()) add(h.klipperInfo)
+            if (h.smartDevice.isNotBlank()) add(h.smartDevice)
+            if (h.rtspInfo.isNotBlank()) add("RTSP ${h.rtspInfo}")
+            if (h.dbInfo.isNotEmpty()) add(h.dbInfo.take(2).joinToString(", "))
+            if (isDashboard && httpTitles.isNotEmpty()) add(httpTitles.first().take(42))
+            else if (effectiveHints.isNotEmpty()) add(effectiveHints.take(2).joinToString(", "))
+            else if (httpTitles.isNotEmpty()) add(httpTitles.first().take(42))
+            if (h.cockpitHostname.isNotBlank() && none { "Cockpit" in it }) add("Cockpit")
+            if ("dropbear" in sshBannerL) add("Dropbear SSH")
+            else if ("debian" in sshBannerL && size < 3) add("Debian")
+            else if ("ubuntu" in sshBannerL && size < 3) add("Ubuntu")
+            if (h.wsddInfo.isNotBlank() && isEmpty()) add(h.wsddInfo)
+            if (h.ssdpFriendly.isNotEmpty() && isEmpty()) add(h.ssdpFriendly.first().take(45))
+        }.distinct().take(3)
+
+        // Context-Aware Security Risk Evaluation with Plain-English Explanations
+        val findings = extraFindings.toMutableList()
+        if (23 in openPorts) {
+            if (isAvr) {
+                val brand = avrBrand.ifBlank { "AV Receiver" }
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.LOW,
+                        category = "Local Control Protocol",
+                        title = "AV Receiver control port open (Telnet :23)",
+                        detail = "TCP port 23 is open on this $brand receiver for LAN remote control.",
+                        port = 23,
+                        explanation = "$brand and many home-theater receivers intentionally keep TCP port 23 open for their built-in AVR Control Protocol (used by mobile remote apps, Home Assistant, Harmony Hub, and home automation). This is normal factory behavior — it is NOT an exposed Linux admin login shell.",
+                        impact = "Commands on port 23 are unencrypted and unauthenticated. On a trusted private home LAN this is low risk (someone on your Wi-Fi could change volume or inputs), but it must NEVER be exposed to the internet.",
+                        recommendation = "No urgent action needed on a private home network. Verify your router has NO port forwarding to this device. If you don't use network remote apps, you can disable 'Network Control' in the receiver's settings, or place AV/IoT gear on a separate IoT VLAN."
+                    )
+                )
+            } else {
+                findings.add(
+                    SecurityFinding(
+                        severity = RiskLevel.HIGH,
+                        category = "Plaintext Protocol",
+                        title = "Telnet open (unencrypted)",
+                        detail = "TCP port 23 (Telnet) is reachable on this host.",
+                        port = 23,
+                        explanation = "Telnet is an unencrypted legacy remote-terminal protocol. Unlike SSH, Telnet sends usernames, passwords, and commands in plain readable text across the network. Note: some consumer appliances (such as Denon/Marantz AV receivers or older printers) also reuse port 23 for local remote-control APIs.",
+                        impact = "Anyone on the same network segment could sniff login credentials or hijack an active Telnet session. Many compromised IoT devices and routers are targeted via default Telnet logins.",
+                        recommendation = "Disable Telnet in this device's management settings and use SSH (port 22) instead. If this is a consumer appliance whose control protocol requires port 23, ensure it is never port-forwarded to the internet and consider isolating it on an IoT VLAN."
+                    )
+                )
+            }
+        }
+        if (21 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.MEDIUM,
+                    category = "Plaintext Protocol",
+                    title = "FTP service open (unencrypted)",
+                    detail = "TCP port 21 (FTP) is accepting connections.",
+                    port = 21,
+                    explanation = "Standard FTP transfers usernames, passwords, and file contents without encryption. It is commonly enabled by default on older NAS devices, routers, or IP cameras.",
+                    impact = "Credentials and transferred files can be intercepted by other devices on the local network.",
+                    recommendation = "Disable plain FTP if unused, or switch to SFTP (over SSH port 22) or FTPS (FTP over TLS)."
+                )
+            )
+        }
+        if (3389 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Remote Access",
+                    title = "RDP (Remote Desktop) exposed on LAN",
+                    detail = "TCP port 3389 (Microsoft Remote Desktop) is open.",
+                    port = 3389,
+                    explanation = "Remote Desktop Protocol (RDP) allows graphical remote login to this Windows/Linux workstation over your local network.",
+                    impact = "Normal on a private LAN if you use Remote Desktop, but RDP is heavily targeted if weak passwords are used or if port 3389 is forwarded from the internet.",
+                    recommendation = "Keep Network Level Authentication (NLA) enabled, use strong passwords, never port-forward TCP 3389 to the internet (use a VPN instead), or disable Remote Desktop if unused."
+                )
+            )
+        }
+        if (5900 in openPorts && findings.none { it.port == 5900 }) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.LOW,
+                    category = "Remote Access",
+                    title = "VNC remote desktop exposed on LAN",
+                    detail = "TCP port 5900 (VNC) is open.",
+                    port = 5900,
+                    explanation = "VNC provides remote screen sharing over your local network. Many VNC servers use weak password limits or unencrypted screen streams by default.",
+                    impact = "Other devices on the LAN could attempt to connect or sniff unencrypted VNC sessions if TLS/SSH tunneling is not enabled.",
+                    recommendation = "Verify VNC requires a strong password and encryption (or tunnel over SSH), and never expose port 5900 to the internet."
+                )
+            )
+        }
+        if (10250 in openPorts) {
+            findings.add(
+                SecurityFinding(
+                    severity = RiskLevel.MEDIUM,
+                    category = "Container Security",
+                    title = "Kubernetes Kubelet API exposed",
+                    detail = "TCP port 10250 (Kubelet API) is reachable on the LAN.",
+                    port = 10250,
+                    explanation = "Port 10250 is the Kubernetes node agent (Kubelet) HTTPS API used by the cluster control plane to manage pods and containers.",
+                    impact = "If anonymous authentication is misconfigured, anyone able to reach port 10250 could execute commands inside containers on this node.",
+                    recommendation = "Verify Kubelet has '--anonymous-auth=false' and '--authorization-mode=Webhook', and restrict port 10250 to control-plane nodes only."
+                )
+            )
+        }
+        if (h.snmpCommunity.isNotBlank()) {
+            val sev = if (h.snmpCommunity == "private") RiskLevel.HIGH else RiskLevel.LOW
+            findings.add(
+                SecurityFinding(
+                    severity = sev,
+                    category = "SNMP Exposure",
+                    title = "SNMP responds to default community '${h.snmpCommunity}'",
+                    detail = h.snmpSysDescr.take(90).ifBlank { "UDP 161 answered SNMPv2c '${h.snmpCommunity}'." },
+                    port = 161,
+                    explanation = "This device answered an SNMP query using the well-known factory default community string '${h.snmpCommunity}'. SNMPv1/v2c sends community strings in plaintext.",
+                    impact = if (h.snmpCommunity == "private") {
+                        "The 'private' community string often grants read/write access to modify device configuration."
+                    } else {
+                        "Read-only 'public' SNMP reveals system details, interfaces, and uptime to anyone on the LAN."
+                    },
+                    recommendation = "Disable SNMP if you do not use network monitoring, or upgrade to SNMPv3 with authentication and encryption (or replace default community strings and restrict allowed manager IPs)."
+                )
+            )
+        }
+        for (s in h.services) {
+            s.tls?.let { tl ->
+                val d = tl.daysLeft
+                if (d != null && d < 0) {
+                    if (tl.selfSigned && isConsumerIot) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.LOW,
+                                category = "TLS Certificate",
+                                title = "Expired self-signed device certificate (${-d}d ago)",
+                                detail = "Self-signed cert CN=${tl.cn.ifBlank { "(none)" }} expired ${tl.notAfter} on port ${s.port}.",
+                                port = s.port,
+                                explanation = "This consumer/IoT device uses a factory self-signed HTTPS certificate whose validity date has passed. Manufacturers often bake fixed-date certificates into appliance firmware and rarely renew them.",
+                                impact = "Traffic is still encrypted on your LAN, but browsers and strict apps cannot verify the device's identity and will display a certificate warning if you open its web interface.",
+                                recommendation = "Usually benign on a private home network. Check if a newer firmware update is available from the manufacturer, and keep the device off the public internet."
+                            )
+                        )
+                    } else if (tl.selfSigned) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.MEDIUM,
+                                category = "TLS Certificate",
+                                title = "Expired self-signed TLS certificate (${-d}d ago)",
+                                detail = "Self-signed cert CN=${tl.cn.ifBlank { "(none)" }} expired ${tl.notAfter} on port ${s.port}.",
+                                port = s.port,
+                                explanation = "The self-signed TLS certificate served on this port has passed its expiration date. Self-signed certs are common on local servers and admin UIs, but expired certs break trust validation.",
+                                impact = "Clients will display security warnings and automated tools/APIs may refuse to connect.",
+                                recommendation = "Regenerate the self-signed certificate on this host, or replace it with an auto-renewing certificate (e.g., Let's Encrypt / internal CA)."
+                            )
+                        )
+                    } else {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.HIGH,
+                                category = "TLS Certificate",
+                                title = "Expired TLS certificate (${-d}d ago)",
+                                detail = "CN=${tl.cn.ifBlank { "(none)" }} expired ${tl.notAfter} on port ${s.port}.",
+                                port = s.port,
+                                explanation = "The CA-signed TLS certificate on this service has expired, which usually means automatic certificate renewal (such as Certbot/ACME) failed.",
+                                impact = "Browsers, apps, and API clients will block or warn on connections.",
+                                recommendation = "Renew the certificate immediately and check your ACME / Let's Encrypt renewal job or reverse proxy logs."
+                            )
+                        )
+                    }
+                } else if (d != null && d <= 30) {
+                    findings.add(
+                        SecurityFinding(
+                            severity = RiskLevel.MEDIUM,
+                            category = "TLS Certificate",
+                            title = "TLS certificate expiring soon (${d}d left)",
+                            detail = "CN=${tl.cn.ifBlank { "(none)" }} expires ${tl.notAfter} on port ${s.port}.",
+                            port = s.port,
+                            explanation = "The HTTPS/TLS certificate on port ${s.port} will expire in $d day(s).",
+                            impact = "Once expired, browsers and clients will show security errors or refuse to connect.",
+                            recommendation = "Verify automatic certificate renewal is working (e.g., Let's Encrypt / reverse proxy), or schedule a manual renewal before expiry."
+                        )
+                    )
+                }
+                if (tl.tlsVersion in setOf("TLSv1", "TLSv1.0", "TLSv1.1", "SSLv3")) {
+                    if (isConsumerIot) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.MEDIUM,
+                                category = "Weak Crypto",
+                                title = "Deprecated TLS version on appliance (${tl.tlsVersion})",
+                                detail = "Port ${s.port} negotiated legacy ${tl.tlsVersion}.",
+                                port = s.port,
+                                explanation = "This device negotiated ${tl.tlsVersion}, an older encryption protocol retired in 2021 due to cryptographic weaknesses. Many older smart-home appliances, printers, and AV receivers still ship with legacy TLS in firmware.",
+                                impact = "On a trusted private LAN the practical risk is moderate, but legacy TLS is vulnerable to downgrade attacks and is rejected by modern browsers.",
+                                recommendation = "Check for a firmware update from the manufacturer. Do NOT expose this device to the internet; consider placing older IoT/AV gear on a segmented IoT VLAN."
+                            )
+                        )
+                    } else {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.HIGH,
+                                category = "Weak Crypto",
+                                title = "Deprecated TLS version (${tl.tlsVersion})",
+                                detail = "Port ${s.port} negotiated insecure ${tl.tlsVersion}.",
+                                port = s.port,
+                                explanation = "This service still supports ${tl.tlsVersion}, an outdated cryptographic protocol with known vulnerabilities that was formally deprecated.",
+                                impact = "An attacker on the network could downgrade or weaken encrypted traffic to intercept sensitive data or session cookies.",
+                                recommendation = "Update the server/proxy TLS configuration to require TLS 1.2 and TLS 1.3 only, and disable SSLv3, TLS 1.0, and TLS 1.1."
+                            )
+                        )
+                    }
+                }
+            }
+            s.http?.let { ht ->
+                if (ht.scheme == "http" && !ht.location.startsWith("https://", true)) {
+                    val tl = "${ht.title} ${ht.location}".lowercase()
+                    if ("basic" in ht.authHeader.lowercase() || "login" in tl || "signin" in tl) {
+                        findings.add(
+                            SecurityFinding(
+                                severity = RiskLevel.LOW,
+                                category = "Web Security",
+                                title = "Unencrypted HTTP login / auth endpoint",
+                                detail = "Port ${s.port} serves a login page or Basic Auth over plain HTTP.",
+                                port = s.port,
+                                explanation = "The web interface on port ${s.port} asks for a login over plain HTTP instead of HTTPS. This is common on local homelab tools, routers, and embedded devices.",
+                                impact = "When you sign in over plain HTTP, your username and password travel unencrypted across the LAN.",
+                                recommendation = "Use the device's HTTPS port if available, enable HTTPS redirect in settings, or place a reverse proxy with TLS in front of it."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val sortedFindings = findings.distinctBy { it.title to it.port }.sortedByDescending { it.severity.order }
+        val maxRisk = sortedFindings.maxByOrNull { it.severity.order }?.severity ?: RiskLevel.CLEAN
+        val score = sortedFindings.fold(0) { acc, finding ->
+            acc + when (finding.severity) {
+                RiskLevel.CRITICAL -> 40
+                RiskLevel.HIGH -> 22
+                RiskLevel.MEDIUM -> 10
+                RiskLevel.LOW -> 4
+                RiskLevel.CLEAN -> 0
+            }
+        }.coerceAtMost(100)
+
+        return h.copy(
+            bestName = bestName,
+            summary = summaryParts.joinToString(" • "),
+            category = category,
+            osGuess = osGuess,
+            discoveryTags = tags.distinct(),
+            dnsMismatch = dnsMismatch,
+            securityFindings = sortedFindings,
+            riskLevel = maxRisk,
+            riskScore = score
+        )
+    }
+}

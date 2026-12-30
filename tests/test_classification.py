@@ -1,0 +1,230 @@
+"""Unit & regression tests for 17-category device classification and name synthesis."""
+
+from __future__ import annotations
+
+import unittest
+
+from netscan.classifier import enrich_host_classification
+from netscan.engine import HOMELAB_PORTS, NetworkScanner, RAW_PRINTER_PORTS
+from netscan.models import CATEGORIES, HostRecord, ServiceInfo, normalize_category_key
+
+
+class TestClassification(unittest.TestCase):
+    def test_builtin_categories_count_and_legacy_migration(self) -> None:
+        self.assertEqual(len(CATEGORIES), 17)
+        self.assertEqual(normalize_category_key("network"), "router_gw")
+        self.assertEqual(normalize_category_key("iot_printer"), "printer")
+        self.assertEqual(normalize_category_key("dns_server"), "dns_server")
+        self.assertEqual(normalize_category_key(""), "unknown")
+        self.assertEqual(normalize_category_key(None), "unknown")
+
+    def test_printer_safety_invariant(self) -> None:
+        """Raw printer spooler ports (515, 9100-9107) must NEVER be in active scan port lists."""
+        self.assertTrue(RAW_PRINTER_PORTS.isdisjoint(set(HOMELAB_PORTS)))
+
+    def test_gateway_udm_pro(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.1",
+            vendor="Ubiquiti Inc.",
+            ubnt={"hostname": "LundaaDK-UDM-Pro", "model_full": "UniFi Dream Machine Pro"},
+            services=[ServiceInfo(port=53), ServiceInfo(port=443)],
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "router_gw")
+        self.assertEqual(host.best_name, "LundaaDK-UDM-Pro")
+        self.assertIn("ubnt", host.discovery_tags)
+
+    def test_unifi_switch_ap(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.2",
+            vendor="Ubiquiti Inc.",
+            ubnt={"hostname": "USW-24-PoE", "model_full": "USW-24-PoE"},
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "switch_ap")
+
+    def test_adguard_dns_proxmox_vm_agh1(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.5",
+            vendor="Proxmox Server Solutions GmbH",
+            ptr={"10.10.0.5": ["agh1.lan"]},
+            cockpit={"hostname": "agh1"},
+            services=[
+                ServiceInfo(port=53),
+                ServiceInfo(port=80, http={"scheme": "http", "location": "/login.html", "title": "Login", "hints": []}),
+                ServiceInfo(port=9090),
+            ],
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "dns_server")
+        self.assertIn("AdGuard Home (DNS)", host.summary)
+
+    def test_adguard_dns_raspberry_pi_agh2(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.6",
+            vendor="Raspberry Pi Trading Ltd",
+            ptr={"10.10.0.5": ["agh2.lan"]},
+            services=[
+                ServiceInfo(port=53),
+                ServiceInfo(port=80, http={"scheme": "http", "title": "AdGuard Home", "hints": ["AdGuard Home"]}),
+            ],
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "dns_server")
+
+    def test_workstation_kde_connect_desktop_no_deco_false_positive(self) -> None:
+        """_kdeconnect._udp must NOT match TP-Link 'deco' -> switch_ap."""
+        host = HostRecord(
+            ip="10.10.0.10",
+            vendor="GIGA-BYTE TECHNOLOGY CO.,LTD.",
+            local_hostname="LundaaDK-PC",
+            mdns={
+                "hostnames": ["lundaadk-pc.local"],
+                "services": [
+                    {
+                        "name": "abc123",
+                        "type": "_kdeconnect._udp",
+                        "txt": "id=abc123 name=LundaaDK-PC type=desktop",
+                        "kv": {"id": "abc123", "name": "LundaaDK-PC", "type": "desktop"},
+                    }
+                ],
+            },
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "workstation")
+        self.assertIn("KDE Connect (Desktop)", host.summary)
+
+    def test_workstation_kde_connect_fedora_laptop_randomized_mac(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.127",
+            mac="7a:51:22:11:33:44",
+            vendor="Locally Administered / Randomized MAC",
+            ptr={"10.10.0.5": ["JukeBox"]},
+            mdns={
+                "hostnames": ["fedora.local"],
+                "services": [
+                    {
+                        "name": "xyz",
+                        "type": "_kdeconnect._udp",
+                        "txt": "type=laptop name=fedora",
+                        "kv": {"type": "laptop", "name": "fedora"},
+                    }
+                ],
+            },
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "workstation")
+        self.assertEqual(host.best_name, "JukeBox")
+        self.assertIn("KDE Connect (Laptop: fedora)", host.summary)
+
+    def test_lg_innotek_aircon_heatpump_smarthome(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.30",
+            vendor="LG Innotek",
+            ptr={"10.10.0.5": ["LGE_AC2_open"]},
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "smarthome")
+        self.assertIn("LG ThinQ Air Conditioner / Heat Pump", host.summary)
+
+    def test_nest_hub_and_smart_clock_smarthome(self) -> None:
+        hub = HostRecord(
+            ip="10.10.0.50",
+            cast={"name": "Hub Stue", "model": "Google Nest Hub"},
+        )
+        enrich_host_classification(hub, gateway_ip="10.10.0.1")
+        self.assertEqual(hub.category, "smarthome")
+        self.assertEqual(hub.best_name, "Hub Stue")
+
+        clock = HostRecord(
+            ip="10.10.0.57",
+            cast={"name": "Hub Køkken", "model": "Lenovo Smart Clock"},
+        )
+        enrich_host_classification(clock, gateway_ip="10.10.0.1")
+        self.assertEqual(clock.category, "smarthome")
+
+    def test_multi_app_dashboard_server_not_misclassified(self) -> None:
+        host = HostRecord(
+            ip="10.10.0.248",
+            services=[
+                ServiceInfo(
+                    port=80,
+                    http={
+                        "scheme": "http",
+                        "title": "LundaaNET - Netværksoversigt",
+                        "hints": ["Pi-hole", "UniFi", "QNAP", "Proxmox VE", "Home Assistant"],
+                    },
+                )
+            ],
+        )
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.category, "server")
+        self.assertEqual(host.best_name, "LundaaNET - Netværksoversigt")
+
+    def test_remaining_built_in_categories(self) -> None:
+        cases = [
+            (
+                "storage",
+                HostRecord(ip="10.10.0.20", vendor="QNAP Systems, Inc.", services=[ServiceInfo(port=445)]),
+            ),
+            (
+                "mobile",
+                HostRecord(ip="10.10.0.40", vendor="Apple, Inc.", services=[ServiceInfo(port=62078)]),
+            ),
+            (
+                "tv_streaming",
+                HostRecord(ip="10.10.0.51", cast={"name": "Living Room TV", "model": "Chromecast Ultra"}),
+            ),
+            (
+                "audio_av",
+                HostRecord(
+                    ip="10.10.0.52",
+                    vendor="D&M Holdings Inc.",
+                    smart_device={"type": "Denon AVR", "name": "Denon AVR-X3800H"},
+                    services=[ServiceInfo(port=23), ServiceInfo(port=1255)],
+                ),
+            ),
+            (
+                "gaming",
+                HostRecord(ip="10.10.0.60", vendor="Nintendo Co.,Ltd"),
+            ),
+            (
+                "camera_sec",
+                HostRecord(ip="10.10.0.70", wsdd={"onvif": True, "model": "Reolink RLC-810A"}),
+            ),
+            (
+                "printer",
+                HostRecord(ip="10.10.0.80", ipp={"make_model": "Brother HL-L2350DW"}, services=[ServiceInfo(port=631)]),
+            ),
+            (
+                "printer_3d",
+                HostRecord(ip="10.10.0.81", klipper={"hostname": "voron24", "app": "Mainsail", "state": "ready"}, services=[ServiceInfo(port=7125)]),
+            ),
+            (
+                "voip_comm",
+                HostRecord(ip="10.10.0.90", vendor="Yealink(Xiamen) Network Technology Co.,Ltd", services=[ServiceInfo(port=5060)]),
+            ),
+            (
+                "power_iot",
+                HostRecord(ip="10.10.0.91", smart_device={"type": "NUT UPS", "model": "APC Back-UPS"}, services=[ServiceInfo(port=3493)]),
+            ),
+            (
+                "unknown",
+                HostRecord(ip="10.10.0.250"),
+            ),
+        ]
+        for expected, host in cases:
+            with self.subTest(expected=expected):
+                NetworkScanner.enrich_host_classification(host, gateway_ip="10.10.0.1")
+                self.assertEqual(host.category, expected)
+                self.assertEqual(host.auto_category, expected)
+
+    def test_category_override_preserved(self) -> None:
+        host = HostRecord(ip="10.10.0.99", vendor="QNAP Systems, Inc.", category_override="custom_lab", category="custom_lab")
+        enrich_host_classification(host, gateway_ip="10.10.0.1")
+        self.assertEqual(host.auto_category, "storage")
+        self.assertEqual(host.category, "custom_lab")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,10 +38,11 @@ jobs:
           print(f"All packaging files match VERSION {ver}")
           EOF
 
-      - name: Compile check & CLI version test
+      - name: Compile check, CLI version & Python unit tests
         run: |
-          python3 -m compileall -q netscan main.py scripts
+          python3 -m compileall -q netscan main.py scripts tests
           python3 main.py --version
+          python3 -m unittest discover -s tests -v
 
       - name: Verify Debian package build
         run: |
@@ -60,10 +61,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Compile check, CLI version & Windows adapter detection smoke test
+      - name: Compile check, CLI version, unit tests & Windows adapter detection smoke test
         run: |
-          python -m compileall -q netscan main.py scripts
+          python -m compileall -q netscan main.py scripts tests
           python main.py --version
+          python -m unittest discover -s tests -v
           python -c "from netscan.network_env import detect_interfaces; from netscan.engine import NetworkScanner; print('Windows adapters:', len(detect_interfaces()))"
 
   verify-android:
@@ -75,6 +77,6 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Compile Android FOSS & Play flavors
+      - name: Run Android unit tests & compile FOSS & Play flavors
         working-directory: android
-        run: ./gradlew assembleFossDebug assemblePlayDebug --no-daemon
+        run: ./gradlew testFossDebugUnitTest testPlayDebugUnitTest assembleFossDebug assemblePlayDebug --no-daemon

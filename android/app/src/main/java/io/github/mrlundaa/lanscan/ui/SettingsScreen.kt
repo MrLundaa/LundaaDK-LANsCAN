@@ -1,0 +1,329 @@
+package io.github.mrlundaa.lanscan.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.mrlundaa.lanscan.BuildConfig
+import io.github.mrlundaa.lanscan.model.ColorPalettePreset
+import io.github.mrlundaa.lanscan.model.ThemeMode
+import io.github.mrlundaa.lanscan.ui.theme.parseHexColor
+
+private const val REPO_URL = "https://github.com/MrLundaa/LundaaDK-LANsCAN"
+private const val SPONSOR_URL = "https://github.com/sponsors/MrLundaa"
+private const val AUTHOR_URL = "https://github.com/MrLundaa"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SettingsAndSupportScreen(
+    state: MainUiState,
+    vm: MainViewModel,
+    onOpenUrl: (String) -> Unit,
+    onShareMd: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Appearance & Colors", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+        // Material 3 Light / Dark / System Theme Toggle
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Theme Mode", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    ThemeMode.entries.forEachIndexed { idx, mode ->
+                        SegmentedButton(
+                            selected = state.themeMode == mode,
+                            onClick = { vm.setThemeMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size)
+                        ) {
+                            Text(mode.label)
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text("Discovery & Category Color Palette", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ColorPalettePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = state.palettePreset == preset,
+                            onClick = { vm.setPalettePreset(preset) },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Subtle Category Row Tinting", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = state.subtleRowTint, onCheckedChange = { vm.setSubtleRowTint(it) })
+                }
+            }
+        }
+
+        // Custom Device Categories Manager
+        var showCreateCat by remember { mutableStateOf(false) }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Custom Device Categories", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Create your own categories in addition to the 17 built-in types.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = { showCreateCat = true }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                }
+                if (state.customCategories.isEmpty()) {
+                    Text(
+                        "No custom categories yet. Tap Add to create one (e.g. Lab Gear, Studio Audio, Kids' Devices).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.customCategories.forEach { cc ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            CategoryPill(label = cc.label, color = parseHexColor(cc.colorHex))
+                            IconButton(onClick = { vm.deleteCustomCategory(cc.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete ${cc.label}", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showCreateCat) {
+            CreateCustomCategoryDialog(
+                onDismiss = { showCreateCat = false },
+                onCreate = { name, hex ->
+                    vm.addCustomCategory(name, hex)
+                    showCreateCat = false
+                }
+            )
+        }
+
+        // Remembered Networks Manager
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Remembered Networks (${state.rememberedNetworks.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "LANsCAN automatically remembers each subnet you scan and highlights new, changed, or missing devices on future scans.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (state.rememberedNetworks.isEmpty()) {
+                    Text(
+                        "No remembered networks yet. Run a scan to save your first baseline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.rememberedNetworks.forEach { net ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(net.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    "${net.hosts.size} hosts · ${net.scanCount} scan(s) · baseline ${net.lastUpdated}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { vm.forgetRememberedNetwork(net.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Forget ${net.name}", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // App Updates (FOSS flavor only — Google Play handles updates on Play flavor)
+        if (BuildConfig.ALLOW_SELF_UPDATE) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary)
+                        Text("App Updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Check for updates on startup", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Checks GitHub Releases (read-only, zero tracking)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = state.autoCheckUpdates, onCheckedChange = { vm.setAutoCheckUpdates(it) })
+                    }
+                    val upd = state.availableUpdate
+                    if (upd != null) {
+                        Text(
+                            "New version available: v${upd.latestVersion} (installed: v${BuildConfig.VERSION_NAME})",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !state.checkingUpdates,
+                            onClick = { vm.checkForUpdates(manual = true) }
+                        ) {
+                            Text(if (state.checkingUpdates) "Checking..." else "Check for Updates Now")
+                        }
+                        if (upd != null) {
+                            Button(onClick = { onOpenUrl(upd.apkDownloadUrl) }) {
+                                Text("Download v${upd.latestVersion}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Export
+        if (state.hosts.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Export Scan Report", fontWeight = FontWeight.SemiBold)
+                        Text("Share grouped Markdown report via Android Share Sheet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = onShareMd) {
+                        Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share")
+                    }
+                }
+            }
+        }
+
+        // Support LANsCAN (GitHub Sponsors — shown in FOSS flavor; compliant with Play Policy in Play flavor)
+        if (BuildConfig.ALLOW_EXTERNAL_DONATION) {
+            Card(
+                Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, Color(0xFFEC4899).copy(alpha = 0.6f))
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Favorite, null, tint = Color(0xFFEC4899))
+                        Text("Support LANsCAN", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "LANsCAN is 100% free, open-source (GPLv3), ad-free, and telemetry-free — with every feature unlocked forever. " +
+                            "If it helped you map or secure your network, you can support ongoing development directly on GitHub:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onOpenUrl(SPONSOR_URL) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899), contentColor = Color.White)
+                        ) {
+                            Icon(Icons.Default.Favorite, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sponsor on GitHub")
+                        }
+                        OutlinedButton(onClick = { onOpenUrl(REPO_URL) }) {
+                            Icon(Icons.Default.Star, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Star Repo")
+                        }
+                    }
+                }
+            }
+        }
+
+        // About & Legal Notices (GPLv3 + Authorized Use)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Shield, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("About LANsCAN v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Text("Developed by MrLundaa (LundaaDK)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text("Build: ${BuildConfig.FLAVOR_LABEL}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Copyright (C) 2026 MrLundaa (LundaaDK). Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later). " +
+                        "Provided with ABSOLUTELY NO WARRANTY.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Authorized Use Only: Only scan networks and hosts you own or have explicit permission to test.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onOpenUrl(AUTHOR_URL) }) { Text("GitHub Profile") }
+                    OutlinedButton(onClick = { onOpenUrl(REPO_URL) }) { Text("Source Code") }
+                }
+            }
+        }
+    }
+}
