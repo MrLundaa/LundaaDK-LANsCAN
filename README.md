@@ -11,7 +11,7 @@
 A native **Linux**, **Windows 11**, **macOS**, and **Android (Phone & Tablet)** local network scanner, multi-protocol service fingerprinter, IPAM visualizer, sysadmin diagnostic toolbox, change/intruder monitor, and security auditor — built to find and accurately identify **everything** on your LAN where traditional IP scanners fall short.
 
 > **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa)  
-> **Current Version:** `1.7.1` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
+> **Current Version:** `1.8.0` (Semantic Versioning: `MAJOR.MINOR.PATCH`)  
 > **License:** GNU General Public License v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
 > **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
 
@@ -73,28 +73,39 @@ Traditional scanners rely mostly on ICMP ping and a single reverse DNS lookup �
   - **Opt-In Authorized Infrastructure Quarantine (Zero ARP Spoofing):** Isolate or release hosts cleanly via SNMPv2c Switch Port `ifAdminStatus`, UniFi Controller, AdGuard Home, or OPNsense Firewall Alias with mandatory exact-target confirmation.
   - **Live IP-Conflict Detector & Per-IP Lease History Audit:** Click any cell in the Visual `/24` IPAM Grid (or use `--ip-history` / `--ip-conflicts` / MCP `get_ip_history`) to inspect historical IP holders and 24h multi-MAC conflicts.
   - **BLE Tracker & Covert-Camera Add-on:** Flags nearby AirTags, SmartTags, Tile trackers, and V380/ESP32-CAM BLE setup beacons inside the Travel Hidden Camera Check.
+- **Deep SSH/WinRM Asset Inventory, Wi-Fi AP Auto-Topology, SPAN/PCAP JA4 & p0f Passive Decoder, and OT-Safe Industrial Mode (`v1.8.0`):**
+  - **Expanded Opt-In Deep SSH / WinRM Inventory (*Enterprise Monitor → Deep Asset & PCAP*):** Key-only SSH (Linux) and opt-in WinRM/PowerShell (Windows) deep audit collecting installed software packages, pending updates/hotfixes, hardware/BIOS serial (auto-saved to Mini-DCIM), and mounted disk / ZFS pool health alerts (`≥ 85%` / `≥ 95%`).
+  - **UniFi & MikroTik Wi-Fi Client → Access Point Auto-Topology (*Topology → Auto-Link Wi-Fi APs*):** Read-only controller connectors map wireless clients by MAC/IP to their exact Access Point with `SSID · Band · RSSI dBm` dashed links.
+  - **SPAN/TAP Passive Packet Decoder & Offline `.pcap` Analyzer (`--analyze-pcap` / *Deep Asset & PCAP*):** Pure-stdlib Ethernet + 802.1Q VLAN tag + p0f-style TCP SYN passive OS fingerprinter + JA4-format TLS ClientHello fingerprinter.
+  - **Explicit `OT-Safe (Low-Impact)` Scan Mode + Read-Only Industrial Probes (`--mode ot_safe`, Desktop & Android):** Rate-capped scan profile tailored for fragile PLCs, RTUs, medical, and legacy IoT devices with read-only **Modbus TCP (`:502` MEI 43/14)** Device Identification and **OPC UA (`:4840` HEL/ACK)** probing (raw printer spooler ports strictly excluded).
 - **Built-In Release Update Checker:**
   - Optional read-only GitHub Releases update check on Desktop and Android FOSS builds (zero telemetry; disabled automatically in Google Play builds for Play Policy compliance).
 
 ---
 
-## Installation (Android, Windows 11 & All Popular Linux Distros)
+## Installation (Android, Windows 11, macOS & All Popular Linux Distros)
 
 Download pre-built packages from the [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) page (includes `SHA256SUMS.txt`):
 
 ### Android (Phones & Tablets — Material 3)
-1. Download **`LANsCAN-1.7.1-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
-2. *(Google Play bundle `LANsCAN-1.7.1-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
+1. Download **`LANsCAN-1.8.0-android.apk`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and install on Android 8.0+ (adaptive tablet split-view + phone layout, Light/Dark Material 3 theme, 38,900+ offline OUI database, built-in FOSS update notifier, and zero location/tracking permissions).
+2. *(Google Play bundle `LANsCAN-1.8.0-android-play.aab` is also built automatically for Play Console upload; see [PRIVACY.md](PRIVACY.md).)*
 
 ### Windows 10 / 11 (x64 Installer `.exe`)
-1. Download **`LANsCAN-Setup-1.7.1-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
+1. Download **`LANsCAN-Setup-1.8.0-x64.exe`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) and run the installer wizard.
    - *(Note: Because the installer is currently unsigned, Windows SmartScreen may show "Windows protected your PC" — click **More info → Run anyway**.)*
 2. Works completely standalone out of the box (built-in Python TCP scanner, mDNS via `zeroconf`, multi-resolver DNS, NetBIOS, SNMP, IPP, TLS cert inspection, and IEEE OUI vendor lookup).
 3. *(Optional)* Install [Nmap](https://nmap.org/download.html#windows) if you also want Nmap NSE vulnerability auditing — LANsCAN detects `nmap.exe` automatically.
 
+### macOS (Apple Silicon & Intel — `.dmg`)
+1. Download **`LANsCAN-1.8.0-macos.dmg`** from [Releases](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases), open the disk image, and drag **`LANsCAN.app`** into **`Applications`**.
+   - *(Note: Because the `.app` bundle is currently unsigned/notarized, macOS Gatekeeper may warn on first launch — right-click **`LANsCAN.app` → Open**, or run `xattr -cr /Applications/LANsCAN.app` in Terminal.)*
+2. Works standalone out of the box with all native Python discovery layers, mDNS/Bonjour, SNMP, IPP, TLS inspection, and the full 38,900+ offline IEEE OUI database.
+3. *(Optional)* Install Nmap via Homebrew (`brew install nmap`) if you also want Aggressive Mode OS fingerprinting and Nmap NSE vulnerability auditing.
+
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 ```bash
-sudo pacman -U lanscan-1.7.1-1-any.pkg.tar.zst
+sudo pacman -U lanscan-1.8.0-1-any.pkg.tar.zst
 
 # Recommended optional discovery tools:
 sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
@@ -102,7 +113,7 @@ sudo pacman -S nmap arp-scan avahi bind samba nfs-utils openssl polkit
 
 ### Debian / Ubuntu / Linux Mint / Pop!_OS
 ```bash
-sudo apt install ./lanscan_1.7.1_all.deb
+sudo apt install ./lanscan_1.8.0_all.deb
 
 # Recommended optional discovery tools:
 sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient nfs-common openssl
@@ -111,11 +122,11 @@ sudo apt install nmap arp-scan avahi-utils dnsutils samba-common-bin smbclient n
 ### Fedora / RHEL / Rocky / AlmaLinux / openSUSE
 ```bash
 # Fedora / RHEL:
-sudo dnf install ./lanscan-1.7.1-1.*.noarch.rpm
+sudo dnf install ./lanscan-1.8.0-1.*.noarch.rpm
 sudo dnf install nmap arp-scan avahi-tools bind-utils samba-client nfs-utils openssl
 
 # openSUSE:
-sudo zypper install ./lanscan-1.7.1-1.*.noarch.rpm
+sudo zypper install ./lanscan-1.8.0-1.*.noarch.rpm
 ```
 
 ### Universal Linux Installer (Any Distro)
@@ -129,7 +140,7 @@ cd LundaaDK-LANsCAN
 ### Python (`pipx` / `pip`), Flatpak & AppImage
 ```bash
 # pipx:
-pipx install lanscan-1.7.1-py3-none-any.whl
+pipx install lanscan-1.8.0-py3-none-any.whl
 
 # Flatpak:
 flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.mrlundaa.LANsCAN.yml

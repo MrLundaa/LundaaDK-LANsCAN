@@ -59,6 +59,12 @@ class LanScanner(private val context: Context) {
         )
         private val TURBO_DISCOVERY_PORTS = listOf(80, 443, 22, 445, 8008)
 
+        // Low-impact OT-Safe port subset for fragile PLCs, RTUs, medical & legacy IoT
+        // Strictly excludes raw printer spooler ports (515, 9100-9107) and aggressive brute probes.
+        val OT_SAFE_PORTS = listOf(
+            22, 80, 102, 161, 443, 502, 1883, 2404, 4840, 8080, 8443, 20000, 44818
+        )
+
         /**
          * Android's IoBridge wraps EHOSTUNREACH / ENETUNREACH inside java.net.ConnectException
          * (not NoRouteToHostException!). Strictly distinguish ECONNREFUSED (live host) from
@@ -598,17 +604,24 @@ class LanScanner(private val context: Context) {
 
             // ---- Stage 3: Port Scan, Firewall Posture & Deep Service Fingerprinting ----
             val hostIps = hostMap.keys.toList()
-            val portsToScan = if (mode == ScanMode.DEEP) {
-                (1..65535).filter { it !in ProtocolProbes.RAW_PRINTER_PORTS }
-            } else {
-                CURATED_PORTS
+            val portsToScan = when (mode) {
+                ScanMode.DEEP -> (1..65535).filter { it !in ProtocolProbes.RAW_PRINTER_PORTS }
+                ScanMode.OT_SAFE -> OT_SAFE_PORTS.filter { it !in ProtocolProbes.RAW_PRINTER_PORTS }
+                else -> CURATED_PORTS
             }
-            onProgress(60, "Phase 4/4: Scanning ${portsToScan.size} ports & fingerprinting ${hostMap.size} hosts...")
+            val modeLabel = if (mode == ScanMode.OT_SAFE) "OT-Safe low-impact" else "Scanning"
+            onProgress(60, "Phase 4/4: $modeLabel (${portsToScan.size} ports) & fingerprinting ${hostMap.size} hosts...")
             val fpDone = AtomicInteger(0)
             // Share ONE global socket budget across all hosts so Android's 64-thread Dispatchers.IO pool
             // and Wi-Fi TX queue are never saturated (previously 10 hosts x 48 = 480 simultaneous sockets!).
-            val hostSem = Semaphore(6)
-            val globalPortSem = Semaphore(if (mode == ScanMode.DEEP) 64 else 48)
+            val hostSem = Semaphore(if (mode == ScanMode.OT_SAFE) 2 else 6)
+            val globalPortSem = Semaphore(
+                when (mode) {
+                    ScanMode.DEEP -> 64
+                    ScanMode.OT_SAFE -> 8
+                    else -> 48
+                }
+            )
 
             coroutineScope {
                 hostIps.map { ip ->

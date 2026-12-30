@@ -321,3 +321,199 @@ def remote_power_action(
         return False, f"Remote {act} command to {clean_ip} timed out."
     except Exception as e:
         return False, str(e)
+
+
+# ------------------------------------------------------------------
+# Opt-In Deep Software, Patch, BIOS Serial & Disk/ZFS Health Inventory
+# ------------------------------------------------------------------
+_REMOTE_DEEP_INVENTORY_CMD = (
+    "echo '===HARDWARE==='; "
+    "cat /sys/class/dmi/id/product_name 2>/dev/null || echo ''; "
+    "cat /sys/class/dmi/id/board_vendor 2>/dev/null || echo ''; "
+    "cat /sys/class/dmi/id/product_serial 2>/dev/null || cat /sys/class/dmi/id/board_serial 2>/dev/null || echo ''; "
+    "echo '===PACKAGES==='; "
+    "(dpkg-query -W -f='${Package}=${Version}\\n' 2>/dev/null | head -n 40 || "
+    "rpm -qa --qf '%{NAME}=%{VERSION}\\n' 2>/dev/null | head -n 40 || "
+    "pacman -Q 2>/dev/null | head -n 40 || true); "
+    "echo '===PKGCOUNT==='; "
+    "(dpkg-query -f '.\\n' -W 2>/dev/null | wc -l || rpm -qa 2>/dev/null | wc -l || pacman -Q 2>/dev/null | wc -l || echo 0); "
+    "echo '===UPDATES==='; "
+    "(apt list --upgradable 2>/dev/null | tail -n +2 | head -n 25 || "
+    "pacman -Qu 2>/dev/null | head -n 25 || "
+    "dnf -q check-update 2>/dev/null | head -n 25 || true); "
+    "echo '===DISKS==='; "
+    "df -P -h -x tmpfs -x devtmpfs -x squashfs 2>/dev/null | tail -n +2; "
+    "echo '===ZFS==='; "
+    "(zpool list -H -o name,size,alloc,free,cap,health 2>/dev/null || true)"
+)
+
+_WIN_DEEP_INVENTORY_PS = (
+    "$b=Get-CimInstance Win32_BIOS; $cs=Get-CimInstance Win32_ComputerSystem; "
+    "Write-Output '===HARDWARE==='; Write-Output \"$($cs.Model)\"; Write-Output \"$($cs.Manufacturer)\"; Write-Output \"$($b.SerialNumber)\"; "
+    "Write-Output '===PACKAGES==='; "
+    "Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | "
+    "Where-Object {$_.DisplayName} | Select-Object -First 35 | ForEach-Object {\"$($_.DisplayName)=$($_.DisplayVersion)\"}; "
+    "Write-Output '===UPDATES==='; "
+    "Get-CimInstance Win32_QuickFixEngineering | Sort-Object InstalledOn -Descending | Select-Object -First 15 | ForEach-Object {\"$($_.HotFixID) ($($_.Description))\"}; "
+    "Write-Output '===DISKS==='; "
+    "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { "
+    "$tot=[math]::Round($_.Size/1GB,1); $free=[math]::Round($_.FreeSpace/1GB,1); "
+    "$pct=if($_.Size -gt 0){[math]::Round((($_.Size-$_.FreeSpace)/$_.Size)*100,1)}else{0}; "
+    "\"$($_.DeviceID) ${tot}G $([math]::Round($tot-$free,1))G ${free}G ${pct}% $($_.DeviceID)\" }"
+)
+
+
+def parse_deep_inventory_output(raw: str) -> dict[str, Any]:
+    """Parse structured deep hardware/software/patch/disk/ZFS output from Linux SSH or Windows WinRM."""
+    sections: dict[str, list[str]] = {}
+    cur = ""
+    for ln in (raw or "").splitlines():
+        s = ln.strip()
+        m = re.match(r"^===([A-Z]+)===$", s)
+        if m:
+            cur = m.group(1)
+            sections[cur] = []
+        elif cur and s:
+            sections[cur].append(s)
+
+    hw = sections.get("HARDWARE") or []
+    model = hw[0] if len(hw) >= 1 else ""
+    vendor = hw[1] if len(hw) >= 2 else ""
+    serial = hw[2] if len(hw) >= 3 else ""
+    if serial.lower() in ("to be filled by o.e.m.", "default string", "none", "not specified"):
+        serial = ""
+
+    pkgs = sections.get("PACKAGES") or []
+    pkg_count_raw = (sections.get("PKGCOUNT") or [""])[0]
+    try:
+        pkg_count = int(re.findall(r"\d+", pkg_count_raw)[0]) if pkg_count_raw else len(pkgs)
+    except Exception:
+        pkg_count = len(pkgs)
+
+    updates = sections.get("UPDATES") or []
+
+    disks: list[dict[str, Any]] = []
+    disk_alerts: list[str] = []
+    for dln in sections.get("DISKS") or []:
+        parts = dln.split()
+        if len(parts) >= 6:
+            pct_s = parts[4].rstrip("%")
+            try:
+                pct = float(pct_s)
+            except ValueError:
+                pct = 0.0
+            mount = parts[5]
+            disks.append({
+                "filesystem": parts[0],
+                "size": parts[1],
+                "used": parts[2],
+                "avail": parts[3],
+                "used_pct": pct,
+                "mount": mount,
+            })
+            if pct >= 95.0:
+                disk_alerts.append(f"CRITICAL: {mount} ({parts[0]}) is {pct:.0f}% full ({parts[3]} free)")
+            elif pct >= 85.0:
+                disk_alerts.append(f"WARNING: {mount} ({parts[0]}) is {pct:.0f}% full ({parts[3]} free)")
+
+    zfs_pools: list[dict[str, Any]] = []
+    for zln in sections.get("ZFS") or []:
+        parts = zln.split()
+        if len(parts) >= 6:
+            cap = float(parts[4].rstrip("%") or 0)
+            health = parts[5]
+            zfs_pools.append({
+                "pool": parts[0],
+                "size": parts[1],
+                "alloc": parts[2],
+                "free": parts[3],
+                "cap_pct": cap,
+                "health": health,
+            })
+            if health.upper() != "ONLINE":
+                disk_alerts.append(f"CRITICAL: ZFS pool '{parts[0]}' health is {health}")
+            elif cap >= 85.0:
+                disk_alerts.append(f"{'CRITICAL' if cap >= 95 else 'WARNING'}: ZFS pool '{parts[0]}' is {cap:.0f}% full ({parts[3]} free)")
+
+    return {
+        "hardware_model": model,
+        "hardware_vendor": vendor,
+        "serial_number": serial,
+        "package_count": pkg_count,
+        "sample_packages": pkgs[:30],
+        "pending_updates": updates[:25],
+        "pending_update_count": len(updates),
+        "disks": disks,
+        "zfs_pools": zfs_pools,
+        "disk_alerts": disk_alerts,
+    }
+
+
+def inspect_host_deep_inventory_ssh(
+    ip: str,
+    username: str = "",
+    port: int = 22,
+    timeout: float = 12.0,
+) -> dict[str, Any]:
+    """Run read-only deep software, pending-patch, BIOS serial, and disk/ZFS inventory via existing SSH keys."""
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        return {"error": "OpenSSH client (`ssh`) not found on PATH."}
+    target = f"{username.strip()}@{ip}" if username.strip() else ip
+    cmd = [
+        ssh_bin, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=5", "-p", str(port), target, _REMOTE_DEEP_INVENTORY_CMD,
+    ]
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+        if proc.returncode != 0 and "===DISKS===" not in proc.stdout:
+            return {"error": (proc.stderr or "SSH deep inventory failed.").strip()}
+        parsed = parse_deep_inventory_output(proc.stdout)
+        parsed["error"] = ""
+        parsed["target"] = target
+        return parsed
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def inspect_host_deep_inventory_windows(
+    ip: str,
+    username: str = "",
+    port: int = 22,
+    timeout: float = 14.0,
+) -> dict[str, Any]:
+    """Run read-only Windows BIOS serial, installed software, hotfix KB & logical disk inventory via WinRM/SSH."""
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        ps_bin = shutil.which("pwsh") or shutil.which("powershell")
+        if ps_bin:
+            cmd = [ps_bin, "-NoProfile", "-NonInteractive", "-Command", f"Invoke-Command -ComputerName '{ip}' -ScriptBlock {{ {_WIN_DEEP_INVENTORY_PS} }}"]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+                if proc.returncode == 0 and "===DISKS===" in proc.stdout:
+                    parsed = parse_deep_inventory_output(proc.stdout)
+                    parsed["error"] = ""
+                    parsed["target"] = ip
+                    return parsed
+            except Exception:
+                pass
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        return {"error": "Neither PowerShell WinRM nor OpenSSH client is available on PATH."}
+    target = f"{username.strip()}@{ip}" if username.strip() else ip
+    remote_cmd = f'powershell -NoProfile -NonInteractive -Command "{_WIN_DEEP_INVENTORY_PS.replace(chr(34), chr(92)+chr(34))}"'
+    cmd = [ssh_bin, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=5", "-p", str(port), target, remote_cmd]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kwargs)
+        if proc.returncode != 0 and "===DISKS===" not in proc.stdout:
+            return {"error": (proc.stderr or "Windows deep inventory failed.").strip()}
+        parsed = parse_deep_inventory_output(proc.stdout)
+        parsed["error"] = ""
+        parsed["target"] = target
+        return parsed
+    except Exception as e:
+        return {"error": str(e)}

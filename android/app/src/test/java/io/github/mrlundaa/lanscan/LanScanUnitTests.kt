@@ -21,6 +21,7 @@ import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
 import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.ServiceInfo
 import io.github.mrlundaa.lanscan.model.TlsCertInfo
 import org.junit.Assert.assertEquals
@@ -934,5 +935,15 @@ class LanScanUnitTests {
 
         val headphones = SpyCheck.classifyBleAdvertisement("DE:AD:BE:EF:00:01", "Sony WH-1000XM5", -78)
         assertEquals("clean", headphones.level)
+    }
+
+    @Test
+    fun wave10_otSafeMode_andPrinterSafetyInvariant() {
+        assertTrue(ScanMode.entries.contains(ScanMode.OT_SAFE))
+        assertTrue("OT-Safe" in ScanMode.OT_SAFE.label)
+        assertTrue(502 in LanScanner.OT_SAFE_PORTS)
+        assertTrue(4840 in LanScanner.OT_SAFE_PORTS)
+        assertFalse(515 in LanScanner.OT_SAFE_PORTS)
+        for (p in 9100..9107) assertFalse(p in LanScanner.OT_SAFE_PORTS)
     }
 }

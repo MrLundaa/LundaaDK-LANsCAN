@@ -153,6 +153,7 @@ enum class ColorPalettePreset(val key: String, val label: String) {
 enum class ScanMode(val label: String) {
     FULL("Full Smart Scan"),
     QUICK("Quick Discovery (Fast)"),
+    OT_SAFE("OT-Safe (Low-Impact)"),
     DEEP("Deep Scan (1–65535)");
 }
 

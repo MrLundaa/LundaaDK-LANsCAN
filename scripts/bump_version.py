@@ -44,18 +44,37 @@ def compute_next(current: str, part: str | None, explicit: str | None) -> str:
     raise ValueError("Specify --major, --minor, --patch, or --set X.Y.Z")
 
 
-def replace_in_file(rel_path: str, pattern: str, replacement: str) -> bool:
+def replace_in_file(rel_path: str, pattern: str, replacement: str, count: int = 1) -> bool:
     full = os.path.join(ROOT, rel_path)
     if not os.path.exists(full):
         return False
     with open(full, "r", encoding="utf-8") as f:
         old = f.read()
-    new, count = re.subn(pattern, replacement, old, count=1, flags=re.MULTILINE)
-    if count == 0:
+    new, matched = re.subn(pattern, replacement, old, count=count, flags=re.MULTILINE)
+    if matched == 0:
         return False
     if new != old:
         with open(full, "w", encoding="utf-8") as f:
             f.write(new)
+    return True
+
+
+def prepend_flatpak_release(new_ver: str) -> bool:
+    rel_path = "packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml"
+    full = os.path.join(ROOT, rel_path)
+    if not os.path.exists(full):
+        return False
+    with open(full, "r", encoding="utf-8") as f:
+        old = f.read()
+    if f'<release version="{new_ver}"' in old:
+        return False
+    today = datetime.date.today().isoformat()
+    entry = f'    <release version="{new_ver}" date="{today}"/>\n'
+    new, matched = re.subn(r"(<releases>\s*\n)", rf"\g<1>{entry}", old, count=1)
+    if matched == 0:
+        return False
+    with open(full, "w", encoding="utf-8") as f:
+        f.write(new)
     return True
 
 
@@ -100,25 +119,32 @@ def main() -> int:
     ver_code = maj_i * 10000 + min_i * 100 + pat_i
 
     targets = [
-        ("netscan/__init__.py", r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{nxt}"'),
-        ("pyproject.toml", r'^version\s*=\s*"[^"]+"', f'version = "{nxt}"'),
-        ("packaging/arch/PKGBUILD", r"^pkgver=.*$", f"pkgver={nxt}"),
-        ("packaging/rpm/lanscan.spec", r"^Version:\s*.*$", f"Version:        {nxt}"),
-        ("packaging/deb/control.in", r"^Version:\s*.*$", f"Version: {nxt}"),
-        ("packaging/windows/installer.iss", r'^#define MyAppVersion "[^"]+"', f'#define MyAppVersion "{nxt}"'),
-        ("android/app/build.gradle.kts", r'versionName\s*=\s*"[^"]+"', f'versionName = "{nxt}"'),
-        ("android/app/build.gradle.kts", r"versionCode\s*=\s*\d+", f"versionCode = {ver_code}"),
-        ("README.md", r"(\*\*Current Version:\*\*\s*`)[^`]+(`)", rf"\g<1>{nxt}\g<2>"),
-        (
-            "packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml",
-            r'<release version="[^"]+" date="[^"]+"/>',
-            f'<release version="{nxt}" date="{datetime.date.today().isoformat()}"/>',
-        ),
+        ("netscan/__init__.py", r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{nxt}"', 1),
+        ("pyproject.toml", r'^version\s*=\s*"[^"]+"', f'version = "{nxt}"', 1),
+        ("packaging/arch/PKGBUILD", r"^pkgver=.*$", f"pkgver={nxt}", 1),
+        ("packaging/rpm/lanscan.spec", r"^Version:\s*.*$", f"Version:        {nxt}", 1),
+        ("packaging/deb/control.in", r"^Version:\s*.*$", f"Version: {nxt}", 1),
+        ("packaging/windows/installer.iss", r'^#define MyAppVersion "[^"]+"', f'#define MyAppVersion "{nxt}"', 1),
+        ("android/app/build.gradle.kts", r'versionName\s*=\s*"[^"]+"', f'versionName = "{nxt}"', 1),
+        ("android/app/build.gradle.kts", r"versionCode\s*=\s*\d+", f"versionCode = {ver_code}", 1),
+        ("README.md", r"(\*\*Current Version:\*\*\s*`)[^`]+(`)", rf"\g<1>{nxt}\g<2>", 1),
+        ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-android\.apk)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-android-play\.aab)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(LANsCAN-Setup-)\d+\.\d+\.\d+(-x64\.exe)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-macos\.dmg)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(lanscan-)\d+\.\d+\.\d+(-1-any\.pkg\.tar\.zst)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(lanscan_)\d+\.\d+\.\d+(_all\.deb)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(lanscan-)\d+\.\d+\.\d+(-1\.\*\.noarch\.rpm)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(lanscan-)\d+\.\d+\.\d+(-py3-none-any\.whl)", rf"\g<1>{nxt}\g<2>", 0),
     ]
     updated = ["VERSION"]
-    for rel, pat, rep in targets:
-        if replace_in_file(rel, pat, rep):
-            updated.append(rel)
+    for rel, pat, rep, cnt in targets:
+        if replace_in_file(rel, pat, rep, count=cnt):
+            if rel not in updated:
+                updated.append(rel)
+
+    if prepend_flatpak_release(nxt):
+        updated.append("packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml")
 
     if not args.no_changelog:
         update_changelog(nxt)

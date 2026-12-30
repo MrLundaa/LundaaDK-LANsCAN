@@ -61,6 +61,7 @@ def find_nmap_bin() -> str:
             if os.path.exists(candidate):
                 return candidate
     return ""
+from .passive_ot import OT_SAFE_PORTS, probe_modbus_device_id, probe_opcua_endpoint
 from .probes_extra import (
     describe_irobot_sku,
     discover_gaming_consoles,
@@ -1364,6 +1365,17 @@ class NetworkScanner:
                 if ipmi_res:
                     host.smart_device = ipmi_res
 
+        # Industrial OT read-only identity probes (Modbus TCP :502 MEI 43/14 & OPC UA :4840 HEL/ACK)
+        if not self.cancelled and not host.smart_device:
+            if 502 in open_set:
+                mb = probe_modbus_device_id(host.ip, 502)
+                if mb:
+                    host.smart_device = mb
+            if not host.smart_device and 4840 in open_set:
+                opc = probe_opcua_endpoint(host.ip, 4840)
+                if opc:
+                    host.smart_device = opc
+
         # Unauthenticated high-risk & threat service checks (Redis, Docker, VNC, MQTT, FTP, ADB, SOCKS5, Tor, Stratum, MongoDB, Smart Install)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []
         if not self.cancelled:
@@ -1833,6 +1845,10 @@ class NetworkScanner:
                 port_spec = config.deep_port_range or "1-65535"
                 min_rate = 2000
                 emit_progress(58, f"Phase 3/4: Deep port scanning {len(hosts)} hosts ({port_spec})...")
+            elif config.mode == "ot_safe":
+                port_spec = ",".join(str(p) for p in OT_SAFE_PORTS)
+                min_rate = 40
+                emit_progress(58, f"Phase 3/4: OT-Safe low-impact scan ({len(OT_SAFE_PORTS)} safe ports, rate-capped) on {len(hosts)} hosts...")
             else:
                 port_spec = ",".join(str(p) for p in HOMELAB_PORTS)
                 min_rate = 850

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -40,6 +41,7 @@ from ..hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
 from ..models import DEFAULT_COLORS, HostRecord
 from ..snmp_portmap import map_hosts_to_switch_ports
 from ..storage import StorageManager
+from ..wifi_controller import apply_wifi_associations_to_hosts, fetch_mikrotik_wifi_associations, fetch_unifi_wifi_associations
 
 
 class _SnmpLinkWorker(QThread):
@@ -229,6 +231,11 @@ class TopologyDialog(QDialog):
         self.hv_btn.clicked.connect(self._sync_proxmox_topology)
         top.addWidget(self.hv_btn)
 
+        self.wifi_ctrl_btn = QPushButton("Auto-Link Wi-Fi APs")
+        self.wifi_ctrl_btn.setToolTip("Query UniFi Controller or MikroTik REST API (read-only) to auto-wire wireless clients to their exact AP with SSID & RSSI")
+        self.wifi_ctrl_btn.clicked.connect(self._sync_wifi_controller)
+        top.addWidget(self.wifi_ctrl_btn)
+
         btn_reset = QPushButton("Reset Positions")
         btn_reset.setToolTip("Snap all devices back to clean auto-layout (keeps your custom parent/LAN/Wi-Fi links)")
         btn_reset.clicked.connect(self._reset_positions)
@@ -387,6 +394,32 @@ class TopologyDialog(QDialog):
         if snap.get("alerts"):
             msg += "\n\nHypervisor Health Warnings:\n" + "\n".join(f"• {a['detail']}" for a in snap["alerts"][:5])
         QMessageBox.information(self, "Proxmox Auto-Topology Complete", msg)
+
+    def _sync_wifi_controller(self) -> None:
+        prov, ok0 = QInputDialog.getItem(self, "Wi-Fi Controller Provider", "Select Wi-Fi controller / AP:", ["UniFi OS / Network Controller", "MikroTik RouterOS v7 REST"], 0, False)
+        if not ok0:
+            return
+        url, ok1 = QInputDialog.getText(self, "Controller URL", f"Enter {prov} URL:", text=f"https://{self._gateway_ip or '192.168.1.1'}")
+        if not ok1 or not url.strip():
+            return
+        user, ok2 = QInputDialog.getText(self, "Controller Username", "Read-only username (never stored):", text="admin")
+        if not ok2 or not user.strip():
+            return
+        pw, ok3 = QInputDialog.getText(self, "Controller Password", "Password (never stored):", QLineEdit.EchoMode.Password)
+        if not ok3:
+            return
+        if "UniFi" in prov:
+            res = fetch_unifi_wifi_associations(url.strip(), user.strip(), pw)
+        else:
+            res = fetch_mikrotik_wifi_associations(url.strip(), user.strip(), pw)
+        if not res.get("ok"):
+            QMessageBox.warning(self, "Wi-Fi Controller Sync Failed", str(res.get("error")))
+            return
+        cnt = apply_wifi_associations_to_hosts(self._hosts, res.get("associations") or [], override_topology_links=self._overrides.setdefault("links", {}))
+        self._save_overrides()
+        self._build_graph()
+        self._fit_view()
+        QMessageBox.information(self, "Wi-Fi AP Auto-Link Complete", f"Mapped {cnt} wireless client(s) to their exact Access Points ({len(res.get('associations') or [])} active Wi-Fi clients seen).")
 
     def _resolve_link(self, host: HostRecord, gw_ip: str) -> tuple[str, str, str]:
         """Return (parent_ip, link_type['lan'|'wifi'], port_label) combining manual override + auto-detection."""

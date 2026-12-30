@@ -7,6 +7,25 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.8.0] - 2026-12-31
+
+### Major Release — Deep SSH/WinRM Inventory, UniFi/MikroTik Wi-Fi AP Auto-Topology, SPAN/PCAP JA4 & p0f Passive Decoder, OT-Safe Industrial Mode & macOS Docs
+
+#### Added
+- **Expanded Opt-In Deep SSH / WinRM Asset Inventory (`netscan/ssh_inspector.py`, `enterprise_dialog.py`):**
+  - Key-only Linux SSH (`BatchMode=yes`) and opt-in Windows WinRM/PowerShell deep host audits collecting hardware model/vendor/BIOS serial (automatically saved into Mini-DCIM), installed package counts & samples (`dpkg` / `rpm` / `pacman` / Windows Registry), pending OS updates/hotfixes, and mounted disk / ZFS pool health alerts (`≥ 85%` WARNING, `≥ 95%` CRITICAL).
+- **UniFi & MikroTik Wi-Fi Client → Access Point Auto-Topology (`netscan/wifi_controller.py`, `topology_dialog.py`):**
+  - Pure-stdlib read-only UniFi Controller (`/api/login` + `/api/s/<site>/stat/sta` + `stat/device`) and MikroTik RouterOS REST API (`/rest/interface/wireless/registration-table` & `/rest/interface/wifi/registration-table`) connectors.
+  - Maps wireless clients by MAC/IP directly to their exact Access Point in the Topology Map with `SSID · Band · RSSI dBm` dashed purple links (zero stored credentials).
+- **SPAN/TAP Passive Packet Decoder & Offline `.pcap` Analyzer (`netscan/passive_ot.py`, `enterprise_dialog.py`, `cli.py`):**
+  - Pure-stdlib Ethernet + 802.1Q VLAN tag decoder, p0f-style TCP SYN passive OS fingerprinter (TTL, window size, MSS, WSCALE, option layout), JA4-format TLS ClientHello fingerprinter (version, SNI, cipher/extension counts, ALPN, SHA-256 hashes), and offline `.pcap` file analyzer (`--analyze-pcap` & *Enterprise Monitor → Deep Asset & PCAP*).
+- **Explicit `OT-Safe (Low-Impact)` Scan Mode + Read-Only Industrial Probes (`netscan/passive_ot.py`, `engine.py`, `cli.py`, `main_window.py`, Android `Models.kt` & `LanScanner.kt`):**
+  - Dedicated rate-capped `ot_safe` scan profile across Desktop, CLI (`--mode ot_safe`), and Android tailored for fragile PLCs, RTUs, medical, and legacy IoT devices — strictly excluding raw printer spooler ports (`515, 9100–9107`).
+  - Pure-stdlib read-only **Modbus TCP (`:502` MEI 43/14)** Device Identification (Vendor, Product Code, Revision) and **OPC UA (`:4840` HEL/ACK)** server identification probes.
+- **Documentation & Packaging Automation (`README.md`, `scripts/bump_version.py`, `docs/USER_MANUAL.md`):**
+  - Added dedicated **macOS (Apple Silicon & Intel — `.dmg`)** installation section to `README.md` (`LANsCAN-1.8.0-macos.dmg`) with Gatekeeper first-launch instructions.
+  - Enhanced `scripts/bump_version.py` to keep all `README.md` download filenames in sync across releases and preserve prior release history in Flatpak `metainfo.xml`.
+
 ## [1.7.1] - 2026-12-31
 
 ### Added & Improved — Unified Desktop & Android "LANsCAN Family" Visual Identity & Icon Parity

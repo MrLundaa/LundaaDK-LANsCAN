@@ -41,7 +41,9 @@ from ..hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
 from ..ldap_enrich import enrich_hosts_with_ad, query_ad_computers
 from ..models import HostRecord
 from ..netbox_dcim import build_printable_asset_sheet_html, export_netbox_csv, sync_hosts_to_netbox
+from ..passive_ot import analyze_pcap_bytes
 from ..quarantine import execute_quarantine_action
+from ..ssh_inspector import inspect_host_deep_inventory_ssh, inspect_host_deep_inventory_windows
 from ..service_monitor import CriticalServiceMonitor
 from ..storage import StorageManager
 from ..trap_syslog import SyslogAndTrapReceiver
@@ -93,6 +95,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._build_hypervisor_tab()
         self._build_ha_mqtt_tab()
         self._build_threat_quarantine_tab()
+        self._build_deep_inventory_pcap_tab()
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.75;'>100% pure-stdlib RFC protocols (mDNS / Syslog / SNMP Traps / NetFlow v5 / sFlow v5 / LDAPv3) — zero cloud dependencies.</small>"))
@@ -888,3 +891,89 @@ class EnterpriseMonitorDialog(QDialog):
             self.q_confirm.clear()
         else:
             self.q_status_lbl.setText(f"<span style='color:#ef4444;'>Action blocked/failed: {res.get('error')}</span>")
+
+    # ---------------- Tab 11: Deep Asset/Disk Inventory & Passive SPAN/PCAP ----------------
+    def _build_deep_inventory_pcap_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.addWidget(QLabel("<b>1. Opt-In Deep Software, Patch, BIOS Serial &amp; Disk/ZFS Health Audit (SSH Keys / WinRM — Zero Stored Passwords):</b>"))
+        r1 = QHBoxLayout()
+        self.inv_host = QComboBox()
+        for h in self._hosts:
+            self.inv_host.addItem(f"{h.ip} — {h.display_name()[:24]}", h.ip)
+        r1.addWidget(self.inv_host, 2)
+        self.inv_user = QLineEdit()
+        self.inv_user.setPlaceholderText("SSH/WinRM User (optional)")
+        r1.addWidget(self.inv_user, 1)
+        btn_ssh = QPushButton("Audit Linux (SSH Keys)")
+        btn_ssh.clicked.connect(lambda: self._run_deep_inventory("linux"))
+        btn_win = QPushButton("Audit Windows (WinRM/SSH)")
+        btn_win.clicked.connect(lambda: self._run_deep_inventory("windows"))
+        r1.addWidget(btn_ssh)
+        r1.addWidget(btn_win)
+        lay.addLayout(r1)
+
+        self.inv_result_lbl = QLabel("Pulls installed package counts, pending updates, BIOS serial (auto-saved to Mini-DCIM), and mounted disk/ZFS alerts (>=85% / >=95%).")
+        self.inv_result_lbl.setWordWrap(True)
+        lay.addWidget(self.inv_result_lbl)
+
+        lay.addWidget(QLabel("<br><b>2. Offline SPAN / TAP PCAP Passive Analyzer (802.1Q VLANs, p0f OS FP &amp; JA4 TLS):</b>"))
+        r2 = QHBoxLayout()
+        btn_pcap = QPushButton("Analyze .pcap Capture File...")
+        btn_pcap.clicked.connect(self._analyze_pcap_file)
+        r2.addWidget(btn_pcap)
+        r2.addStretch(1)
+        lay.addLayout(r2)
+
+        self.pcap_table = QTableWidget(0, 6)
+        self.pcap_table.setHorizontalHeaderLabels(["Source IP", "MAC", "VLANs", "p0f Passive OS", "JA4 TLS Fingerprints", "SNI Hostnames"])
+        self.pcap_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self.pcap_table.verticalHeader().setVisible(False)
+        self.pcap_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.pcap_table, 1)
+        self.tabs.addTab(tab, "Deep Asset & PCAP")
+
+    def _run_deep_inventory(self, kind: str) -> None:
+        ip = str(self.inv_host.currentData() or "")
+        if not ip:
+            return
+        user = self.inv_user.text().strip()
+        res = inspect_host_deep_inventory_ssh(ip, username=user) if kind == "linux" else inspect_host_deep_inventory_windows(ip, username=user)
+        if res.get("error"):
+            self.inv_result_lbl.setText(f"<span style='color:#ef4444;'>Inventory error: {res['error']}</span>")
+            return
+        # Auto-populate Mini-DCIM serial if discovered
+        if res.get("serial_number"):
+            h_obj = next((x for x in self._hosts if x.ip == ip), None)
+            key = (h_obj.mac or ip).lower() if h_obj else ip
+            cur = self._storage.get_asset_metadata_map().get(key) or {}
+            if not cur.get("serial"):
+                cur["serial"] = res["serial_number"]
+                self._storage.save_host_asset_metadata(key, cur)
+        alerts = res.get("disk_alerts") or []
+        alert_html = ("<br><span style='color:#f97316;'><b>Disk Alerts:</b> " + " | ".join(alerts[:4]) + "</span>") if alerts else ""
+        self.inv_result_lbl.setText(
+            f"<span style='color:#4ade80;'><b>{ip}</b></span> — "
+            f"HW: <b>{res.get('hardware_model') or '—'}</b> (SN: <code>{res.get('serial_number') or '—'}</code>) · "
+            f"Packages: <b>{res.get('package_count', 0)}</b> · Pending Updates: <b>{res.get('pending_update_count', 0)}</b> · "
+            f"Disks: <b>{len(res.get('disks') or [])}</b> · ZFS Pools: <b>{len(res.get('zfs_pools') or [])}</b>{alert_html}"
+        )
+
+    def _analyze_pcap_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open SPAN/TAP PCAP Capture", "", "PCAP Files (*.pcap *.cap)")
+        if not path:
+            return
+        with open(path, "rb") as f:
+            res = analyze_pcap_bytes(f.read(25_000_000))
+        if res.get("error"):
+            QMessageBox.warning(self, "PCAP Analysis", str(res["error"]))
+            return
+        rows = list((res.get("hosts") or {}).values())
+        self.pcap_table.setRowCount(len(rows))
+        for i, h in enumerate(rows):
+            self.pcap_table.setItem(i, 0, QTableWidgetItem(str(h.get("ip", ""))))
+            self.pcap_table.setItem(i, 1, QTableWidgetItem(str(h.get("mac", ""))))
+            self.pcap_table.setItem(i, 2, QTableWidgetItem(", ".join(str(v) for v in (h.get("vlans") or [])) or "—"))
+            self.pcap_table.setItem(i, 3, QTableWidgetItem(str(h.get("os_guess") or "—")))
+            self.pcap_table.setItem(i, 4, QTableWidgetItem(", ".join((h.get("ja4") or [])[:2]) or "—"))
+            self.pcap_table.setItem(i, 5, QTableWidgetItem(", ".join((h.get("snis") or [])[:3]) or "—"))

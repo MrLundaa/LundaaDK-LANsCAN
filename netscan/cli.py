@@ -39,9 +39,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     cli.add_argument(
         "--mode",
-        choices=("quick", "full", "aggressive", "audit", "deep"),
+        choices=("quick", "full", "ot_safe", "aggressive", "audit", "deep"),
         default="full",
-        help="Scan mode for --scan (default: full).",
+        help="Scan mode for --scan (default: full; use ot_safe for fragile PLCs/IoT).",
     )
     cli.add_argument(
         "--privileged",
@@ -208,6 +208,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     cli.add_argument("--update-cve-db", action="store_true", help="Opt-in download of the latest public CISA KEV offline vulnerability pack and exit.")
     cli.add_argument("--ip-history", metavar="IP", nargs="?", const="ALL", default="", help="Show historical MAC/hostname lease holders for an IP (or all IPs) and exit.")
     cli.add_argument("--ip-conflicts", action="store_true", help="List any IPs with multiple MACs observed within the last 24h and exit.")
+    cli.add_argument("--analyze-pcap", metavar="PCAP_PATH", default="", help="Passively analyze a .pcap SPAN/TAP capture (802.1Q VLANs, p0f OS FP, JA4 TLS) and exit.")
     cli.add_argument(
         "--mcp",
         action="store_true",
@@ -239,6 +240,7 @@ def has_cli_action(args: argparse.Namespace) -> bool:
         or args.update_cve_db
         or bool(args.ip_history)
         or args.ip_conflicts
+        or bool(args.analyze_pcap)
     )
 
 
@@ -343,6 +345,18 @@ def run_cli(args: argparse.Namespace) -> int:
         ip_q = "" if args.ip_history == "ALL" else args.ip_history
         print(json.dumps(storage.get_ip_history(ip_q), indent=2, ensure_ascii=False))
         return 0
+
+    if args.analyze_pcap:
+        from .passive_ot import analyze_pcap_bytes
+        try:
+            with open(args.analyze_pcap, "rb") as pf:
+                raw_pcap = pf.read()
+            res = analyze_pcap_bytes(raw_pcap)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0 if not res.get("error") else 1
+        except Exception as e:
+            print(f"PCAP analysis failed: {e}", file=sys.stderr)
+            return 1
 
     if args.speedtest_server:
         from .speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer

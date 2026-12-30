@@ -400,6 +400,7 @@ class MainWindow(QMainWindow):
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("Full Smart Scan", "full")
         self.mode_combo.addItem("Quick Discovery (Fast)", "quick")
+        self.mode_combo.addItem("OT-Safe (Low-Impact / Fragile PLCs & IoT)", "ot_safe")
         self.mode_combo.addItem("Aggressive (Root: ARP+SYN+OS+UDP+DHCP/LLDP)", "aggressive")
         self.mode_combo.addItem("Security Audit (NSE + Risk)", "audit")
         self.mode_combo.addItem("Deep Scan (All 1–65535)", "deep")
