@@ -7,6 +7,14 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.1.1] - 2026-12-30
+
+### Fixed
+- **Android Ghost Hosts & Slow Scan Fix (`LanScanner.kt` Stage 1b):**
+  - Android's `libcore.io.IoBridge` wraps ARP-failed `EHOSTUNREACH (No route to host)` inside `java.net.ConnectException` rather than `NoRouteToHostException`. Stage 1b now strictly classifies `ConnectException` messages via `LanScanner.classifyConnectException()` so **only** `ECONNREFUSED` counts as a live host, eliminating false ghost IPs on unused subnet addresses and restoring fast scan times.
+  - Lowered Stage 1b concurrency (`96 → 32`), increased timeout (`3.8s → 4.3s`) to prevent Wi-Fi ARP queue congestion, tightened calibration (`ehostUnreachCount >= max(3, quietIps / 3)` and `candidates <= 20`), and added a 2nd-pass low-contention confirmation on stealth candidates so genuine drop-all hosts are still discovered with zero false positives.
+- **CI Workflow (`ci.yml`):** Installed `PySide6` with `QT_QPA_PLATFORM=offscreen` in `verify-linux` and `verify-windows` so runtime UI import tests run cleanly on every push.
+
 ## [1.1.0] - 2026-12-30
 
 ### Major Feature Release — Complete Sysadmin Toolbox, Visual IPAM, Offline CVE Engine, Hidden Camera Check & Executive Reports (Desktop & Android)

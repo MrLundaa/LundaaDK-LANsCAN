@@ -798,4 +798,27 @@ class LanScanUnitTests {
         assertTrue("Core-SW1 · Gi1/0/14" in html)
         assertTrue("@media print" in html)
     }
+
+    @Test
+    fun lanScanner_classifiesAndroidConnectExceptionWithoutGhostHosts() {
+        // Android's IoBridge wraps EHOSTUNREACH/ENETUNREACH inside java.net.ConnectException!
+        assertEquals(
+            "unreachable",
+            LanScanner.classifyConnectException(
+                "failed to connect to /10.10.0.150 (port 443) from /10.10.0.20 (port 51234): connect failed: EHOSTUNREACH (No route to host)"
+            )
+        )
+        assertEquals(
+            "unreachable",
+            LanScanner.classifyConnectException("connect failed: ENETUNREACH (Network is unreachable)")
+        )
+        assertEquals(
+            "refused",
+            LanScanner.classifyConnectException(
+                "failed to connect to /10.10.0.60 (port 443) from /10.10.0.20 (port 51235): connect failed: ECONNREFUSED (Connection refused)"
+            )
+        )
+        assertEquals("other", LanScanner.classifyConnectException("failed to connect: ETIMEDOUT"))
+        assertEquals("other", LanScanner.classifyConnectException(null))
+    }
 }

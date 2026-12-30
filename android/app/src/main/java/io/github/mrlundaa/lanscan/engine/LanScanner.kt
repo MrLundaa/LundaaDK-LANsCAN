@@ -55,6 +55,20 @@ class LanScanner(private val context: Context) {
             80, 443, 22, 8008, 8009, 8443, 8006, 445, 53, 8080, 62078, 135, 3389, 631, 554, 23, 9000, 8883, 1400
         )
         private val TURBO_DISCOVERY_PORTS = listOf(80, 443, 22, 445, 8008)
+
+        /**
+         * Android's IoBridge wraps EHOSTUNREACH / ENETUNREACH inside java.net.ConnectException
+         * (not NoRouteToHostException!). Strictly distinguish ECONNREFUSED (live host) from
+         * EHOSTUNREACH/ENETUNREACH (dead IP that failed ARP) so empty IPs NEVER become ghosts.
+         */
+        internal fun classifyConnectException(message: String?): String {
+            val msg = (message ?: "").lowercase()
+            return when {
+                "econnrefused" in msg || "connection refused" in msg -> "refused"
+                "ehostunreach" in msg || "no route" in msg || "enetunreach" in msg || "unreachable" in msg -> "unreachable"
+                else -> "other"
+            }
+        }
     }
 
     suspend fun runScan(
@@ -230,17 +244,18 @@ class LanScanner(private val context: Context) {
             }
 
             // ---- Stage 1b: Calibrated Zero-Root Stealth-Firewall Sweep (local /24-/23 subnets only) ----
-            // Detects 100% DROP-all hosts (e.g. WAN-side routers like EdgeRouter/pfSense, Nest cameras, strict firewalls)
-            // using standard POSIX/Java socket error differentiation: dead LAN IPs fail ARP at ~3.08s with
-            // NoRouteToHostException (EHOSTUNREACH), whereas live stealth-firewalled hosts resolve ARP and stay open
-            // until SocketTimeoutException (3.8s). Self-calibrated: only trusted when EHOSTUNREACH is observed!
+            // Detects 100% DROP-all hosts (e.g. WAN-side routers like EdgeRouter/pfSense, sleeping Switch, strict firewalls)
+            // using OS ARP vs TCP-timeout differentiation: dead LAN IPs fail ARP at ~3.1s with EHOSTUNREACH
+            // (thrown on Android as ConnectException("... EHOSTUNREACH ...") OR NoRouteToHostException), whereas
+            // live stealth-firewalled hosts resolve ARP and stay open until SocketTimeoutException (4.3s).
+            // Self-calibrated + 2nd-pass confirmed so empty IPs NEVER turn into ghost hosts!
             val isDirectLocalSubnet = localIp.isNotBlank() && targetFilter(localIp) && !isLargeSubnet && totalTargetCount <= 512
             if (isActive && isDirectLocalSubnet) {
                 val undetectedIps = chunks.flatten().filter { it !in hostMap }
                 if (undetectedIps.isNotEmpty()) {
                     onProgress(39, "Phase 2/4: Calibrated stealth-firewall sweep (${undetectedIps.size} quiet IPs)...")
                     val ehostUnreachCount = AtomicInteger(0)
-                    val stealthSem = Semaphore(96)
+                    val stealthSem = Semaphore(32)
                     val stealthResults = coroutineScope {
                         undetectedIps.map { ip ->
                             async {
@@ -249,13 +264,22 @@ class LanScanner(private val context: Context) {
                                     val t0 = System.nanoTime()
                                     try {
                                         Socket().use { s ->
-                                            s.connect(InetSocketAddress(ip, 443), 3800)
+                                            s.connect(InetSocketAddress(ip, 443), 4300)
                                         }
                                         val rtt = (System.nanoTime() - t0) / 1_000_000.0
-                                        Pair("tcp", HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp", rttMs = rtt))
-                                    } catch (_: ConnectException) {
-                                        val rtt = (System.nanoTime() - t0) / 1_000_000.0
-                                        Pair("tcp", HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp", rttMs = rtt))
+                                        Pair("tcp", HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:443:open", rttMs = rtt))
+                                    } catch (ce: ConnectException) {
+                                        when (classifyConnectException(ce.message)) {
+                                            "refused" -> {
+                                                val rtt = (System.nanoTime() - t0) / 1_000_000.0
+                                                Pair("tcp", HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:443:refused", rttMs = rtt))
+                                            }
+                                            "unreachable" -> {
+                                                ehostUnreachCount.incrementAndGet()
+                                                null
+                                            }
+                                            else -> null
+                                        }
                                     } catch (_: NoRouteToHostException) {
                                         ehostUnreachCount.incrementAndGet()
                                         null
@@ -277,10 +301,40 @@ class LanScanner(private val context: Context) {
                             stealthChanged = true
                         }
                     }
-                    // Self-calibration guard: only accept stealth timeouts when the kernel actually produced
-                    // EHOSTUNREACH for dead IPs on this interface AND candidate count is sane (<= 25)
-                    if (ehostUnreachCount.get() > 0 && stealthCandidates.size in 1..25) {
-                        for (h in stealthCandidates) {
+                    // Self-calibration guard: only accept stealth timeouts when the kernel clearly produced
+                    // EHOSTUNREACH for dead IPs on this subnet AND candidate count is sane (<= 20),
+                    // then run a low-contention 2nd-pass confirmation on ONLY those candidates!
+                    val minUnreachRequired = maxOf(3, undetectedIps.size / 3)
+                    if (ehostUnreachCount.get() >= minUnreachRequired && stealthCandidates.size in 1..20) {
+                        val confirmSem = Semaphore(8)
+                        val confirmedStealth = coroutineScope {
+                            stealthCandidates.map { cand ->
+                                async {
+                                    confirmSem.withPermit {
+                                        if (!isActive) return@withPermit null
+                                        try {
+                                            Socket().use { s ->
+                                                s.connect(InetSocketAddress(cand.ip, 80), 4300)
+                                            }
+                                            cand.copy(aliveProbe = true, probeMethod = "tcp:80:open")
+                                        } catch (ce: ConnectException) {
+                                            if (classifyConnectException(ce.message) == "refused") {
+                                                cand.copy(aliveProbe = true, probeMethod = "tcp:80:refused")
+                                            } else {
+                                                null // EHOSTUNREACH on retry -> dead IP (Wi-Fi ARP congestion)
+                                            }
+                                        } catch (_: NoRouteToHostException) {
+                                            null
+                                        } catch (_: SocketTimeoutException) {
+                                            cand // Confirmed live DROP-all host!
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                }
+                            }.awaitAll().filterNotNull()
+                        }
+                        for (h in confirmedStealth) {
                             if (h.ip !in hostMap) {
                                 hostMap[h.ip] = h
                                 stealthChanged = true
