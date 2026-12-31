@@ -1,6 +1,7 @@
 package io.github.mrlundaa.lanscan
 
 import io.github.mrlundaa.lanscan.engine.CveEngine
+import io.github.mrlundaa.lanscan.engine.EolEngine
 import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.HubSyncClient
 import io.github.mrlundaa.lanscan.engine.LanScanner
@@ -985,5 +986,18 @@ class LanScanUnitTests {
         assertEquals("critical", supplies[0].status)
         assertEquals(75, supplies[1].percent)
         assertEquals("ok", supplies[1].status)
+    }
+
+    @Test
+    fun wave12_offlineEolEngine_flagsEndOfLifeHosts() {
+        val legacy = HostRecord(ip = "10.10.0.10", bestName = "old-win10", osGuess = "Windows 10 Build 19045")
+        val res = EolEngine.evaluateHost(legacy, todayIso = "2026-12-31")
+        assertEquals("D", res.grade)
+        assertTrue(res.findings.any { "Windows 10" in it.title && it.severity == RiskLevel.HIGH })
+
+        val modern = HostRecord(ip = "10.10.0.11", bestName = "pve8", osGuess = "Debian 12 Bookworm")
+        val okRes = EolEngine.evaluateHost(modern, todayIso = "2026-12-31")
+        assertEquals("A", okRes.grade)
+        assertTrue(okRes.findings.isEmpty())
     }
 }

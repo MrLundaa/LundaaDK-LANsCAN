@@ -132,6 +132,8 @@ class WebAgentState:
         self.passive_sensor: PassiveTrafficSensor | None = None
         self.span_monitor: Any = None
         self.isp_monitor: IspOutageMonitor | None = None
+        from .web_rbac import RbacManager
+        self.rbac = RbacManager()
         self.trap_receiver: SyslogAndTrapReceiver | None = None
         self.flow_collector: FlowTopTalkersCollector | None = None
         self.report_scheduler: ReportScheduler | None = None
@@ -508,7 +510,12 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
 
     err_banner = f"<div class='card' style='border-color:#ef4444;color:#fca5a5;'>Last scan error: {html.escape(err)}</div>" if err else ""
     return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1120">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LANsCAN Hub">
+<link rel="manifest" href="/manifest.json">
 <title>{__app_name__} v{__version__} — 24/7 LAN Agent Dashboard</title>
 <style>
   body{{margin:0;padding:22px;font-family:system-ui,sans-serif;background:#0b1120;color:#f8fafc;line-height:1.45}}
@@ -559,7 +566,17 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
   </div>
   <h2>Chronological Network Event Timeline (Latest {len(ev_rows)})</h2>
   <div class="card"><table><thead><tr><th>Time</th><th>Event</th><th>Host</th><th>Details</th></tr></thead><tbody>{''.join(ev_rows) or '<tr><td colspan="4">No timeline events recorded yet.</td></tr>'}</tbody></table></div>
-</div></body></html>"""
+  <h2>Visual /24 IPAM Quick Map</h2>
+  <div class="card" style="display:grid;grid-template-columns:repeat(16,minmax(18px,1fr));gap:3px;font-size:10px;text-align:center;">
+    {''.join(
+        f"<div title='{html.escape(h_by_last[i].ip + ' — ' + h_by_last[i].display_name()) if i in h_by_last else '.' + str(i) + ' (free)'}' "
+        f"style='padding:3px 1px;border-radius:4px;background:{'#ef4444' if i in h_by_last and h_by_last[i].risk_level in ('critical','high') else ('#2563eb' if i in h_by_last else '#0f172a')};"
+        f"color:{'#fff' if i in h_by_last else '#475569'};'>.{i}</div>"
+        for h_by_last in [{int(h.ip.split('.')[-1]): h for h in online if h.ip.count('.') == 3 and h.ip.split('.')[-1].isdigit()}]
+        for i in range(1, 255)
+    )}
+  </div>
+</div><script>if('serviceWorker' in navigator){{navigator.serviceWorker.register('/sw.js').catch(()=>{{}});}}</script></body></html>"""
 
 
 def create_web_server(
@@ -573,14 +590,26 @@ def create_web_server(
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _authorized(self) -> bool:
-            if not state.auth_token:
-                return True
-            auth = self.headers.get("Authorization", "")
-            if auth == f"Bearer {state.auth_token}":
-                return True
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            return qs.get("token", [""])[0] == state.auth_token
+        def _authorized(self, required_role: str = "viewer") -> bool:
+            # 1) Legacy single Bearer token (always grants full admin access for Hub Companion / API scripts)
+            if state.auth_token:
+                auth = self.headers.get("Authorization", "")
+                if auth == f"Bearer {state.auth_token}":
+                    return True
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                if qs.get("token", [""])[0] == state.auth_token:
+                    return True
+            # 2) Optional Multi-User RBAC (HTTP Basic or signed HttpOnly session cookie)
+            rbac = getattr(state, "rbac", None)
+            if rbac is not None and rbac.enabled():
+                user = rbac.authenticate_basic(self.headers.get("Authorization", ""))
+                if not user:
+                    for part in (self.headers.get("Cookie") or "").split(";"):
+                        if "=" in part and part.strip().startswith("lanscan_sess="):
+                            user = rbac.verify_session_cookie(part.split("=", 1)[1].strip())
+                            break
+                return rbac.has_role(user, required_role)
+            return not bool(state.auth_token)
 
         def _send_json(self, obj: Any, code: int = 200) -> None:
             raw = json.dumps(obj, indent=2, ensure_ascii=False).encode("utf-8")
@@ -731,21 +760,54 @@ def create_web_server(
                 self._send_json({"ip": ip_q or "all", "history": state.storage.get_ip_history(ip_q)})
             elif path == "/api/ip-conflicts":
                 self._send_json(state.storage.detect_ip_conflicts(24))
+            elif path == "/manifest.json":
+                self._send_json({
+                    "name": f"{__app_name__} 24/7 Hub",
+                    "short_name": "LANsCAN",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "background_color": "#0b1120",
+                    "theme_color": "#2563eb",
+                    "description": "Self-hosted 24/7 LANsCAN Network Monitor & Security Hub (Zero Cloud)",
+                })
+            elif path == "/sw.js":
+                sw_js = b"self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('fetch',()=>{});"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(sw_js)))
+                self.end_headers()
+                self.wfile.write(sw_js)
+            elif path == "/api/eol":
+                from .eol_engine import evaluate_host_lifecycle
+                with state.lock:
+                    hosts = list(state.hosts)
+                self._send_json([evaluate_host_lifecycle(h) for h in hosts if h.diff_status != "offline"])
+            elif path == "/api/audit-log":
+                rbac = getattr(state, "rbac", None)
+                self._send_json(rbac.get_audit_log(150) if rbac else [])
             elif path == "/api/cve-pack":
                 self._send_json(get_cve_pack_status())
             else:
                 self._send_json({"error": "Not found"}, 404)
 
         def do_POST(self) -> None:
-            if not self._authorized():
+            if not self._authorized(required_role="operator"):
                 self._send_json({"error": "Unauthorized"}, 401)
                 return
             path = urllib.parse.urlparse(self.path).path
+            rbac = getattr(state, "rbac", None)
             if path == "/api/scan":
+                if rbac:
+                    rbac.record_audit("operator", "TRIGGER_SCAN", f"Triggered scan on {state.resolved_target}")
                 threading.Thread(target=state.run_scan_once, daemon=True).start()
                 self._send_json({"status": "scan_started"}, 202)
             elif path == "/api/cve-pack/update":
+                if not self._authorized(required_role="admin"):
+                    self._send_json({"error": "Admin role required"}, 403)
+                    return
                 res = update_offline_cve_pack()
+                if rbac:
+                    rbac.record_audit("admin", "UPDATE_CVE_PACK", str(res.get("kev_count", 0)) + " CVEs")
                 self._send_json(res, 200 if res.get("ok") else 500)
             elif path == "/api/nodes/sync":
                 try:

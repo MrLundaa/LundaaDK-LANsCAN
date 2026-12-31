@@ -216,6 +216,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     cli.add_argument("--snmp-community", default="public", help="Read-only SNMPv2c community for --router-arp-snmp / --printer-supplies (default: public).")
     cli.add_argument("--list-plugins", action="store_true", help="List loaded declarative JSON discovery plugins and exit.")
     cli.add_argument("--create-sample-plugin", action="store_true", help="Create a starter declarative JSON discovery plugin template and exit.")
+    cli.add_argument("--eol-report", action="store_true", help="Run offline OS/software End-of-Life (EOL) audit on remembered baseline hosts and exit.")
+    cli.add_argument("--web-add-user", metavar="USER:ROLE:PASS", default="", help="Create/update a Web Hub 2.0 RBAC user (roles: viewer, operator, admin) and exit.")
     cli.add_argument(
         "--mcp",
         action="store_true",
@@ -252,6 +254,8 @@ def has_cli_action(args: argparse.Namespace) -> bool:
         or bool(args.printer_supplies)
         or args.list_plugins
         or args.create_sample_plugin
+        or args.eol_report
+        or bool(args.web_add_user)
     )
 
 
@@ -395,6 +399,30 @@ def run_cli(args: argparse.Namespace) -> int:
         res = query_printer_snmp_supplies(args.printer_supplies, community=args.snmp_community)
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
+
+    if args.web_add_user:
+        from .web_rbac import RbacManager
+        parts = args.web_add_user.split(":", 2)
+        if len(parts) != 3:
+            print("Expected format USER:ROLE:PASS (roles: viewer, operator, admin)", file=sys.stderr)
+            return 1
+        rbac = RbacManager()
+        if rbac.add_user(parts[0], parts[2], parts[1]):
+            print(f"Added Web Hub RBAC user '{parts[0].lower()}' with role '{parts[1].lower()}'.")
+            return 0
+        print("Invalid username, password, or role (allowed: viewer, operator, admin).", file=sys.stderr)
+        return 1
+
+    if args.eol_report:
+        from .eol_engine import evaluate_host_lifecycle
+        ifaces = detect_interfaces()
+        net_lbl = ifaces[0].range_str if ifaces else ""
+        gw = ifaces[0].gateway if ifaces else ""
+        rem = storage.get_network_baseline(net_lbl, gw) if net_lbl else None
+        hosts = rem[1] if rem else []
+        rep = [evaluate_host_lifecycle(h) for h in hosts]
+        print(json.dumps({"host_count": len(rep), "hosts": rep}, indent=2, ensure_ascii=False))
+        return 0
 
     if args.speedtest_server:
         from .speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer

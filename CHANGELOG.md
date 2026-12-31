@@ -7,6 +7,27 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.0] - 2026-12-31
+
+### Major Release — Rock-Solid Android First-Scan Naming, Offline OS/Package EOL Engine, Hybrid Cloud Connectors (TrueNAS / K8s / Tailscale / Hyper-V), BACnet & EtherNet/IP OT Decoders & Web Hub 2.0 (RBAC + Audit Log + Browser IPAM + Installable iOS PWA)
+
+#### Fixed
+- **Android First-Scan Device Naming Reliability (`LanScanner.kt`, `ProtocolProbes.kt`):**
+  - Eliminated the issue where sleeping Wi-Fi devices took 2–3 scans to resolve their hostnames on Android:
+    - Added **post-wake batched multicast mDNS reverse-PTR (`batchMdnsReversePtr`)** immediately after Stage 1/1b wakes sleeping devices up.
+    - Smoothed Stage 2 concurrency (`12 → 8`), upgraded `probePtrUdp` (`950ms/1200ms` with DNS transaction-ID verification & jittered retry backoff), upgraded `probeMdnsPtr` & `probeNetbios` to 2-attempt retries, and added a 200ms DTIM wake pause before 2nd-chance naming retries.
+    - Added a calm, low-contention **Post-Stage-3 Naming Rescue Pass** (`Semaphore(4)`) targeting only the handful of hosts still unnamed after Stage 3 TCP/HTTP/TLS probing has warmed every ARP entry and Wi-Fi radio.
+
+#### Added
+- **100% Offline OS/App End-of-Life (EOL) & Deep-Package CVE Engine (`netscan/eol_engine.py`, `cli.py`, `web_server.py`, Android `EolEngine.kt`):**
+  - Offline lifecycle grading (`A–F`) for Windows 7/8/10, Server 2012/2016, Ubuntu 18/20/22.04, Debian 9/10/11, CentOS 7/8, Proxmox VE 6/7, VMware ESXi 6.5/6.7/7.0, MikroTik RouterOS v6, OpenSSL 1.1.1, and PHP 7/8.0/8.1, plus installed-package CVE checks (`--eol-report`, `GET /api/eol`).
+- **Hybrid Cloud & Infrastructure Connectors (`netscan/hypervisor_sync.py`):**
+  - Added pure-stdlib read-only parsers & connectors for **TrueNAS SCALE** (`/api/v2.0/pool` & `vm`), **Kubernetes / k3s** (`/api/v1/nodes` & `services`), **Tailscale / Headscale mesh VPN** (`tailscale status --json`), and **Windows Hyper-V** (`Get-VM`).
+- **Expanded Read-Only Industrial & Building OT Decoders (`netscan/passive_ot.py`):**
+  - Pure-stdlib read-only **BACnet/IP (`UDP 47808` Who-Is / I-Am)** and **EtherNet/IP CIP (`UDP 44818` ListIdentity)** probes alongside Modbus TCP & OPC UA.
+- **Web Hub 2.0 (`netscan/web_rbac.py`, `netscan/web_server.py`, `cli.py`):**
+  - Optional pure-stdlib **Multi-User RBAC** (`viewer` / `operator` / `admin` via `--web-add-user USER:ROLE:PASS`, PBKDF2-HMAC-SHA256 password hashing, signed HttpOnly cookies, and `GET /api/audit-log`), native **SMTP/STARTTLS email alerting** (`send_smtp_alert`), live **Browser `/24` IPAM Quick Map**, and **Installable Mobile / iOS PWA** (`/manifest.json` + `/sw.js`).
+
 ## [1.9.0] - 2026-12-31
 
 ### Major Release — Field Sysadmin & Live Passive Power: Portable USB Mode, Live SPAN Streaming & Promiscuous Detector, Cross-Router SNMP ARP / Safe Printer-MIB / SMB2 Audit, Declarative JSON Plugins & Expanded Manual + Android 24/7 Hub Guide

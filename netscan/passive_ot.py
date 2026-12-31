@@ -606,3 +606,133 @@ def detect_promiscuous_hosts(
     finally:
         sock.close()
     return {"ok": True, "tested_count": len(clean_targets), "suspects": list(suspects_by_ip.values()), "error": ""}
+
+
+# ------------------------------------------------------------------
+# 7. Read-Only Building & Factory OT Probes: BACnet/IP & EtherNet/IP CIP
+# ------------------------------------------------------------------
+def build_bacnet_whois_request() -> bytes:
+    """Build standard read-only BACnet/IP BVLC + NPDU + Unconfirmed Who-Is (UDP 47808)."""
+    # BVLC: Type=0x81 (BACnet/IP), Func=0x0A (Original-Unicast-NPDU), Len=0x0008
+    # NPDU: Version=0x01, Control=0x00 | APDU: Unconfirmed-Request (0x10), Who-Is (0x08)
+    return bytes([0x81, 0x0A, 0x00, 0x08, 0x01, 0x00, 0x10, 0x08])
+
+
+def parse_bacnet_iam_response(data: bytes) -> dict[str, Any] | None:
+    """Parse a BACnet/IP I-Am (Unconfirmed Service 0x00) response extracting device instance & vendor ID."""
+    if len(data) < 12 or data[0] != 0x81:
+        return None
+    # Locate APDU: skip 4-byte BVLC + 2-byte minimal NPDU (or longer if DNET/SNET present)
+    npdu_ctrl = data[5]
+    pos = 6
+    if npdu_ctrl & 0x20:  # DNET present
+        if pos + 3 > len(data):
+            return None
+        dlen = data[pos + 2]
+        pos += 3 + dlen
+    if npdu_ctrl & 0x08:  # SNET present
+        if pos + 3 > len(data):
+            return None
+        slen = data[pos + 2]
+        pos += 3 + slen
+    if npdu_ctrl & 0x20:
+        pos += 1  # Hop count
+    if pos + 2 > len(data):
+        return None
+    apdu_type = data[pos]
+    svc_choice = data[pos + 1]
+    if apdu_type != 0x10 or svc_choice != 0x00:  # Unconfirmed-Request + I-Am
+        return None
+    pos += 2
+    device_instance: int | None = None
+    vendor_id: int | None = None
+    # Object Identifier tag 0xC4 (App tag 12, len 4): upper 10 bits = obj type (8=Device), lower 22 bits = instance
+    if pos + 5 <= len(data) and data[pos] == 0xC4:
+        obj_id = struct.unpack("!I", data[pos + 1 : pos + 5])[0]
+        device_instance = obj_id & 0x003FFFFF
+        pos += 5
+    # Skip MaxAPDU (tag 0x21..0x24) + Segmentation (tag 0x91) -> VendorID (unsigned int app tag 2: 0x21/0x22)
+    vals: list[int] = []
+    while pos < len(data):
+        tag = data[pos]
+        tlen = tag & 0x07
+        pos += 1
+        if pos + tlen > len(data):
+            break
+        if (tag >> 4) == 2 and tlen in (1, 2):  # Unsigned Int
+            vals.append(int.from_bytes(data[pos : pos + tlen], "big"))
+        pos += tlen
+    if len(vals) >= 2:
+        vendor_id = vals[-1]
+    return {
+        "type": "BACnet/IP Controller",
+        "device_instance": device_instance,
+        "vendor_id": vendor_id,
+        "model": f"BACnet Device #{device_instance}" + (f" (Vendor ID {vendor_id})" if vendor_id is not None else ""),
+    }
+
+
+def probe_bacnet_whois(ip: str, port: int = 47808, timeout: float = 1.5) -> dict[str, Any] | None:
+    """Safely send a single read-only BACnet/IP Who-Is unicast probe on UDP 47808."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout)
+            s.sendto(build_bacnet_whois_request(), (ip, port))
+            resp, _ = s.recvfrom(1024)
+        return parse_bacnet_iam_response(resp)
+    except Exception:
+        return None
+
+
+def build_enip_list_identity_request() -> bytes:
+    """Build standard read-only EtherNet/IP CIP ListIdentity (Command 0x0063) 24-byte header (UDP 44818)."""
+    return struct.pack("<HHII8sI", 0x0063, 0, 0, 0, b"\x00" * 8, 0)
+
+
+def parse_enip_list_identity_response(data: bytes) -> dict[str, Any] | None:
+    """Parse EtherNet/IP CIP ListIdentity (0x0063) response extracting vendor ID, serial, and product name."""
+    if len(data) < 60:
+        return None
+    cmd = struct.unpack("<H", data[0:2])[0]
+    if cmd != 0x0063:
+        return None
+    # 24-byte ENIP header + 2-byte item count + 2-byte item type (0x000C) + 2-byte item len
+    item_type = struct.unpack("<H", data[26:28])[0]
+    if item_type != 0x000C:
+        return None
+    # Inside CIP Identity Item (starts at offset 30):
+    # +0..1 encap ver, +2..17 sockaddr, +18..19 vendor_id, +20..21 device_type, +22..23 product_code,
+    # +24..25 rev(maj,min), +26..27 status, +28..31 serial, +32 name_len, +33.. name
+    base = 30
+    if len(data) < base + 33:
+        return None
+    vendor_id, dev_type, prod_code = struct.unpack("<HHH", data[base + 18 : base + 24])
+    rev_maj, rev_min = data[base + 24], data[base + 25]
+    serial = struct.unpack("<I", data[base + 28 : base + 32])[0]
+    nlen = data[base + 32]
+    pname = data[base + 33 : base + 33 + nlen].decode("utf-8", errors="ignore").strip("\x00 ")
+    enip_vendors = {1: "Rockwell / Allen-Bradley", 47: "Omron", 50: "Schneider Electric", 145: "Siemens", 562: "Phoenix Contact"}
+    vname = enip_vendors.get(vendor_id, f"CIP Vendor {vendor_id}")
+    return {
+        "type": "EtherNet/IP Industrial PLC",
+        "vendor": vname,
+        "vendor_id": vendor_id,
+        "device_type": dev_type,
+        "product_code": prod_code,
+        "revision": f"{rev_maj}.{rev_min}",
+        "serial": f"{serial:08X}",
+        "name": pname,
+        "model": f"{vname} {pname} (rev {rev_maj}.{rev_min})".strip(),
+    }
+
+
+def probe_enip_list_identity(ip: str, port: int = 44818, timeout: float = 1.5) -> dict[str, Any] | None:
+    """Safely send a single read-only EtherNet/IP ListIdentity probe on UDP 44818."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout)
+            s.sendto(build_enip_list_identity_request(), (ip, port))
+            resp, _ = s.recvfrom(1024)
+        return parse_enip_list_identity_response(resp)
+    except Exception:
+        return None

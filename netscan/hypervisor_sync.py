@@ -425,3 +425,181 @@ def apply_hypervisor_to_hosts(
         "storages": len(snapshot.get("storages") or []),
         "alerts": len(snapshot.get("alerts") or []),
     }
+
+
+# ------------------------------------------------------------------
+# Extended Hybrid Cloud & Infrastructure Connectors (Pure Stdlib)
+# TrueNAS SCALE · Kubernetes / k3s · Tailscale / Headscale · Hyper-V
+# ------------------------------------------------------------------
+def parse_truenas_pools_and_vms(
+    pools_json: list[dict[str, Any]],
+    vms_json: list[dict[str, Any]] | None = None,
+    host_ip: str = "",
+) -> dict[str, Any]:
+    """Parse TrueNAS SCALE `/api/v2.0/pool` & `/api/v2.0/vm` JSON into storage health alerts & VM guests."""
+    storages: list[dict[str, Any]] = []
+    alerts: list[dict[str, Any]] = []
+    for p in pools_json or []:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name") or "pool")
+        status = str(p.get("status") or "UNKNOWN").upper()
+        healthy = bool(p.get("healthy", status == "ONLINE"))
+        size = int(p.get("size") or 0)
+        alloc = int(p.get("allocated") or 0)
+        pct = round((alloc / size) * 100.0, 1) if size > 0 else 0.0
+        storages.append({"node": host_ip or "truenas", "storage": name, "used_pct": pct, "status": status, "healthy": healthy})
+        if not healthy or status != "ONLINE":
+            alerts.append({"severity": "critical", "node": host_ip or "truenas", "detail": f"TrueNAS ZFS pool '{name}' status is {status}"})
+        elif pct >= 95.0:
+            alerts.append({"severity": "critical", "node": host_ip or "truenas", "detail": f"TrueNAS pool '{name}' is {pct}% full"})
+        elif pct >= 85.0:
+            alerts.append({"severity": "medium", "node": host_ip or "truenas", "detail": f"TrueNAS pool '{name}' is {pct}% full"})
+
+    guests: list[dict[str, Any]] = []
+    for v in vms_json or []:
+        if not isinstance(v, dict):
+            continue
+        macs: list[str] = []
+        for dev in v.get("devices") or []:
+            if isinstance(dev, dict):
+                m = str((dev.get("attributes") or {}).get("mac") or "").strip().lower()
+                if m:
+                    macs.append(m)
+        guests.append({
+            "type": "truenas_vm",
+            "vmid": str(v.get("id") or ""),
+            "name": str(v.get("name") or ""),
+            "status": str((v.get("status") or {}).get("state") or "").lower(),
+            "macs": macs,
+            "ips": [],
+            "parent_ip": host_ip,
+        })
+    return {"provider": "truenas", "host_ip": host_ip, "storages": storages, "guests": guests, "alerts": alerts, "error": ""}
+
+
+def fetch_truenas_snapshot(base_url: str, api_key: str, verify_tls: bool = False, timeout: float = 6.0) -> dict[str, Any]:
+    """Read-only TrueNAS SCALE REST API query (`/api/v2.0/pool` & `/api/v2.0/vm`)."""
+    url = (base_url or "").strip().rstrip("/")
+    if not url or not (api_key or "").strip():
+        return {"error": "TrueNAS URL and read-only API key are required.", "storages": [], "guests": [], "alerts": []}
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    import urllib.parse
+    hip = urllib.parse.urlparse(url).hostname or ""
+    ctx = ssl.create_default_context()
+    if not verify_tls:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    hdrs = {"Authorization": f"Bearer {api_key.strip()}", "Accept": "application/json"}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{url}/api/v2.0/pool", headers=hdrs), timeout=timeout, context=ctx) as r1:
+            pools = json.loads(r1.read(2_000_000).decode("utf-8", errors="ignore"))
+        vms: list[dict[str, Any]] = []
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{url}/api/v2.0/vm", headers=hdrs), timeout=timeout, context=ctx) as r2:
+                vms = json.loads(r2.read(2_000_000).decode("utf-8", errors="ignore"))
+        except Exception:
+            pass
+        return parse_truenas_pools_and_vms(pools if isinstance(pools, list) else [], vms if isinstance(vms, list) else [], host_ip=hip)
+    except Exception as e:
+        return {"error": str(e), "storages": [], "guests": [], "alerts": []}
+
+
+def parse_k8s_nodes_and_services(
+    nodes_doc: dict[str, Any],
+    services_doc: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Parse Kubernetes / k3s `/api/v1/nodes` and `/api/v1/services` JSON into nodes & exposed endpoints."""
+    nodes: list[dict[str, Any]] = []
+    for item in (nodes_doc or {}).get("items") or []:
+        meta = item.get("metadata") or {}
+        st = item.get("status") or {}
+        ip = ""
+        for a in st.get("addresses") or []:
+            if a.get("type") == "InternalIP":
+                ip = str(a.get("address") or "")
+                break
+        ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in (st.get("conditions") or []))
+        ni = st.get("nodeInfo") or {}
+        nodes.append({
+            "name": str(meta.get("name") or ""),
+            "ip": ip,
+            "ready": ready,
+            "kubelet": str(ni.get("kubeletVersion") or ""),
+            "os_image": str(ni.get("osImage") or ""),
+        })
+
+    services: list[dict[str, Any]] = []
+    for item in (services_doc or {}).get("items") or []:
+        meta = item.get("metadata") or {}
+        spec = item.get("spec") or {}
+        stype = str(spec.get("type") or "ClusterIP")
+        if stype not in ("LoadBalancer", "NodePort"):
+            continue
+        ing = [str(x.get("ip") or x.get("hostname") or "") for x in ((item.get("status") or {}).get("loadBalancer") or {}).get("ingress") or []]
+        ports = [int(p.get("port") or 0) for p in (spec.get("ports") or []) if p.get("port")]
+        services.append({
+            "namespace": str(meta.get("namespace") or "default"),
+            "name": str(meta.get("name") or ""),
+            "type": stype,
+            "external_ips": [x for x in ing if x],
+            "ports": ports,
+        })
+    return {"provider": "kubernetes", "nodes": nodes, "services": services, "error": ""}
+
+
+def parse_tailscale_status_json(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse `tailscale status --json` into Tailscale/Headscale mesh VPN peer records."""
+    peers: list[dict[str, Any]] = []
+    for _k, p in (doc or {}).get("Peer", {}).items():
+        if not isinstance(p, dict):
+            continue
+        ips = [str(x) for x in (p.get("TailscaleIPs") or []) if "." in str(x)]
+        peers.append({
+            "hostname": str(p.get("HostName") or p.get("DNSName") or "").rstrip("."),
+            "dns_name": str(p.get("DNSName") or "").rstrip("."),
+            "ip": ips[0] if ips else "",
+            "os": str(p.get("OS") or ""),
+            "online": bool(p.get("Online", False)),
+            "exit_node": bool(p.get("ExitNodeOption", False) or p.get("ExitNode", False)),
+        })
+    return peers
+
+
+def parse_hyperv_vms_output(raw_json_or_lines: str, parent_ip: str = "") -> list[dict[str, Any]]:
+    """Parse Windows Hyper-V PowerShell `Get-VM | ConvertTo-Json` into nested VM guest records."""
+    raw = (raw_json_or_lines or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        rows = parsed if isinstance(parsed, list) else [parsed]
+    except Exception:
+        return []
+    guests: list[dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        name = str(r.get("Name") or "").strip()
+        if not name:
+            continue
+        state = str(r.get("State") or "").lower()
+        macs = []
+        for nic in (r.get("NetworkAdapters") or []):
+            if isinstance(nic, dict):
+                raw_m = str(nic.get("MacAddress") or "").strip().lower()
+                if len(raw_m) == 12:
+                    raw_m = ":".join(raw_m[i : i + 2] for i in range(0, 12, 2))
+                if raw_m:
+                    macs.append(raw_m)
+        guests.append({
+            "type": "hyperv_vm",
+            "vmid": str(r.get("Id") or name)[:12],
+            "name": name,
+            "status": "running" if state in ("2", "running") else state,
+            "macs": macs,
+            "ips": [],
+            "parent_ip": parent_ip,
+        })
+    return guests

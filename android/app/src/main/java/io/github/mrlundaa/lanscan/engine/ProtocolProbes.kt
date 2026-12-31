@@ -403,7 +403,91 @@ object ProtocolProbes {
         }
     }
 
-    /** Direct unicast mDNS reverse-PTR query to ip:5353 (works even when AP filters multicast!). */
+    /**
+     * Post-wake batched multicast mDNS reverse-PTR query (224.0.0.251:5353) for hosts discovered
+     * during Stage 1/1b after their Wi-Fi radios woke up. Sends 6 *.in-addr.arpa questions per packet
+     * (QU + QM) so sleeping Apple, Linux/Avahi, Chromecast, Matter & printer hosts resolve on Scan #1.
+     */
+    fun batchMdnsReversePtr(ips: List<String>, localIp: String = "", windowMs: Long = 950L): Map<String, String> {
+        val cleanIps = ips.filter { it.count { c -> c == '.' } == 3 }.distinct().take(96)
+        if (cleanIps.isEmpty()) return emptyMap()
+        val found = linkedMapOf<String, String>()
+        val group = InetAddress.getByName("224.0.0.251")
+        var sock: MulticastSocket? = null
+        var joinedIface: NetworkInterface? = null
+        try {
+            sock = try {
+                MulticastSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(5353))
+                    soTimeout = 200
+                    timeToLive = 2
+                }
+            } catch (_: Exception) {
+                MulticastSocket().apply {
+                    soTimeout = 200
+                    timeToLive = 2
+                }
+            }
+            try {
+                val nif = if (localIp.isNotBlank()) NetworkInterface.getByInetAddress(InetAddress.getByName(localIp)) else null
+                if (nif != null) {
+                    sock.networkInterface = nif
+                    sock.joinGroup(InetSocketAddress(group, 5353), nif)
+                    joinedIface = nif
+                } else {
+                    @Suppress("DEPRECATION")
+                    sock.joinGroup(group)
+                }
+            } catch (_: Exception) {}
+
+            fun sendBatch(unicastBit: Byte) {
+                for (chunk in cleanIps.chunked(6)) {
+                    val bo = ByteArrayOutputStream()
+                    bo.write(byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, chunk.size.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+                    for (ip in chunk) {
+                        val p = ip.split(".")
+                        val qname = "${p[3]}.${p[2]}.${p[1]}.${p[0]}.in-addr.arpa"
+                        for (lbl in qname.split(".")) {
+                            val b = lbl.toByteArray(Charsets.US_ASCII)
+                            bo.write(b.size)
+                            bo.write(b)
+                        }
+                        bo.write(byteArrayOf(0x00, 0x00, 0x0C, unicastBit, 0x01))
+                    }
+                    val pkt = bo.toByteArray()
+                    try { sock.send(DatagramPacket(pkt, pkt.size, group, 5353)) } catch (_: Exception) {}
+                }
+            }
+
+            sendBatch(0x80.toByte()) // QU
+            sendBatch(0x00)          // QM fallback
+            val deadline = System.currentTimeMillis() + windowMs
+            val buf = ByteArray(4096)
+            val targetSet = cleanIps.toHashSet()
+            while (System.currentTimeMillis() < deadline && found.size < cleanIps.size) {
+                try {
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    val src = resp.address.hostAddress.orEmpty()
+                    val names = parseDnsPtrAnswers(resp.data, resp.length)
+                    val cleanName = names.firstOrNull()?.removeSuffix(".local")?.trim().orEmpty()
+                    if (src in targetSet && cleanName.isNotBlank() && src !in found) {
+                        found[src] = cleanName
+                    }
+                } catch (_: Exception) {
+                    // tick until deadline
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { if (joinedIface != null) sock?.leaveGroup(InetSocketAddress(group, 5353), joinedIface) } catch (_: Exception) {}
+            try { sock?.close() } catch (_: Exception) {}
+        }
+        return found
+    }
+
+    /** Direct unicast mDNS reverse-PTR query to ip:5353 with 1 retry (works even when AP filters multicast!). */
     fun probeMdnsPtr(ip: String): String {
         val parts = ip.split(".")
         if (parts.size != 4) return ""
@@ -417,20 +501,24 @@ object ProtocolProbes {
         }
         bo.write(byteArrayOf(0x00, 0x00, 0x0C, 0x80.toByte(), 0x01))
         val req = bo.toByteArray()
-        var sock: DatagramSocket? = null
-        return try {
-            sock = DatagramSocket().apply { soTimeout = 550 }
-            sock.send(DatagramPacket(req, req.size, InetAddress.getByName(ip), 5353))
-            val buf = ByteArray(1024)
-            val resp = DatagramPacket(buf, buf.size)
-            sock.receive(resp)
-            val names = parseDnsPtrAnswers(resp.data, resp.length)
-            names.firstOrNull()?.removeSuffix(".local")?.trim().orEmpty()
-        } catch (_: Exception) {
-            ""
-        } finally {
-            sock?.close()
+        repeat(2) { attempt ->
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket().apply { soTimeout = if (attempt == 0) 650 else 850 }
+                sock.send(DatagramPacket(req, req.size, InetAddress.getByName(ip), 5353))
+                val buf = ByteArray(1024)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                val names = parseDnsPtrAnswers(resp.data, resp.length)
+                val n = names.firstOrNull()?.removeSuffix(".local")?.trim().orEmpty()
+                if (n.isNotBlank()) return n
+            } catch (_: Exception) {
+                if (attempt == 0) try { Thread.sleep(100) } catch (_: Exception) {}
+            } finally {
+                sock?.close()
+            }
         }
+        return ""
     }
 
     /** Direct unicast LLMNR reverse-PTR query to ip:5355 (Windows, systemd-resolved Linux, NAS). */
@@ -1308,18 +1396,23 @@ object ProtocolProbes {
         out.write(byteArrayOf(0x00, 0x00, 0x0C, 0x00, 0x01)) // QTYPE=PTR, QCLASS=IN
         val req = out.toByteArray()
 
-        repeat(2) {
+        repeat(2) { attempt ->
             var sock: DatagramSocket? = null
             try {
-                sock = DatagramSocket().apply { soTimeout = 750 }
+                sock = DatagramSocket().apply { soTimeout = if (attempt == 0) 950 else 1200 }
                 sock.send(DatagramPacket(req, req.size, InetAddress.getByName(dnsServer), 53))
                 val buf = ByteArray(1024)
                 val resp = DatagramPacket(buf, buf.size)
                 sock.receive(resp)
-                val ans = parseDnsPtrAnswers(resp.data, resp.length)
-                if (ans.isNotEmpty()) return ans
+                if (resp.length >= 2) {
+                    val rxTx = ((resp.data[0].toInt() and 0xFF) shl 8) or (resp.data[1].toInt() and 0xFF)
+                    if (rxTx == tx) {
+                        val ans = parseDnsPtrAnswers(resp.data, resp.length)
+                        if (ans.isNotEmpty()) return ans
+                    }
+                }
             } catch (_: Exception) {
-                // retry once on transient Wi-Fi UDP packet loss
+                if (attempt == 0) try { Thread.sleep(110) } catch (_: Exception) {}
             } finally {
                 sock?.close()
             }
@@ -1392,41 +1485,44 @@ object ProtocolProbes {
             0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
             0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x00, 0x21, 0x00, 0x01
         )
-        var sock: DatagramSocket? = null
-        try {
-            sock = DatagramSocket().apply { soTimeout = 700 }
-            sock.send(DatagramPacket(pkt, pkt.size, InetAddress.getByName(ip), 137))
-            val buf = ByteArray(2048)
-            val resp = DatagramPacket(buf, buf.size)
-            sock.receive(resp)
-            val data = resp.data
-            val len = resp.length
-            if (len < 57) return emptyList<String>() to ""
-            val numNames = data[56].toInt() and 0xFF
-            var pos = 57
-            val names = mutableListOf<String>()
-            repeat(numNames) {
-                if (pos + 18 > len) return@repeat
-                val n = String(data, pos, 15, Charsets.US_ASCII).trim()
-                val suffix = data[pos + 15].toInt() and 0xFF
-                val flags = ((data[pos + 16].toInt() and 0xFF) shl 8) or (data[pos + 17].toInt() and 0xFF)
-                pos += 18
-                val isGroup = (flags and 0x8000) != 0
-                if (!isGroup && (suffix == 0x00 || suffix == 0x20) && n.isNotBlank() && n !in names) {
-                    names.add(n)
+        repeat(2) { attempt ->
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket().apply { soTimeout = if (attempt == 0) 750 else 950 }
+                sock.send(DatagramPacket(pkt, pkt.size, InetAddress.getByName(ip), 137))
+                val buf = ByteArray(2048)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                val data = resp.data
+                val len = resp.length
+                if (len < 57) return emptyList<String>() to ""
+                val numNames = data[56].toInt() and 0xFF
+                var pos = 57
+                val names = mutableListOf<String>()
+                repeat(numNames) {
+                    if (pos + 18 > len) return@repeat
+                    val n = String(data, pos, 15, Charsets.US_ASCII).trim()
+                    val suffix = data[pos + 15].toInt() and 0xFF
+                    val flags = ((data[pos + 16].toInt() and 0xFF) shl 8) or (data[pos + 17].toInt() and 0xFF)
+                    pos += 18
+                    val isGroup = (flags and 0x8000) != 0
+                    if (!isGroup && (suffix == 0x00 || suffix == 0x20) && n.isNotBlank() && n !in names) {
+                        names.add(n)
+                    }
                 }
+                var mac = ""
+                if (pos + 6 <= len) {
+                    val m = (0 until 6).joinToString(":") { "%02x".format(data[pos + it]) }
+                    if (m != "00:00:00:00:00:00") mac = m
+                }
+                return names to mac
+            } catch (_: Exception) {
+                if (attempt == 0) try { Thread.sleep(100) } catch (_: Exception) {}
+            } finally {
+                sock?.close()
             }
-            var mac = ""
-            if (pos + 6 <= len) {
-                val m = (0 until 6).joinToString(":") { "%02x".format(data[pos + it]) }
-                if (m != "00:00:00:00:00:00") mac = m
-            }
-            return names to mac
-        } catch (_: Exception) {
-            return emptyList<String>() to ""
-        } finally {
-            sock?.close()
         }
+        return emptyList<String>() to ""
     }
 
     data class SnmpResult(

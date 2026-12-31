@@ -417,7 +417,21 @@ class LanScanner(private val context: Context) {
                 }
             }
 
-            val p2Sem = Semaphore(12)
+            // Let Android's Wi-Fi TX queue drain after Stage 1/1b, then run a fast post-wake multicast
+            // mDNS reverse-PTR batch for hosts woken during Stage 1 that slept through Stage 0!
+            val postWakeMdnsPtr: Map<String, String> = if (isActive && !isLargeSubnet) {
+                try { kotlinx.coroutines.delay(180L) } catch (_: Exception) {}
+                val needWakeMdns = allHostIps.filter { ip ->
+                    ip != localIp && passiveResults.mdns[ip]?.hostnames.isNullOrEmpty()
+                }
+                if (needWakeMdns.isNotEmpty()) {
+                    try { ProtocolProbes.batchMdnsReversePtr(needWakeMdns, localIp, windowMs = 950L) } catch (_: Throwable) { emptyMap() }
+                } else emptyMap()
+            } else emptyMap()
+
+            // Lower concurrency from 12 -> 8 so local DNS (AdGuard/Pi-hole/router) & Wi-Fi UDP buffers
+            // never drop reverse-DNS / NetBIOS / mDNS replies on Scan #1
+            val p2Sem = Semaphore(8)
             val perHost = coroutineScope {
                 allHostIps.map { ip ->
                     async {
@@ -448,16 +462,25 @@ class LanScanner(private val context: Context) {
                                 }
                                 var (nbNames, nbMac) = ProtocolProbes.probeNetbios(ip)
                                 val md = passiveResults.mdns[ip]
-                                var mdnsPtr = if (md?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
+                                var mdnsPtr = postWakeMdnsPtr[ip].orEmpty().ifBlank {
+                                    if (md?.hostnames.isNullOrEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
+                                }
                                 var llmnrName = if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && md?.hostnames.isNullOrEmpty()) {
                                     ProtocolProbes.probeLlmnrPtr(ip)
                                 } else ""
 
-                                // 2nd-chance naming retry for sleeping Wi-Fi devices that dropped the first UDP query
+                                // 2nd-chance naming retry after a 200ms DTIM wake pause for sleeping Wi-Fi devices
                                 if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && llmnrName.isBlank() && md?.hostnames.isNullOrEmpty() && ip != localIp) {
+                                    try { kotlinx.coroutines.delay(200L) } catch (_: Exception) {}
                                     for ((lbl, srv) in resolvers) {
                                         val res2 = ProtocolProbes.probePtrUdp(ip, srv)
                                         if (res2.isNotEmpty()) { ptrs[lbl] = res2; break }
+                                    }
+                                    if (ptrs.isEmpty()) {
+                                        try {
+                                            val hname2 = InetAddress.getByName(ip).canonicalHostName
+                                            if (hname2 != ip && hname2.isNotBlank()) ptrs["sys"] = listOf(hname2)
+                                        } catch (_: Exception) {}
                                     }
                                     if (ptrs.isEmpty()) {
                                         val nb2 = ProtocolProbes.probeNetbios(ip)
@@ -645,6 +668,89 @@ class LanScanner(private val context: Context) {
                         }
                     }
                 }.awaitAll()
+            }
+
+            // ---- Post-Stage-3 Naming Rescue Pass (Calm Low-Contention Catch-Up for Still-Unnamed Hosts) ----
+            // After Stage 3 TCP port/HTTP/TLS probing finishes, sleeping Wi-Fi devices & ARP caches are 100% warm
+            // and the port-scan burst has drained. Re-query DNS PTR, NetBIOS, mDNS PTR, LLMNR, Cast & SNMP
+            // strictly on the small handful of hosts still missing a real name so Scan #1 names them reliably!
+            if (isActive && !isLargeSubnet) {
+                val stillUnnamed = hostMap.values.filter { h ->
+                    h.ip != localIp && h.aliveProbe && (h.bestName.isBlank() || h.bestName == h.ip)
+                }.map { it.ip }
+                if (stillUnnamed.isNotEmpty()) {
+                    onProgress(97, "Resolving ${stillUnnamed.size} remaining unnamed host(s)...")
+                    try { kotlinx.coroutines.delay(150L) } catch (_: Exception) {}
+                    val rescueMdns = try {
+                        ProtocolProbes.batchMdnsReversePtr(stillUnnamed, localIp, windowMs = 800L)
+                    } catch (_: Throwable) { emptyMap() }
+                    val lateArp = OuiLookup.readArpTable()
+                    val rescueSem = Semaphore(4)
+                    coroutineScope {
+                        stillUnnamed.map { ip ->
+                            async {
+                                rescueSem.withPermit {
+                                    if (!isActive) return@withPermit
+                                    val cur = hostMap[ip] ?: return@withPermit
+                                    val newPtrs = LinkedHashMap(cur.ptr)
+                                    if (newPtrs.isEmpty()) {
+                                        for ((lbl, srv) in resolvers) {
+                                            val r = ProtocolProbes.probePtrUdp(ip, srv)
+                                            if (r.isNotEmpty()) newPtrs[lbl] = r
+                                        }
+                                        if (newPtrs.isEmpty()) {
+                                            try {
+                                                val hn = InetAddress.getByName(ip).canonicalHostName
+                                                if (hn != ip && hn.isNotBlank()) newPtrs["sys"] = listOf(hn)
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
+                                    var nb = cur.netbiosNames
+                                    var mac = cur.mac.ifBlank { lateArp[ip].orEmpty() }
+                                    if (nb.isEmpty()) {
+                                        val (nb2, nbMac2) = ProtocolProbes.probeNetbios(ip)
+                                        if (nb2.isNotEmpty()) nb = nb2
+                                        if (mac.isBlank() && nbMac2.isNotBlank()) mac = nbMac2
+                                    }
+                                    val mdList = cur.mdnsHosts.toMutableList()
+                                    val rm = rescueMdns[ip].orEmpty().ifBlank {
+                                        if (mdList.isEmpty()) ProtocolProbes.probeMdnsPtr(ip) else ""
+                                    }
+                                    if (rm.isNotBlank() && rm !in mdList) mdList.add(rm)
+                                    if (newPtrs.isEmpty() && nb.isEmpty() && mdList.isEmpty()) {
+                                        val ll = ProtocolProbes.probeLlmnrPtr(ip)
+                                        if (ll.isNotBlank()) mdList.add(ll)
+                                    }
+                                    val cast2 = if (cur.castName.isBlank()) ProtocolProbes.probeCast(ip) else null
+                                    val snmp2 = if (cur.snmpSysName.isBlank()) ProtocolProbes.probeSnmp(ip) else null
+                                    val vendor2 = cur.vendor.ifBlank { OuiLookup.lookupVendor(mac) }
+                                    val changed = newPtrs.size > cur.ptr.size || nb.size > cur.netbiosNames.size ||
+                                        mdList.size > cur.mdnsHosts.size || mac != cur.mac ||
+                                        (cast2 != null && cast2.name.isNotBlank()) || (snmp2 != null && snmp2.sysName.isNotBlank())
+                                    if (changed) {
+                                        hostMap[ip] = enrich(
+                                            cur.copy(
+                                                mac = mac,
+                                                vendor = vendor2,
+                                                ptr = newPtrs,
+                                                netbiosNames = nb,
+                                                mdnsHosts = mdList,
+                                                castName = cur.castName.ifBlank { cast2?.name.orEmpty() },
+                                                castModel = cur.castModel.ifBlank { cast2?.model.orEmpty() },
+                                                snmpSysName = cur.snmpSysName.ifBlank { snmp2?.sysName.orEmpty() },
+                                                snmpSysDescr = cur.snmpSysDescr.ifBlank { snmp2?.sysDescr.orEmpty() },
+                                                snmpCommunity = cur.snmpCommunity.ifBlank { snmp2?.community.orEmpty() }
+                                            ),
+                                            gatewayIp = gatewayIp,
+                                            knownDnsServers = knownDnsSet
+                                        )
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    onHostsUpdate(hostMap.values.sortedBy { it.ipNumeric() })
+                }
             }
 
             val finalHostsRaw = hostMap.values.sortedBy { it.ipNumeric() }

@@ -1,4 +1,4 @@
-# LANsCAN — Complete User Manual & Setup Guide (v1.9.0)
+# LANsCAN — Complete User Manual & Setup Guide (v2.0.0)
 
 **Applies to:** Linux · Windows 11 · macOS · Android (Phone & Tablet) · Headless CLI · 24/7 Docker / Raspberry Pi Web Hub · Local MCP Server  
 **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)  
@@ -269,7 +269,8 @@ lanscan --web --target 10.20.0.0/24 \
 ### Step 3 — What You Can Do Once Connected
 - **View Server-Grade Discovery on Your Phone:** Instantly loads the Hub's latest inventory including Desktop/Server SNMP Switch Port mappings, Proxmox VM/LXC parent nesting, 24/7 Event Timeline, and Security/CISA KEV findings.
 - **Trigger Remote Scans (`Remote Scan`):** Tell your always-on Hub to run a fresh scan of your home or office LAN even while you are away over VPN.
-- **Use Your Browser Too:** Open `http://<hub-ip>:8765` in any browser to view the live dashboard, export `/api/topology.drawio` / `.mmd` / `.vsdx`, check `/api/ip-conflicts`, `/api/services`, or scrape `/metrics` for Prometheus.
+- **Use Your Browser or Install on iOS/iPadOS (PWA):** Open `http://<hub-ip>:8765` in Safari/Chrome to view the live dashboard, **Browser `/24` IPAM Quick Map**, interactive Topology exports (`/api/topology.drawio`, `.mmd`, `.vsdx`), `/api/eol`, `/api/ip-conflicts`, `/api/audit-log`, and Prometheus `/metrics` — or tap **Share → Add to Home Screen** on iPhone/iPad to install the **Web Hub 2.0 PWA**!
+- **Multi-User RBAC & Audit Log (Optional):** Create role-scoped users (`viewer`, `operator`, `admin`) with `lanscan --web-add-user alice:viewer:STRONG_PASS` (PBKDF2-HMAC-SHA256 + Audit Log at `/api/audit-log`), while single-user token mode remains the effortless default.
 
 ### Security & Firewall Tips for the 24/7 Hub
 - **Never expose port `8765` directly to the public internet without HTTPS + a strong `--token`.** For remote access from outside your home, use **WireGuard**, **Tailscale**, or a TLS reverse proxy (Caddy / Nginx / Traefik).
