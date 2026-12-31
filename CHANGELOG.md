@@ -7,6 +7,12 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.2] - 2026-12-31
+
+### Bugfix
+- **Fixed Desktop/CLI Scan `NameError: name 'cfg' is not defined` (`netscan/engine.py`):** Passed `mode: str = "full"` cleanly into `_fingerprint_host_services()` instead of referencing undefined `cfg.mode` during EtherNet/IP & BACnet OT probing.
+- **Added Permanent Whole-Codebase AST Undefined-Name Guard & `_fingerprint_host_services` Smoke Test (`tests/test_ui_smoke.py`):** Statically verifies zero undefined variable names across every Python file in `netscan/` on every CI run.
+
 ## [2.0.1] - 2026-12-31
 
 ### Quality Assurance, Live Wiring & Bugfix Patch

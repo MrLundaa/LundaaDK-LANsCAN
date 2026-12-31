@@ -105,6 +105,143 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
         plug_payload = json.loads(r_plug["result"]["content"][0]["text"])
         self.assertEqual(plug_payload["count"], 0)
 
+    def test_fingerprint_host_services_and_ast_no_undefined_names(self) -> None:
+        import ast
+        import builtins
+        from unittest.mock import patch
+        from netscan import engine
+
+        # 1) Direct smoke call of _fingerprint_host_services in both 'full' and 'ot_safe' modes
+        scanner = engine.NetworkScanner()
+        host = HostRecord(ip="127.0.0.1", alive_probe=True, best_name="localhost")
+        with (
+            patch.object(engine, "probe_game_servers_udp", return_value=None),
+            patch.object(engine, "probe_iot_and_ai_http", return_value=None),
+            patch.object(engine, "probe_enip_list_identity", return_value=None),
+            patch.object(engine, "probe_bacnet_whois", return_value=None),
+            patch.object(engine, "check_unauth_services", return_value=[]),
+            patch.object(engine, "check_wave2_security_probes", return_value=[]),
+        ):
+            scanner._fingerprint_host_services(host, [], gateway_ip="127.0.0.1", mode="full")
+            scanner._fingerprint_host_services(host, [], gateway_ip="127.0.0.1", mode="ot_safe")
+
+        # 2) AST static check across every Python module in netscan/ for undefined variable names
+        builtin_names = set(dir(builtins)) | {"__file__", "__name__", "__annotations__"}
+        pkg_root = os.path.dirname(engine.__file__)
+        undefined_hits: list[str] = []
+
+        def _collect_local_defs(node: ast.AST) -> set[str]:
+            names: set[str] = set()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for a in (node.args.posonlyargs + node.args.args + node.args.kwonlyargs):
+                    names.add(a.arg)
+                if node.args.vararg:
+                    names.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    names.add(node.args.kwarg.arg)
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(child.name)
+                elif isinstance(child, ast.Import):
+                    for al in child.names:
+                        names.add(al.asname or al.name.split(".")[0])
+                elif isinstance(child, ast.ImportFrom):
+                    for al in child.names:
+                        if al.name != "*":
+                            names.add(al.asname or al.name)
+                elif not isinstance(child, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                    for sub in ast.walk(child):
+                        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            names.add(sub.name)
+                        elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                            names.add(sub.id)
+                        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                            names.add(sub.name)
+                        elif isinstance(sub, ast.Import):
+                            for al in sub.names:
+                                names.add(al.asname or al.name.split(".")[0])
+                        elif isinstance(sub, ast.ImportFrom):
+                            for al in sub.names:
+                                if al.name != "*":
+                                    names.add(al.asname or al.name)
+            return names
+
+        for root, _, files in os.walk(pkg_root):
+            for fn in sorted(files):
+                if not fn.endswith(".py"):
+                    continue
+                fpath = os.path.join(root, fn)
+                with open(fpath, "r", encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), filename=fpath)
+
+                def _walk_scope(scope_node: ast.AST, outer: set[str]) -> None:
+                    avail = outer | _collect_local_defs(scope_node)
+
+                    def _visit(n: ast.AST, cur: set[str]) -> None:
+                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            for d in n.decorator_list:
+                                _visit(d, cur)
+                            for d in n.args.defaults + [x for x in n.args.kw_defaults if x]:
+                                _visit(d, cur)
+                            _walk_scope(n, cur)
+                            return
+                        if isinstance(n, ast.ClassDef):
+                            for b in n.bases:
+                                _visit(b, cur)
+                            for d in n.decorator_list:
+                                _visit(d, cur)
+                            _walk_scope(n, cur)
+                            return
+                        if isinstance(n, ast.Lambda):
+                            ln = {a.arg for a in (n.args.posonlyargs + n.args.args + n.args.kwonlyargs)}
+                            if n.args.vararg:
+                                ln.add(n.args.vararg.arg)
+                            if n.args.kwarg:
+                                ln.add(n.args.kwarg.arg)
+                            _visit(n.body, cur | ln)
+                            return
+                        if isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                            ca = set(cur)
+                            for g in n.generators:
+                                _visit(g.iter, ca)
+                                for sub in ast.walk(g.target):
+                                    if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                                        ca.add(sub.id)
+                                for ifc in g.ifs:
+                                    _visit(ifc, ca)
+                            if isinstance(n, ast.DictComp):
+                                _visit(n.key, ca)
+                                _visit(n.value, ca)
+                            else:
+                                _visit(n.elt, ca)
+                            return
+                        if isinstance(n, ast.ExceptHandler):
+                            extra = {n.name} if n.name else set()
+                            if n.type:
+                                _visit(n.type, cur)
+                            for st_n in n.body:
+                                _visit(st_n, cur | extra)
+                            return
+                        if isinstance(n, ast.AnnAssign):
+                            if n.value:
+                                _visit(n.value, cur)
+                            return
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                            if n.id not in cur and n.id not in builtin_names:
+                                undefined_hits.append(f"{os.path.relpath(fpath, pkg_root)}:{n.lineno}: {n.id}")
+                            return
+                        for ch in ast.iter_child_nodes(n):
+                            _visit(ch, cur)
+
+                    for ch in ast.iter_child_nodes(scope_node):
+                        if isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and ch in (scope_node.args, scope_node.returns):
+                            continue
+                        _visit(ch, avail)
+
+                _walk_scope(tree, set())
+
+        self.assertEqual(undefined_hits, [], f"Undefined names found in netscan/: {undefined_hits}")
+
 
 if __name__ == "__main__":
     unittest.main()

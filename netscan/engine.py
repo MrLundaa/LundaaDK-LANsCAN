@@ -1190,6 +1190,7 @@ class NetworkScanner:
         ports: list[dict[str, Any]],
         gateway_ip: str = "",
         known_dns_servers: set[str] | None = None,
+        mode: str = "full",
     ) -> None:
         services: list[ServiceInfo] = []
         has_cockpit_port = False
@@ -1404,11 +1405,11 @@ class NetworkScanner:
                 opc = probe_opcua_endpoint(host.ip, 4840)
                 if opc:
                     host.smart_device = opc
-            if not host.smart_device and (44818 in open_set or cfg.mode == "ot_safe"):
+            if not host.smart_device and (44818 in open_set or mode == "ot_safe"):
                 enip = probe_enip_list_identity(host.ip, 44818, timeout=0.8)
                 if enip:
                     host.smart_device = enip
-            if not host.smart_device and cfg.mode == "ot_safe":
+            if not host.smart_device and mode == "ot_safe":
                 bac = probe_bacnet_whois(host.ip, 47808, timeout=0.8)
                 if bac:
                     host.smart_device = bac
@@ -1912,6 +1913,7 @@ class NetworkScanner:
                 open_ports.get(ip, []),
                 gateway_ip=config.gateway_ip,
                 known_dns_servers=known_dns_set,
+                mode=config.mode,
             )
             if config.mode == "deep":
                 hosts[ip].deep_scanned = True

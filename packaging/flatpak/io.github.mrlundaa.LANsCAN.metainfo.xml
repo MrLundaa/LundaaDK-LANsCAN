@@ -20,6 +20,7 @@
   <url type="bugtracker">https://github.com/MrLundaa/LundaaDK-LANsCAN/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.0.2" date="2026-12-31"/>
     <release version="2.0.1" date="2026-12-31"/>
     <release version="2.0.0" date="2026-12-31"/>
     <release version="1.9.0" date="2026-12-31"/>
