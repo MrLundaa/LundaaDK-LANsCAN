@@ -19,7 +19,7 @@ import os
 import secrets
 import smtplib
 import ssl
-from typing import Any
+import threading
 
 from . import storage as _storage
 
@@ -56,6 +56,7 @@ class RbacManager:
         self.users_path = users_path or os.path.join(_storage.CONFIG_DIR, "web_users.json")
         self.audit_path = audit_path or os.path.join(_storage.CONFIG_DIR, "audit_log.json")
         self._secret = secrets.token_bytes(32)
+        self._lock = threading.Lock()
         self.users: dict[str, dict[str, str]] = self._load_users()
 
     def _load_users(self) -> dict[str, dict[str, str]]:
@@ -69,9 +70,13 @@ class RbacManager:
             return {}
 
     def _save_users(self) -> None:
-        os.makedirs(os.path.dirname(os.path.abspath(self.users_path)), exist_ok=True)
-        with open(self.users_path, "w", encoding="utf-8") as f:
-            json.dump(self.users, f, indent=2)
+        with self._lock:
+            _storage._atomic_write_json(self.users_path, self.users)
+            if os.name == "posix":
+                try:
+                    os.chmod(self.users_path, 0o600)
+                except OSError:
+                    pass
 
     def enabled(self) -> bool:
         return bool(self.users)
@@ -110,13 +115,16 @@ class RbacManager:
         sig = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
         return base64.urlsafe_b64encode(f"{payload}|{sig}".encode("utf-8")).decode("ascii")
 
-    def verify_session_cookie(self, token: str) -> dict[str, str] | None:
+    def verify_session_cookie(self, token: str, max_age_sec: int = 86400) -> dict[str, str] | None:
         try:
             raw = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
             uname, role, ts_s, sig = raw.rsplit("|", 3)
             payload = f"{uname}|{role}|{ts_s}"
             expected = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
             if not hmac.compare_digest(sig, expected):
+                return None
+            age = int(datetime.datetime.now().timestamp()) - int(ts_s)
+            if age < -60 or age > max_age_sec:
                 return None
             if uname not in self.users:
                 return None
@@ -132,19 +140,18 @@ class RbacManager:
         return ROLE_LEVEL.get(user.get("role", ""), 0) >= ROLE_LEVEL.get(required_role, 1)
 
     def record_audit(self, actor: str, action: str, detail: str) -> None:
-        os.makedirs(os.path.dirname(os.path.abspath(self.audit_path)), exist_ok=True)
-        entries = self.get_audit_log(limit=499)
-        entries.append({
-            "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "actor": actor or "anonymous",
-            "action": action,
-            "detail": detail[:240],
-        })
-        try:
-            with open(self.audit_path, "w", encoding="utf-8") as f:
-                json.dump(entries[-500:], f, indent=2)
-        except Exception:
-            pass
+        with self._lock:
+            entries = self.get_audit_log(limit=499)
+            entries.append({
+                "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "actor": actor or "anonymous",
+                "action": action,
+                "detail": detail[:240],
+            })
+            try:
+                _storage._atomic_write_json(self.audit_path, entries[-500:])
+            except Exception:
+                pass
 
     def get_audit_log(self, limit: int = 100) -> list[dict[str, str]]:
         if not os.path.isfile(self.audit_path):

@@ -7,6 +7,7 @@ and renders it cleanly with clickable section jump buttons across Linux, Windows
 from __future__ import annotations
 
 import os
+import sys
 
 from PySide6.QtWidgets import (
     QDialog,
@@ -49,11 +50,18 @@ _FALLBACK_MANUAL = """# LANsCAN — Quick-Start Manual & Setup Guide
 
 
 def load_user_manual_markdown() -> str:
-    """Locate and read `docs/USER_MANUAL.md` relative to the package root, with safe embedded fallback."""
-    candidates = [
-        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "docs", "USER_MANUAL.md"),
+    """Locate and read `docs/USER_MANUAL.md` across dev tree, PyInstaller bundles, and Linux packages."""
+    candidates: list[str] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, "docs", "USER_MANUAL.md"))
+    pkg_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    candidates.extend([
+        os.path.join(pkg_root, "docs", "USER_MANUAL.md"),
+        "/usr/lib/lanscan/docs/USER_MANUAL.md",
+        "/usr/share/doc/lanscan/USER_MANUAL.md",
         os.path.join(os.getcwd(), "docs", "USER_MANUAL.md"),
-    ]
+    ])
     for path in candidates:
         if os.path.isfile(path):
             try:

@@ -1,6 +1,6 @@
 # Maintainer: MrLundaa (LundaaDK) <https://github.com/MrLundaa>
 pkgname=lanscan
-pkgver=2.0.6
+pkgver=2.0.7
 pkgrel=1
 pkgdesc="Multi-layer local network scanner, service fingerprinter, and security auditor with a Qt6 GUI"
 arch=('any')
@@ -28,6 +28,7 @@ package() {
     install -d "${pkgdir}/usr/lib/lanscan"
     cp -r netscan "${pkgdir}/usr/lib/lanscan/"
     install -Dm755 main.py "${pkgdir}/usr/lib/lanscan/main.py"
+    install -Dm644 docs/USER_MANUAL.md "${pkgdir}/usr/lib/lanscan/docs/USER_MANUAL.md"
     chmod 755 "${pkgdir}/usr/lib/lanscan/netscan/priv_helper.py"
 
     # Executable wrapper in /usr/bin/lanscan
@@ -45,5 +46,7 @@ EOF
     install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
     install -Dm644 THIRD_PARTY_LICENSES.md "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_LICENSES.md"
     install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+    install -Dm644 PRIVACY.md "${pkgdir}/usr/share/doc/${pkgname}/PRIVACY.md"
     install -Dm644 CHANGELOG.md "${pkgdir}/usr/share/doc/${pkgname}/CHANGELOG.md"
+    install -Dm644 docs/USER_MANUAL.md "${pkgdir}/usr/share/doc/${pkgname}/USER_MANUAL.md"
 }

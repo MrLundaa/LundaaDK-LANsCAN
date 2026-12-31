@@ -18,7 +18,6 @@ import random
 import re
 import socket
 import ssl
-import struct
 import urllib.error
 import urllib.request
 from typing import Any

@@ -222,7 +222,7 @@ fun TopologyScreen(
                 }
                 val subPaint = android.graphics.Paint().apply {
                     isAntiAlias = true
-                    color = android.graphics.Color.parseColor("#94A3B8")
+                    color = 0xFF94A3B8.toInt()
                     textSize = 18f * scale
                 }
 
@@ -306,12 +306,12 @@ fun TopologyScreen(
                 val rowGap = 104f
                 val portPaint = android.graphics.Paint().apply {
                     isAntiAlias = true
-                    color = android.graphics.Color.parseColor("#4ADE80")
+                    color = 0xFF4ADE80.toInt()
                     textSize = 15f * scale
                 }
                 val wifiPaint = android.graphics.Paint().apply {
                     isAntiAlias = true
-                    color = android.graphics.Color.parseColor("#D8B4FE")
+                    color = 0xFFD8B4FE.toInt()
                     textSize = 15f * scale
                 }
                 clientHosts.forEachIndexed { idx, h ->

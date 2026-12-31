@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 import sys
@@ -14,7 +13,7 @@ from typing import Any
 from . import __app_name__, __author__, __license__, __version__
 from .engine import NetworkScanner
 from .exporters import export_csv, export_json, export_markdown
-from .models import CATEGORY_LABELS, RISK_ORDER, HostRecord, ScanConfig
+from .models import RISK_ORDER, HostRecord, ScanConfig
 from .network_env import detect_interfaces
 from .storage import StorageManager
 from .tools import send_wake_on_lan

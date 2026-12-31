@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from .. import __app_name__, __author__, __author_url__, __copyright__, __license__, __repo_url__, __sponsor_url__, __version__
 from ..exporters import export_csv, export_executive_html, export_json, export_markdown
-from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
+from ..models import CATEGORY_LABELS, DISCOVERY_LABELS, RISK_ORDER, HostRecord, NetworkInterfaceInfo, ScanConfig
 from ..network_env import LARGE_SUBNET_THRESHOLD, MAX_TARGET_HOSTS, count_target_ips, detect_interfaces, local_slash24_range
 from ..security import evaluate_host_security
 from ..config_backup import DEVICE_CONFIG_PROFILES, backup_device_config_ssh

@@ -7,7 +7,6 @@ Maps discovered host MAC addresses to the exact physical switch + port where the
 from __future__ import annotations
 
 import socket
-import struct
 from typing import Any
 
 from .models import HostRecord

@@ -22,4 +22,7 @@ ENV LANSCAN_HOST="0.0.0.0" \
 
 EXPOSE 8765
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python3 -c "import os, socket; s=socket.create_connection(('127.0.0.1', int(os.environ.get('LANSCAN_PORT', '8765'))), 2); s.close()"
+
 ENTRYPOINT ["sh", "-c", "exec python3 main.py --web --host \"$LANSCAN_HOST\" --port \"$LANSCAN_PORT\" --target \"$LANSCAN_TARGET\" --interval \"$LANSCAN_INTERVAL\" --mode \"$LANSCAN_MODE\" ${LANSCAN_TOKEN:+--token \"$LANSCAN_TOKEN\"}"]

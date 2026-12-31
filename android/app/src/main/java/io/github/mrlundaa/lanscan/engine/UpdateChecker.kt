@@ -54,7 +54,7 @@ object UpdateChecker {
                 setRequestProperty("User-Agent", "LANsCAN-Android/$currentVersion")
             }
             if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader().readText()
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
             val j = JSONObject(body)
             val tag = j.optString("tag_name", "").trim()
             val latest = tag.removePrefix("v").removePrefix("V")

@@ -1,6 +1,7 @@
 package io.github.mrlundaa.lanscan.data
 
 import android.content.Context
+import androidx.core.content.edit
 import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
 import io.github.mrlundaa.lanscan.model.CustomCategory
@@ -25,48 +26,48 @@ class AppPreferences(context: Context) {
 
     var themeMode: ThemeMode
         get() = ThemeMode.fromKey(prefs.getString("theme_mode", ThemeMode.SYSTEM.key))
-        set(value) = prefs.edit().putString("theme_mode", value.key).apply()
+        set(value) = prefs.edit { putString("theme_mode", value.key) }
 
     var palettePreset: ColorPalettePreset
         get() = ColorPalettePreset.fromKey(prefs.getString("palette_preset", ColorPalettePreset.VIBRANT.key))
-        set(value) = prefs.edit().putString("palette_preset", value.key).apply()
+        set(value) = prefs.edit { putString("palette_preset", value.key) }
 
     var subtleRowTint: Boolean
         get() = prefs.getBoolean("subtle_row_tint", true)
-        set(value) = prefs.edit().putBoolean("subtle_row_tint", value).apply()
+        set(value) = prefs.edit { putBoolean("subtle_row_tint", value) }
 
     var autoCheckUpdates: Boolean
         get() = prefs.getBoolean("auto_check_updates", true)
-        set(value) = prefs.edit().putBoolean("auto_check_updates", value).apply()
+        set(value) = prefs.edit { putBoolean("auto_check_updates", value) }
 
     var skippedUpdateVersion: String
         get() = prefs.getString("skipped_update_version", "") ?: ""
-        set(value) = prefs.edit().putString("skipped_update_version", value.trim()).apply()
+        set(value) = prefs.edit { putString("skipped_update_version", value.trim()) }
 
     var disclaimerAcceptedVersion: Int
         get() = prefs.getInt("disclaimer_accepted_version", 0)
-        set(value) = prefs.edit().putInt("disclaimer_accepted_version", value).apply()
+        set(value) = prefs.edit { putInt("disclaimer_accepted_version", value) }
 
     var quietHoursEnabled: Boolean
         get() = prefs.getBoolean("quiet_hours_enabled", false)
-        set(value) = prefs.edit().putBoolean("quiet_hours_enabled", value).apply()
+        set(value) = prefs.edit { putBoolean("quiet_hours_enabled", value) }
 
     var quietHoursStart: String
         get() = prefs.getString("quiet_hours_start", "02:00") ?: "02:00"
-        set(value) = prefs.edit().putString("quiet_hours_start", value.trim().ifBlank { "02:00" }).apply()
+        set(value) = prefs.edit { putString("quiet_hours_start", value.trim().ifBlank { "02:00" }) }
 
     var quietHoursEnd: String
         get() = prefs.getString("quiet_hours_end", "04:00") ?: "04:00"
-        set(value) = prefs.edit().putString("quiet_hours_end", value.trim().ifBlank { "04:00" }).apply()
+        set(value) = prefs.edit { putString("quiet_hours_end", value.trim().ifBlank { "04:00" }) }
 
     // ---- Zero-Cloud 24/7 LANsCAN Hub Companion Sync ----
     var hubUrl: String
         get() = prefs.getString("hub_sync_url", "") ?: ""
-        set(value) = prefs.edit().putString("hub_sync_url", value.trim()).apply()
+        set(value) = prefs.edit { putString("hub_sync_url", value.trim()) }
 
     var hubToken: String
         get() = prefs.getString("hub_sync_token", "") ?: ""
-        set(value) = prefs.edit().putString("hub_sync_token", value.trim()).apply()
+        set(value) = prefs.edit { putString("hub_sync_token", value.trim()) }
 
     fun getAnnotation(key: String): HostAnnotation {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
@@ -97,7 +98,7 @@ class AppPreferences(context: Context) {
             if (ov.isNotBlank()) entry.put("category_override", ov)
             root.put(key, entry)
         }
-        prefs.edit().putString("annotations_json", root.toString()).apply()
+        prefs.edit { putString("annotations_json", root.toString()) }
     }
 
     fun getCustomCategories(): List<CustomCategory> {
@@ -137,7 +138,7 @@ class AppPreferences(context: Context) {
                     .put("color", c.colorHex)
             )
         }
-        prefs.edit().putString("custom_categories_json", arr.toString()).apply()
+        prefs.edit { putString("custom_categories_json", arr.toString()) }
     }
 
     fun addCustomCategory(label: String, colorHex: String): CustomCategory {
@@ -179,7 +180,7 @@ class AppPreferences(context: Context) {
                     changed = true
                 }
             }
-            if (changed) prefs.edit().putString("annotations_json", root.toString()).apply()
+            if (changed) prefs.edit { putString("annotations_json", root.toString()) }
         } catch (_: Exception) {}
     }
 
@@ -297,7 +298,7 @@ class AppPreferences(context: Context) {
             .put("scans", prevScans + 1)
             .put("hosts", hostsArr)
         root.put(id, entry)
-        prefs.edit().putString("remembered_networks_json", root.toString()).apply()
+        prefs.edit { putString("remembered_networks_json", root.toString()) }
 
         return RememberedNetwork(
             id = id,
@@ -316,14 +317,14 @@ class AppPreferences(context: Context) {
         val id = makeNetworkId(targetRange, gatewayIp)
         val entry = root.optJSONObject(id) ?: return
         entry.put("scans", entry.optInt("scans", 1) + 1)
-        prefs.edit().putString("remembered_networks_json", root.toString()).apply()
+        prefs.edit { putString("remembered_networks_json", root.toString()) }
     }
 
     fun deleteRememberedNetwork(id: String) {
         val raw = prefs.getString("remembered_networks_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { return }
         root.remove(id)
-        prefs.edit().putString("remembered_networks_json", root.toString()).apply()
+        prefs.edit { putString("remembered_networks_json", root.toString()) }
     }
 
     // ------------------------------------------------------------------
@@ -355,7 +356,7 @@ class AppPreferences(context: Context) {
             if (o.optString("host_id").equals(hid, true) && o.optString("title").equals(tl, true)) return
         }
         arr.put(JSONObject().put("host_id", hid).put("title", tl))
-        prefs.edit().putString("suppressed_findings_json", arr.toString()).apply()
+        prefs.edit { putString("suppressed_findings_json", arr.toString()) }
     }
 
     fun unsuppressFinding(hostId: String, title: String) {
@@ -370,16 +371,16 @@ class AppPreferences(context: Context) {
                 kept.put(o)
             }
         }
-        prefs.edit().putString("suppressed_findings_json", kept.toString()).apply()
+        prefs.edit { putString("suppressed_findings_json", kept.toString()) }
     }
 
     var watchdogIntervalMin: Int
         get() = prefs.getInt("watchdog_interval_min", 0)
-        set(value) = prefs.edit().putInt("watchdog_interval_min", value.coerceAtLeast(0)).apply()
+        set(value) = prefs.edit { putInt("watchdog_interval_min", value.coerceAtLeast(0)) }
 
     var watchdogWebhookUrl: String
         get() = prefs.getString("watchdog_webhook_url", "") ?: ""
-        set(value) = prefs.edit().putString("watchdog_webhook_url", value.trim()).apply()
+        set(value) = prefs.edit { putString("watchdog_webhook_url", value.trim()) }
 
     // ------------------------------------------------------------------
     // Chronological Event Timeline & Per-Host Uptime History
@@ -421,7 +422,7 @@ class AppPreferences(context: Context) {
     }
 
     fun clearTimelineEvents() {
-        prefs.edit().putString("timeline_events_json", "[]").apply()
+        prefs.edit { putString("timeline_events_json", "[]") }
     }
 
     fun recordTimelineEvents(targetRange: String, diffedHosts: List<HostRecord>) {
@@ -466,7 +467,7 @@ class AppPreferences(context: Context) {
         for (i in 0 until minOf(prevArr.length(), 400 - newObjs.size)) {
             merged.put(prevArr.opt(i))
         }
-        prefs.edit().putString("timeline_events_json", merged.toString()).apply()
+        prefs.edit { putString("timeline_events_json", merged.toString()) }
     }
 
     fun recordUptimeSample(targetRange: String, hosts: List<HostRecord>) {
@@ -484,7 +485,7 @@ class AppPreferences(context: Context) {
         }
         netObj.put("hosts", hmap)
         root.put(key, netObj)
-        prefs.edit().putString("uptime_stats_json", root.toString()).apply()
+        prefs.edit { putString("uptime_stats_json", root.toString()) }
     }
 
     fun getHostUptimeMap(targetRange: String): Map<String, Double> {
@@ -532,14 +533,14 @@ class AppPreferences(context: Context) {
         val raw = prefs.getString("topology_links_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
         root.put(ip, JSONObject().put("parent", parentIp).put("type", linkType).put("port", portLabel.trim()))
-        prefs.edit().putString("topology_links_json", root.toString()).apply()
+        prefs.edit { putString("topology_links_json", root.toString()) }
     }
 
     fun clearTopologyLink(ip: String) {
         val raw = prefs.getString("topology_links_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
         root.remove(ip)
-        prefs.edit().putString("topology_links_json", root.toString()).apply()
+        prefs.edit { putString("topology_links_json", root.toString()) }
     }
 
     // ---- Per-IP Lease History Audit Log & IP-Conflict Detection ----
@@ -585,7 +586,7 @@ class AppPreferences(context: Context) {
             }
             root.put(h.ip, arr)
         }
-        prefs.edit().putString("ip_history_json", root.toString()).apply()
+        prefs.edit { putString("ip_history_json", root.toString()) }
     }
 
     fun getIpHistory(ip: String): List<IpHolderRecord> {

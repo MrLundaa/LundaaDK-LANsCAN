@@ -13,7 +13,6 @@ import hmac
 import os
 import socket
 import struct
-import time
 from typing import Any
 
 from .models import HostRecord

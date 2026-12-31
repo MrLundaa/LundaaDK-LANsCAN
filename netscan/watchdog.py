@@ -6,7 +6,6 @@ import datetime
 import json
 import time
 import urllib.request
-from typing import Any
 
 from .models import HostRecord
 

@@ -1,5 +1,5 @@
 Name:           lanscan
-Version:        2.0.6
+Version:        2.0.7
 Release:        1%{?dist}
 Summary:        Multi-layer local network scanner, service fingerprinter, and security auditor
 License:        GPL-3.0-or-later
@@ -35,6 +35,7 @@ optional privileged ARP/SYN/OS/UDP and Nmap NSE auditing.
 mkdir -p %{buildroot}%{_prefix}/lib/lanscan
 cp -r netscan %{buildroot}%{_prefix}/lib/lanscan/
 install -Dm755 main.py %{buildroot}%{_prefix}/lib/lanscan/main.py
+install -Dm644 docs/USER_MANUAL.md %{buildroot}%{_prefix}/lib/lanscan/docs/USER_MANUAL.md
 chmod 755 %{buildroot}%{_prefix}/lib/lanscan/netscan/priv_helper.py
 
 mkdir -p %{buildroot}%{_bindir}
@@ -50,7 +51,7 @@ install -Dm644 packaging/polkit/org.lanscan.priv-helper.policy %{buildroot}%{_da
 
 %files
 %license LICENSE THIRD_PARTY_LICENSES.md
-%doc README.md CHANGELOG.md SECURITY.md
+%doc README.md CHANGELOG.md SECURITY.md PRIVACY.md docs/USER_MANUAL.md
 %{_bindir}/lanscan
 %{_prefix}/lib/lanscan/
 %{_datadir}/applications/lanscan.desktop

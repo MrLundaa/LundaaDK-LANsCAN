@@ -79,6 +79,7 @@ def run_pyinstaller() -> None:
         "--name", "LANsCAN",
         "--icon", ICO_PATH,
         "--add-data", f"{os.path.join(ROOT, 'netscan', 'assets')}{sep}netscan/assets",
+        "--add-data", f"{os.path.join(ROOT, 'docs', 'USER_MANUAL.md')}{sep}docs",
         "--hidden-import", "zeroconf",
         "--hidden-import", "zeroconf._utils.ipaddress",
         "--hidden-import", "zeroconf._handlers.answers",

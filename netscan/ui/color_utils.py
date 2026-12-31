@@ -6,7 +6,7 @@ from PySide6.QtCore import QModelIndex, QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem, QStyledItemDelegate
 
-from ..models import CATEGORY_LABELS, CATEGORY_SHORT_LABELS, DISCOVERY_LABELS
+from ..models import CATEGORY_LABELS, CATEGORY_SHORT_LABELS
 from .icons import draw_category_glyph
 
 

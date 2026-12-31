@@ -75,8 +75,9 @@ class WatchdogJobService : JobService() {
             if (!url.startsWith("http://") && !url.startsWith("https://")) return false to "Invalid URL"
             val bodyText = lines.take(15).joinToString("\n")
             val urlL = url.lowercase()
+            var conn: HttpURLConnection? = null
             return try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 5000
@@ -111,10 +112,11 @@ class WatchdogJobService : JobService() {
                 }
                 conn.outputStream.use { it.write(payload) }
                 val code = conn.responseCode
-                conn.disconnect()
                 (code in 200..299) to "HTTP $code"
             } catch (e: Exception) {
                 false to (e.message ?: "Error")
+            } finally {
+                conn?.disconnect()
             }
         }
     }

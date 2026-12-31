@@ -323,13 +323,14 @@ object NetTools {
         var pubIp = ""
         var err = ""
         for (url in listOf("https://api.ipify.org", "https://ifconfig.me/ip")) {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 3500; readTimeout = 3500
                     setRequestProperty("User-Agent", "LANsCAN-Android/1.0")
                 }
                 if (conn.responseCode in 200..299) {
-                    val txt = conn.inputStream.bufferedReader().readText().trim()
+                    val txt = conn.inputStream.bufferedReader().use { it.readText() }.trim()
                     if (txt.isNotBlank() && txt.length < 64) {
                         pubIp = txt
                         break
@@ -337,6 +338,8 @@ object NetTools {
                 }
             } catch (e: Exception) {
                 err = e.message ?: "Offline"
+            } finally {
+                conn?.disconnect()
             }
         }
         if (pubIp.isBlank()) {

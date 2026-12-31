@@ -379,17 +379,25 @@ object Wave2Probes {
     }
 
     fun probeIotAndAiHttp(ip: String, openPorts: Set<Int>): Wave2DeviceResult? {
-        fun getJson(urlStr: String): JSONObject? = try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 1000
-                readTimeout = 1000
+        fun getJson(urlStr: String): JSONObject? {
+            var conn: HttpURLConnection? = null
+            return try {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1000
+                    readTimeout = 1000
+                }
+                if (conn.responseCode !in 200..299) {
+                    null
+                } else {
+                    val txt = conn.inputStream.bufferedReader().use { it.readText() }.take(24000)
+                    JSONObject(txt)
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                conn?.disconnect()
             }
-            if (conn.responseCode !in 200..299) { conn.disconnect(); null } else {
-                val txt = conn.inputStream.bufferedReader().readText().take(24000)
-                conn.disconnect()
-                JSONObject(txt)
-            }
-        } catch (_: Exception) { null }
+        }
 
         if (11434 in openPorts) {
             val j = getJson("http://$ip:11434/api/tags")
@@ -429,16 +437,21 @@ object Wave2Probes {
             }
         }
         if (7860 in openPorts) {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL("http://$ip:7860/sdapi/v1/sd-models").openConnection() as HttpURLConnection).apply { connectTimeout = 1000; readTimeout = 1000 }
+                conn = (URL("http://$ip:7860/sdapi/v1/sd-models").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1000; readTimeout = 1000
+                }
                 if (conn.responseCode in 200..299) {
-                    val txt = conn.inputStream.bufferedReader().readText().trim()
-                    conn.disconnect()
+                    val txt = conn.inputStream.bufferedReader().use { it.readText() }.trim()
                     if (txt.startsWith("[")) {
                         return Wave2DeviceResult("Stable Diffusion WebUI", "", "Automatic1111/Forge Diffusion API", aiUnauth = true, aiPort = 7860)
                     }
-                } else conn.disconnect()
-            } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
         }
         for (p in listOf(8000, 8080)) {
             if (p in openPorts) {
@@ -637,13 +650,13 @@ object Wave2Probes {
 
         val controls = linkedSetOf<Pair<String, String>>()
         for (loc in locations.take(3)) {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL(loc).openConnection() as HttpURLConnection).apply {
+                conn = (URL(loc).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 1500
                     readTimeout = 1500
                 }
-                val xml = conn.inputStream.bufferedReader().readText().take(65536)
-                conn.disconnect()
+                val xml = conn.inputStream.bufferedReader().use { it.readText() }.take(65536)
                 val svcRx = Regex("<service>(.*?)</service>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                 for (m in svcRx.findAll(xml)) {
                     val block = m.groupValues[1]
@@ -654,15 +667,19 @@ object Wave2Probes {
                         controls.add(resolved to stype)
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
         }
 
         val seen = hashSetOf<String>()
         for ((ctrlUrl, stype) in controls.take(2)) {
             for (idx in 0 until 64) {
+                var conn: HttpURLConnection? = null
                 try {
                     val soap = """<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetGenericPortMappingEntry xmlns:u="$stype"><NewPortMappingIndex>$idx</NewPortMappingIndex></u:GetGenericPortMappingEntry></s:Body></s:Envelope>"""
-                    val conn = (URL(ctrlUrl).openConnection() as HttpURLConnection).apply {
+                    conn = (URL(ctrlUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         doOutput = true
                         connectTimeout = 1200
@@ -671,14 +688,15 @@ object Wave2Probes {
                         setRequestProperty("SOAPAction", "\"$stype#GetGenericPortMappingEntry\"")
                     }
                     conn.outputStream.use { it.write(soap.toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode !in 200..299) { conn.disconnect(); break }
-                    val rxml = conn.inputStream.bufferedReader().readText().take(16384)
-                    conn.disconnect()
+                    if (conn.responseCode !in 200..299) break
+                    val rxml = conn.inputStream.bufferedReader().use { it.readText() }.take(16384)
                     val parsed = parseUpnpPortMappingXml(rxml) ?: break
                     val key = "${parsed.protocol}:${parsed.externalPort}->${parsed.internalClient}:${parsed.internalPort}"
                     if (seen.add(key)) forwards.add(parsed)
                 } catch (_: Exception) {
                     break
+                } finally {
+                    conn?.disconnect()
                 }
             }
         }

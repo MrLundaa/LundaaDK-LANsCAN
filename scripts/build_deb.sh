@@ -36,8 +36,11 @@ install -m644 "$ROOT/assets/netscan.svg" "$PKG_ROOT/usr/share/icons/hicolor/scal
 install -m644 "$ROOT/packaging/polkit/org.lanscan.priv-helper.policy" "$PKG_ROOT/usr/share/polkit-1/actions/org.lanscan.priv-helper.policy"
 install -m644 "$ROOT/LICENSE" "$PKG_ROOT/usr/share/doc/lanscan/copyright"
 install -m644 "$ROOT/THIRD_PARTY_LICENSES.md" "$PKG_ROOT/usr/share/doc/lanscan/THIRD_PARTY_LICENSES.md"
+install -m644 "$ROOT/PRIVACY.md" "$PKG_ROOT/usr/share/doc/lanscan/PRIVACY.md"
 install -m644 "$ROOT/README.md" "$PKG_ROOT/usr/share/doc/lanscan/README.md"
 install -m644 "$ROOT/CHANGELOG.md" "$PKG_ROOT/usr/share/doc/lanscan/CHANGELOG.md"
+install -Dm644 "$ROOT/docs/USER_MANUAL.md" "$PKG_ROOT/usr/lib/lanscan/docs/USER_MANUAL.md"
+install -m644 "$ROOT/docs/USER_MANUAL.md" "$PKG_ROOT/usr/share/doc/lanscan/USER_MANUAL.md"
 
 INSTALLED_KB="$(du -sk "$PKG_ROOT/usr" | awk '{print $1}')"
 sed "s/^Version:.*/Version: $VER/" "$ROOT/packaging/deb/control.in" > "$PKG_ROOT/DEBIAN/control"

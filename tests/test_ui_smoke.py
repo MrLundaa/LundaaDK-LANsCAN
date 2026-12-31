@@ -298,7 +298,21 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
         self.assertEqual(len(smb_hits), 1, f"Duplicate SMBv1 findings: {smb_hits}")
         self.assertEqual(smb_hits[0]["severity"], "critical")
 
-        # 4) Web Hub 2.0 emits hardening HTTP response headers on HTML, JSON, and Prometheus /metrics
+        # 4) Web Hub 2.0 RBAC session TTL, 0600 permissions & security headers
+        from netscan.web_rbac import RbacManager
+        rbac_chk = RbacManager(
+            users_path=os.path.join(self._tmp.name, "rbac_users.json"),
+            audit_path=os.path.join(self._tmp.name, "rbac_audit.json"),
+        )
+        self.assertTrue(rbac_chk.add_user("secadmin", "StrongPass!99", "admin"))
+        if os.name == "posix":
+            mode = os.stat(rbac_chk.users_path).st_mode & 0o777
+            self.assertEqual(mode, 0o600, f"Expected 0600 permissions on web_users.json, got {oct(mode)}")
+        cookie = rbac_chk.issue_session_cookie("secadmin", "admin")
+        self.assertIsNotNone(rbac_chk.verify_session_cookie(cookie, max_age_sec=3600))
+        self.assertIsNone(rbac_chk.verify_session_cookie(cookie, max_age_sec=-1))
+
+        # Web Hub 2.0 emits hardening HTTP response headers on HTML, JSON, and Prometheus /metrics
         agent = WebAgentState(storage=st, target_range="10.10.0.0/24", interval_sec=0)
         agent.hosts = [h_ok]
         httpd = create_web_server(agent, host="127.0.0.1", port=0)

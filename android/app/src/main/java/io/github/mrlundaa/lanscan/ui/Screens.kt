@@ -5,7 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -240,7 +240,8 @@ fun LanScanApp(vm: MainViewModel) {
     }
 
     // On phones, if a host is selected in tab 0, show dedicated Host Detail screen
-    if (!isTablet && activeTab == 0 && state.selectedHost() != null) {
+    val selectedPhoneHost = state.selectedHost()
+    if (!isTablet && activeTab == 0 && selectedPhoneHost != null) {
         // Intercept Android system back / edge swipe-back so it returns to Hosts list instead of exiting!
         BackHandler {
             vm.selectHost(null)
@@ -249,7 +250,7 @@ fun LanScanApp(vm: MainViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    title = { Text(state.selectedHost()!!.displayName(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = { Text(selectedPhoneHost.displayName(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
                         IconButton(onClick = { vm.selectHost(null) }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -259,7 +260,7 @@ fun LanScanApp(vm: MainViewModel) {
             }
         ) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
-                val sel = state.selectedHost()!!
+                val sel = selectedPhoneHost
                 HostDetailInspector(
                     host = sel,
                     state = state,
@@ -1429,7 +1430,7 @@ internal fun BadgePill(text: String, bg: Color) {
 
 private fun openUrl(context: Context, url: String) {
     try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     } catch (_: Exception) {}
 }
 

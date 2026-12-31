@@ -7,6 +7,21 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.7] - 2026-12-31
+
+### Final Cross-Platform Optimization, Hardening & Packaging Polish
+- **Bundled Offline 15-Section User Manual Across ALL Installers (`netscan/ui/manual_dialog.py`, `scripts/build_deb.sh`, `packaging/rpm/lanscan.spec`, `packaging/arch/PKGBUILD`, `packaging/windows/build_windows.py`, `.github/workflows/release.yml`):**
+  - Bundled `docs/USER_MANUAL.md` (and `PRIVACY.md`) into Debian/Ubuntu `.deb`, Fedora/RHEL `.rpm`, Arch `.pkg.tar.zst`, Windows `.exe`/Portable ZIP, and macOS `.dmg` packages, and taught `load_user_manual_markdown()` to resolve `sys._MEIPASS`, `/usr/lib/lanscan/docs/`, and `/usr/share/doc/lanscan/` so installed users always get the full offline manual instead of the fallback summary.
+- **Web Hub 2.0 RBAC Security & Concurrency Hardening (`netscan/web_rbac.py`):**
+  - Migrated `web_users.json` and `audit_log.json` to thread-safe atomic writes (`os.replace`), enforced `0600` file permissions on `web_users.json` on POSIX systems, and enforced a 24-hour expiration TTL on signed session cookies.
+- **Python Resource & Code Hygiene (`netscan/priv_helper.py` + 12 modules, `pyproject.toml`, `Dockerfile`):**
+  - Wrapped DHCP helper MAC file read and UDP socket in context managers (`with open` / `with socket.socket`), eliminated all 14 unused imports across `netscan/`, upgraded `pyproject.toml` classifiers to `Production/Stable` (Linux/Windows/macOS), and added a pure-Python `HEALTHCHECK` to `Dockerfile`.
+- **Android Connection Hygiene, Safety & Zero-Warning KTX Lint (`NetTools.kt`, `WatchdogJobService.kt`, `UpdateChecker.kt`, `Wave2Probes.kt`, `Screens.kt`, `ToolsScreen.kt`, `TopologyScreen.kt`, `AppPreferences.kt`):**
+  - Wrapped every remaining Android `HttpURLConnection` & stream reader in guaranteed `finally { disconnect() }` + `.use {}` blocks.
+  - Removed the last non-null `!!` assertions in `Screens.kt`, replaced runtime `Color.parseColor()` calls in the `TopologyScreen` Canvas draw loop with compile-time ARGB ints, and migrated all `SharedPreferences`, `Uri`, and color calls to AndroidX KTX — bringing `:app:lintPlayRelease` down to **0 code warnings** (all 35 `UseKtx` notices eliminated).
+- **Permanent Google Play Compliance Guardrails (`android/GOOGLE_PLAY_COMPLIANCE.md`, `LanScanUnitTests.kt`, `.github/workflows/ci.yml`):**
+  - Added Android Studio-visible compliance checklist, permanent unit test assertions, and an automated CI gate ensuring future commits never regress Play Store readiness.
+
 ## [2.0.6] - 2026-12-31
 
 ### Google Play Submission Readiness & Android 16 Compliance

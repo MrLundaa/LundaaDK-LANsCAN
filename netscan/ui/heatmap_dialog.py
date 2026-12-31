@@ -8,7 +8,6 @@ Green->Yellow->Red IDW heatmap overlay, and export the final heatmap as a PNG im
 from __future__ import annotations
 
 import os
-from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap

@@ -21,7 +21,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Callable
 
-from .classifier import MAIL_PORTS, enrich_host_classification
+from .classifier import enrich_host_classification
 from .ipv6_discovery import detect_rogue_ipv6_routers, discover_ipv6_neighbors
 from .models import HostRecord, ScanConfig, ServiceInfo
 from .network_env import LARGE_SUBNET_THRESHOLD, parse_target_ips

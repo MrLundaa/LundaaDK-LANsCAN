@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import io.github.mrlundaa.lanscan.ui.theme.parseHexColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1089,7 +1090,7 @@ private fun SpyCheckTab(
             gatewayIp = state.env?.gatewayIp.orEmpty()
         )
     }
-    val verdictCol = Color(android.graphics.Color.parseColor(report.verdictHex))
+    val verdictCol = parseHexColor(report.verdictHex)
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(

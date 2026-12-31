@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lanscan"
-version = "2.0.6"
+version = "2.0.7"
 description = "Multi-layer local network scanner, service fingerprinter, and security auditor with a customizable Qt6 GUI"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -14,11 +14,13 @@ authors = [
 ]
 keywords = ["network", "scanner", "lan", "security", "audit", "pyside6", "qt6", "nmap", "mdns"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: X11 Applications :: Qt",
     "Intended Audience :: System Administrators",
     "Intended Audience :: Information Technology",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",

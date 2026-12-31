@@ -42,7 +42,8 @@ def detect_dhcp_servers(iface: str, timeout: float = 2.8) -> list[dict[str, Any]
         mac_path = f"/sys/class/net/{iface}/address"
         if not iface or not os.path.exists(mac_path):
             return []
-        mac_str = open(mac_path).read().strip()
+        with open(mac_path, "r", encoding="utf-8") as mf:
+            mac_str = mf.read().strip()
         mac_bytes = bytes(int(x, 16) for x in mac_str.split(":"))
         xid = random.randint(1, 0xFFFFFFFF)
 
@@ -55,69 +56,68 @@ def detect_dhcp_servers(iface: str, timeout: float = 2.8) -> list[dict[str, Any]
         pkt += b"\x37\x04\x01\x03\x06\x0f"      # Param request: subnet, router, dns, domain
         pkt += b"\xff"                          # End
 
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode() + b"\x00")
-        except Exception:
-            pass
-        sock.settimeout(timeout)
-        sock.bind(("0.0.0.0", 68))
-        sock.sendto(pkt, ("255.255.255.255", 67))
-
-        end = time.time() + timeout
-        while time.time() < end:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             try:
-                data, addr = sock.recvfrom(2048)
-                if len(data) < 244 or data[0] != 2:  # BOOTREPLY
-                    continue
-                rx_xid = struct.unpack("!I", data[4:8])[0]
-                if rx_xid != xid:
-                    continue
-                if data[236:240] != b"\x63\x82\x53\x63":
-                    continue
-                yiaddr = socket.inet_ntoa(data[16:20])
-                siaddr = socket.inet_ntoa(data[20:24])
-                srv_id = addr[0]
-                router = ""
-                dns_list: list[str] = []
-                domain = ""
-                msg_type = 0
-                pos = 240
-                while pos < len(data):
-                    opt = data[pos]
-                    pos += 1
-                    if opt == 0:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode() + b"\x00")
+            except Exception:
+                pass
+            sock.settimeout(timeout)
+            sock.bind(("0.0.0.0", 68))
+            sock.sendto(pkt, ("255.255.255.255", 67))
+
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    data, addr = sock.recvfrom(2048)
+                    if len(data) < 244 or data[0] != 2:  # BOOTREPLY
                         continue
-                    if opt == 255 or pos >= len(data):
-                        break
-                    olen = data[pos]
-                    pos += 1
-                    oval = data[pos:pos + olen]
-                    pos += olen
-                    if opt == 53 and olen == 1:
-                        msg_type = oval[0]
-                    elif opt == 54 and olen == 4:
-                        srv_id = socket.inet_ntoa(oval)
-                    elif opt == 3 and olen >= 4:
-                        router = socket.inet_ntoa(oval[:4])
-                    elif opt == 6 and olen >= 4:
-                        dns_list = [socket.inet_ntoa(oval[i:i + 4]) for i in range(0, olen - 3, 4)]
-                    elif opt == 15:
-                        domain = oval.decode("utf-8", errors="ignore").strip("\x00")
-                if msg_type == 2:  # DHCPOFFER
-                    servers[srv_id] = {
-                        "server_ip": srv_id,
-                        "siaddr": siaddr,
-                        "offered_ip": yiaddr,
-                        "router": router,
-                        "dns": dns_list,
-                        "domain": domain,
-                    }
-            except socket.timeout:
-                break
-        sock.close()
+                    rx_xid = struct.unpack("!I", data[4:8])[0]
+                    if rx_xid != xid:
+                        continue
+                    if data[236:240] != b"\x63\x82\x53\x63":
+                        continue
+                    yiaddr = socket.inet_ntoa(data[16:20])
+                    siaddr = socket.inet_ntoa(data[20:24])
+                    srv_id = addr[0]
+                    router = ""
+                    dns_list: list[str] = []
+                    domain = ""
+                    msg_type = 0
+                    pos = 240
+                    while pos < len(data):
+                        opt = data[pos]
+                        pos += 1
+                        if opt == 0:
+                            continue
+                        if opt == 255 or pos >= len(data):
+                            break
+                        olen = data[pos]
+                        pos += 1
+                        oval = data[pos:pos + olen]
+                        pos += olen
+                        if opt == 53 and olen == 1:
+                            msg_type = oval[0]
+                        elif opt == 54 and olen == 4:
+                            srv_id = socket.inet_ntoa(oval)
+                        elif opt == 3 and olen >= 4:
+                            router = socket.inet_ntoa(oval[:4])
+                        elif opt == 6 and olen >= 4:
+                            dns_list = [socket.inet_ntoa(oval[i:i + 4]) for i in range(0, olen - 3, 4)]
+                        elif opt == 15:
+                            domain = oval.decode("utf-8", errors="ignore").strip("\x00")
+                    if msg_type == 2:  # DHCPOFFER
+                        servers[srv_id] = {
+                            "server_ip": srv_id,
+                            "siaddr": siaddr,
+                            "offered_ip": yiaddr,
+                            "router": router,
+                            "dns": dns_list,
+                            "domain": domain,
+                        }
+                except socket.timeout:
+                    break
     except Exception:
         pass
     return list(servers.values())

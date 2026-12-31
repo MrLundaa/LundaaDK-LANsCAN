@@ -149,6 +149,7 @@ jobs:
           VER="$(tr -d '[:space:]' < VERSION)"
           pyinstaller --noconfirm --windowed --name "LANsCAN" \
             --add-data "netscan/assets:netscan/assets" \
+            --add-data "docs/USER_MANUAL.md:docs" \
             main.py
           mkdir -p dist/dmg_stage
           cp -R dist/LANsCAN.app dist/dmg_stage/
