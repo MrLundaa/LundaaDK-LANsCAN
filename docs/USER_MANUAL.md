@@ -1,4 +1,4 @@
-# LANsCAN — Complete User Manual & Setup Guide (v1.8.0)
+# LANsCAN — Complete User Manual & Setup Guide (v1.9.0)
 
 **Applies to:** Linux · Windows 11 · macOS · Android (Phone & Tablet) · Headless CLI · 24/7 Docker / Raspberry Pi Web Hub · Local MCP Server  
 **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)  
@@ -29,7 +29,7 @@
 
 ### Installing LANsCAN
 - **Linux:** Install the `.pkg.tar.zst` (Arch/CachyOS/Manjaro), `.deb` (Debian/Ubuntu/Mint), `.rpm` (Fedora/RHEL/openSUSE), Flatpak, AppImage, `pipx install lanscan-*.whl`, or run `./install.sh` / `./netscan.sh` from source.
-- **Windows 10 / 11:** Run `LANsCAN-Setup-<ver>-x64.exe` *(if unsigned SmartScreen appears, click **More info → Run anyway**)*.
+- **Windows 10 / 11:** Run `LANsCAN-Setup-<ver>-x64.exe`, or extract **`LANsCAN-Portable-<ver>-win64.zip`** straight onto a USB stick for **Zero-Install Portable USB Mode** (stores all configs, baselines, plugins & reports in `./lanscan_data/` and leaves zero files on client PCs; also works on Linux/macOS via `--portable` or placing a `lanscan_portable.marker` file beside the app).
 - **macOS (Apple Silicon & Intel):** Open `LANsCAN-<ver>-macos.dmg` and drag `LANsCAN.app` to **Applications** *(if unsigned Gatekeeper warns on first launch, right-click `LANsCAN.app` → **Open**, or run `xattr -cr /Applications/LANsCAN.app`)*.
 - **Android (8.0+ Phone & Tablet):** Install `LANsCAN-<ver>-android.apk` (FOSS build with built-in GitHub release checker) or Google Play build. Zero location or tracking permissions are required.
 
@@ -196,8 +196,13 @@ Open via **Tools → Sysadmin Diagnostic Toolbox** (Desktop) or **Tools → Net 
 Open via **Tools → Enterprise Monitor** (Desktop):
 
 1. **Passive Traffic Sensor:** Watches ARP, mDNS, and SSDP silently with zero packets sent — logs only real join, MAC-change, or `IP_CONFLICT` events.
-2. **SPAN/TAP Offline `.pcap` Analyzer (*Deep Asset & PCAP* tab & CLI `--analyze-pcap`):** Pure-stdlib decoder for mirrored switch `.pcap` captures extracting **802.1Q VLAN IDs**, **p0f-style TCP SYN passive OS guesses**, and **JA4-format TLS ClientHello fingerprints + SNI hostnames**.
-3. **30-Second Critical Service Uptime Monitor:** Watches `http://`, `https://`, `tcp://host:port`, and `dns://host` endpoints every 30s (also runs inside `--web` via `/api/services` and exports to Prometheus!).
+2. **SPAN/TAP Offline `.pcap` Analyzer & Live Mirror Streaming (*Deep Asset & PCAP* / CLI `--analyze-pcap` / `--web --span-iface eth1`):** Pure-stdlib decoder for mirrored switch `.pcap` files or live continuous SPAN/TAP interfaces extracting **802.1Q VLAN IDs** (with new-VLAN timeline alerts), **p0f-style TCP SYN passive OS guesses**, and **JA4-format TLS ClientHello fingerprints + SNI hostnames** (`GET /api/span`), plus an opt-in **Promiscuous NIC / Packet Sniffer Detector**.
+3. **Field Sysadmin Pro & Declarative JSON Discovery Plugins (*Field Pro & Plugins* tab):**
+   - **Cross-Router SNMP ARP MAC Resolution (`--router-arp-snmp <router-ip>`):** Walks `IP-MIB::ipNetToMediaPhysAddress` on your L3 router/switch to fill missing MACs and OUI vendors across routed VLANs.
+   - **Safe SNMP `Printer-MIB` Supplies & Page Counters (`--printer-supplies <printer-ip>`):** Reads toner/ink %, low-supply alerts (`≤ 15%`), serial numbers, and lifetime page counts strictly over UDP 161 (zero contact with raw printer ports `515, 9100–9107`).
+   - **SMB2 Signing & Writable Share Audit:** Checks SMB2/3 dialect & whether message signing is required, flagging unsigned SMB and anonymous writable shares as ransomware/lateral-movement risks.
+   - **Declarative Zero-Code-Execution JSON Plugins (`~/.config/netscan/plugins/*.json`, `--list-plugins`, `--create-sample-plugin`):** Drop safe JSON match/apply rule files to customize device classification, summary tags, and security advisories with zero arbitrary code execution risk.
+4. **30-Second Critical Service Uptime Monitor:** Watches `http://`, `https://`, `tcp://host:port`, and `dns://host` endpoints every 30s (also runs inside `--web` via `/api/services` and exports to Prometheus!).
 4. **Hypervisor & Storage Health:** Read-only **Proxmox VE (`PVEAPIToken`)** & key-only SSH **Docker/Podman** discovery with automatic storage (`≥ 85% / 95%`) and RAM (`≥ 90%`) alerts across Timeline, Webhooks, and Prometheus.
 5. **Home Assistant MQTT 3.1.1 Auto-Discovery:** Pure-stdlib MQTT publisher (`--mqtt-host`) exposing every LAN host as a Home Assistant `device_tracker` (`home`/`not_home` + rich JSON attributes) plus 5 Hub sensors (`Online Hosts`, `Offline Hosts`, `Security Grade`, `Security Findings`, `Down Services`).
 6. **NetFlow v5 & sFlow v5 Top-Talkers Collector:** Ingests flow exports from routers/switches (`--netflow-port 2055`, `--sflow-port 6343`) to identify top bandwidth consumers.

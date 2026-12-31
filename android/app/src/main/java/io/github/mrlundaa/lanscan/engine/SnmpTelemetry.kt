@@ -470,4 +470,54 @@ object SnmpTelemetry {
             totalPoeWatts = poeWatts, summary = "${ports.size} ports · $upCnt UP / ${ports.size - upCnt} DOWN$poePart"
         )
     }
+
+    // ---- Cross-Router SNMP ARP Table & Safe Printer-MIB Parsers (Pure Kotlin Stdlib) ----
+    data class PrinterSupplyInfo(
+        val name: String,
+        val percent: Int?,
+        val status: String
+    )
+
+    fun parseIpNetToMediaMacs(rows: List<Pair<String, String>>): Map<String, String> {
+        val prefix = "1.3.6.1.2.1.4.22.1.2."
+        val out = linkedMapOf<String, String>()
+        for ((oid, raw) in rows) {
+            if (!oid.startsWith(prefix)) continue
+            val tail = oid.removePrefix(prefix).split(".")
+            if (tail.size < 5) continue
+            val octs = tail.takeLast(4)
+            if (octs.any { it.toIntOrNull()?.let { n -> n in 0..255 } != true }) continue
+            val clean = raw.trim().lowercase().replace("-", ":")
+            val parts = clean.split(":").filter { it.isNotBlank() }
+            if (parts.size == 6 && parts.all { it.length <= 2 }) {
+                val mac = parts.joinToString(":") { it.padStart(2, '0') }
+                if (mac != "00:00:00:00:00:00" && mac != "ff:ff:ff:ff:ff:ff") {
+                    out[octs.joinToString(".")] = mac
+                }
+            }
+        }
+        return out
+    }
+
+    fun parsePrinterSupplies(
+        descrs: Map<String, String>,
+        maxCap: Map<String, Int>,
+        levels: Map<String, Int>
+    ): List<PrinterSupplyInfo> {
+        val out = mutableListOf<PrinterSupplyInfo>()
+        for (key in descrs.keys.sorted()) {
+            val name = descrs[key]?.trim().orEmpty()
+            if (name.isBlank()) continue
+            val mx = maxCap[key] ?: 0
+            val lv = levels[key] ?: -1
+            val pct = if (mx > 0 && lv >= 0) ((lv.toDouble() / mx.toDouble()) * 100.0).toInt().coerceIn(0, 100) else null
+            val st = when {
+                pct != null && pct <= 5 -> "critical"
+                pct != null && pct <= 15 -> "warning"
+                else -> "ok"
+            }
+            out.add(PrinterSupplyInfo(name = name, percent = pct, status = st))
+        }
+        return out
+    }
 }

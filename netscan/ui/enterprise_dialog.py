@@ -96,6 +96,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._build_ha_mqtt_tab()
         self._build_threat_quarantine_tab()
         self._build_deep_inventory_pcap_tab()
+        self._build_field_pro_plugins_tab()
 
         foot = QHBoxLayout()
         foot.addWidget(QLabel("<small style='opacity:0.75;'>100% pure-stdlib RFC protocols (mDNS / Syslog / SNMP Traps / NetFlow v5 / sFlow v5 / LDAPv3) — zero cloud dependencies.</small>"))
@@ -977,3 +978,132 @@ class EnterpriseMonitorDialog(QDialog):
             self.pcap_table.setItem(i, 3, QTableWidgetItem(str(h.get("os_guess") or "—")))
             self.pcap_table.setItem(i, 4, QTableWidgetItem(", ".join((h.get("ja4") or [])[:2]) or "—"))
             self.pcap_table.setItem(i, 5, QTableWidgetItem(", ".join((h.get("snis") or [])[:3]) or "—"))
+
+    # ---------------- Tab 12: Field Pro Tools & Declarative Plugins ----------------
+    def _build_field_pro_plugins_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        from ..storage import CONFIG_DIR, is_portable_mode
+        mode_s = f"PORTABLE USB MODE ({CONFIG_DIR})" if is_portable_mode() else f"Standard Install ({CONFIG_DIR})"
+        lay.addWidget(QLabel(f"<b>Field Sysadmin Pro Tools &amp; Zero-Code JSON Discovery Plugins</b> · Storage: <code>{mode_s}</code>"))
+
+        # Row 1: Cross-Router SNMP ARP MAC Resolver + Safe SNMP Printer-MIB Supplies
+        r1 = QHBoxLayout()
+        self.pro_target_ip = QLineEdit()
+        self.pro_target_ip.setPlaceholderText("Target Router / Printer / SMB Host IP (e.g. 10.10.0.1)")
+        self.pro_snmp_comm = QLineEdit("public")
+        self.pro_snmp_comm.setFixedWidth(110)
+        self.pro_snmp_comm.setPlaceholderText("SNMP comm")
+        btn_arp = QPushButton("Cross-Router SNMP ARP")
+        btn_arp.clicked.connect(self._run_cross_router_arp)
+        btn_prt = QPushButton("Printer Toner & Pages (SNMP)")
+        btn_prt.clicked.connect(self._run_printer_supplies)
+        btn_smb = QPushButton("Audit SMB2 Signing")
+        btn_smb.clicked.connect(self._run_smb_posture)
+        r1.addWidget(self.pro_target_ip, 2)
+        r1.addWidget(self.pro_snmp_comm)
+        r1.addWidget(btn_arp)
+        r1.addWidget(btn_prt)
+        r1.addWidget(btn_smb)
+        lay.addLayout(r1)
+
+        # Row 2: Declarative JSON Plugin Manager
+        r2 = QHBoxLayout()
+        btn_plug_refresh = QPushButton("Reload JSON Plugins")
+        btn_plug_refresh.clicked.connect(self._refresh_plugins_list)
+        btn_plug_sample = QPushButton("Create Sample Plugin Template")
+        btn_plug_sample.clicked.connect(self._create_sample_plugin)
+        r2.addWidget(QLabel("<b>Declarative JSON Discovery Plugins (zero arbitrary code execution):</b>"))
+        r2.addStretch(1)
+        r2.addWidget(btn_plug_sample)
+        r2.addWidget(btn_plug_refresh)
+        lay.addLayout(r2)
+
+        self.pro_output = QTextEdit()
+        self.pro_output.setReadOnly(True)
+        lay.addWidget(self.pro_output, 1)
+        self.tabs.addTab(tab, "Field Pro & Plugins")
+        self._refresh_plugins_list()
+
+    def _run_cross_router_arp(self) -> None:
+        from ..sysadmin_pro import apply_cross_router_macs, query_router_snmp_arp_table
+        ip = self.pro_target_ip.text().strip()
+        if not ip:
+            QMessageBox.information(self, "Cross-Router SNMP ARP", "Enter your router or Layer-3 switch IP first.")
+            return
+        res = query_router_snmp_arp_table(ip, community=self.pro_snmp_comm.text().strip() or "public")
+        if not res.get("ok"):
+            self.pro_output.setPlainText(f"Cross-Router SNMP ARP query failed: {res.get('error')}")
+            return
+        filled = apply_cross_router_macs(self._hosts, res["ip_to_mac"])
+        if filled and callable(self._on_enriched):
+            self._on_enriched()
+        lines = [f"Router {ip} SNMP ARP Table: {res['count']} entries retrieved; filled missing MACs on {filled} scanned host(s)."]
+        for k, v in list(res["ip_to_mac"].items())[:40]:
+            lines.append(f"  {k:16s} -> {v}")
+        self.pro_output.setPlainText("\n".join(lines))
+
+    def _run_printer_supplies(self) -> None:
+        from ..sysadmin_pro import query_printer_snmp_supplies
+        ip = self.pro_target_ip.text().strip()
+        if not ip:
+            QMessageBox.information(self, "SNMP Printer-MIB", "Enter a network printer IP first (uses safe UDP 161 only).")
+            return
+        res = query_printer_snmp_supplies(ip, community=self.pro_snmp_comm.text().strip() or "public")
+        if not res.get("ok"):
+            self.pro_output.setPlainText(f"Printer-MIB query failed: {res.get('error')}")
+            return
+        lines = [f"Safe SNMP Printer-MIB Report for {ip} (UDP 161 — zero raw print port contact)"]
+        if res.get("serial_number"):
+            lines.append(f"Serial Number: {res['serial_number']}")
+        if res.get("page_count") is not None:
+            lines.append(f"Lifetime Page Count: {res['page_count']:,}")
+        for sup in res.get("supplies") or []:
+            pct_s = f"{sup['pct']}%" if sup.get("pct") is not None else "OK"
+            lines.append(f"  • {sup['name']}: {pct_s} [{sup['status'].upper()}]")
+        if res.get("alerts"):
+            lines.append("\nAlerts:")
+            for a in res["alerts"]:
+                lines.append(f"  ! {a}")
+        self.pro_output.setPlainText("\n".join(lines))
+
+    def _run_smb_posture(self) -> None:
+        from ..sysadmin_pro import evaluate_smb_share_risks, probe_smb2_signing_posture
+        ip = self.pro_target_ip.text().strip()
+        if not ip:
+            QMessageBox.information(self, "SMB2 Audit", "Enter a target SMB host IP first.")
+            return
+        posture = probe_smb2_signing_posture(ip)
+        host = next((h for h in self._hosts if h.ip == ip), None)
+        shares = list(host.smb_shares) if host else []
+        findings = evaluate_smb_share_risks(shares, signing_required=posture.get("signing_required"))
+        lines = [
+            f"SMB2 Posture for {ip}: SMB2={posture.get('smb2')} | Dialect={posture.get('dialect') or '—'} | Signing Required={posture.get('signing_required')}",
+            f"Known Shares: {', '.join(shares) if shares else 'None enumerated'}",
+        ]
+        if findings:
+            lines.append("\nSecurity Advisories:")
+            for f in findings:
+                lines.append(f"  [{f['severity'].upper()}] {f['title']} — {f['recommendation']}")
+        else:
+            lines.append("\nNo high-risk SMB share or signing issues detected.")
+        self.pro_output.setPlainText("\n".join(lines))
+
+    def _refresh_plugins_list(self) -> None:
+        from ..plugin_sdk import get_plugins_dir, load_plugins
+        pdir = get_plugins_dir()
+        plugs = load_plugins(pdir)
+        lines = [f"Plugins Directory: {pdir}", f"Active Valid JSON Plugins: {len(plugs)}"]
+        for p in plugs:
+            lines.append(f"  • {p.get('name')} (id={p.get('id')}, v{p.get('version', '1.0')}, {len(p.get('rules') or [])} rule(s))")
+        if not plugs:
+            lines.append("  (No active JSON plugins yet — click 'Create Sample Plugin Template' to generate a starter file.)")
+        self.pro_output.setPlainText("\n".join(lines))
+
+    def _create_sample_plugin(self) -> None:
+        from ..plugin_sdk import save_sample_plugin
+        path = save_sample_plugin()
+        self.pro_output.setPlainText(
+            f"Created starter declarative JSON plugin template at:\n  {path}\n\n"
+            "Edit the file and change '\"enabled\": false' to '\"enabled\": true', then click 'Reload JSON Plugins'."
+        )

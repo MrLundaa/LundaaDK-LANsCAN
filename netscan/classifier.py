@@ -914,3 +914,10 @@ def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         if p and p not in dedup:
             dedup.append(p)
     host.summary = " • ".join(dedup[:4])
+
+    # Apply any user-installed declarative JSON discovery plugins (zero-code-execution SDK)
+    try:
+        from .plugin_sdk import apply_plugins_to_host
+        apply_plugins_to_host(host)
+    except Exception:
+        pass

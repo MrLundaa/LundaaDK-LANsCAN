@@ -7,6 +7,26 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [1.9.0] - 2026-12-31
+
+### Major Release — Field Sysadmin & Live Passive Power: Portable USB Mode, Live SPAN Streaming & Promiscuous Detector, Cross-Router SNMP ARP / Safe Printer-MIB / SMB2 Audit, Declarative JSON Plugins & Expanded Manual + Android 24/7 Hub Guide
+
+#### Added
+- **Zero-Install Portable USB Mode (`netscan/storage.py`, `app.py`, `cli.py`, `.github/workflows/release.yml`):**
+  - Pass `--portable`, set `LANSCAN_PORTABLE=1`, or drop a `lanscan_portable.marker` file beside LANsCAN to store all configs, baselines, plugins, and reports inside `./lanscan_data/` with zero footprint on host PCs.
+  - Automated GitHub Releases now also build **`LANsCAN-Portable-<ver>-win64.zip`** alongside the Windows `.exe` installer.
+- **Live Continuous SPAN/TAP Mirror Streaming & Promiscuous Sniffer Detector (`netscan/passive_ot.py`, `web_server.py`, `cli.py`):**
+  - `LiveSpanMonitor` (`--web --span-iface <nic>`, `GET /api/span`) continuously decodes 802.1Q VLAN tags (alerting on newly observed VLANs), p0f-style TCP SYN passive OS guesses, and JA4 TLS ClientHello fingerprints + SNIs off a switch mirror port.
+  - Pure-stdlib **Promiscuous NIC Detector** (`build_promiscuous_arp_probe` / `classify_promiscuous_arp_reply` / `detect_promiscuous_hosts`) catches hosts responding to non-broadcast `FF:FF:FF:FF:FF:FE` ARP probes.
+- **Field Sysadmin Pro Suite (`netscan/sysadmin_pro.py`, `enterprise_dialog.py`, `cli.py`, Android `SnmpTelemetry.kt`):**
+  - **Cross-Router SNMP ARP MAC Resolver (`--router-arp-snmp`):** Walks `IP-MIB::ipNetToMediaPhysAddress` (`1.3.6.1.2.1.4.22.1.2`) to resolve MAC addresses & IEEE OUI vendors across Layer-3 routed VLANs.
+  - **Safe Read-Only SNMP `Printer-MIB` Telemetry (`--printer-supplies`):** Polls toner/ink %, low-supply alerts (`≤ 15%`), serial numbers, and lifetime page counts strictly over UDP 161 (raw printer ports `515, 9100–9107` remain strictly blocked).
+  - **Pure-Stdlib SMB2 Signing & Writable Share Risk Auditor:** Probes SMB2/3 Negotiate dialect & `signing_required` posture and flags anonymous writable shares as `HIGH` ransomware/lateral-movement risks.
+- **Declarative Zero-Code-Execution JSON Discovery Plugin SDK (`netscan/plugin_sdk.py`, `classifier.py`, `enterprise_dialog.py`, `web_server.py`, `cli.py`, Android `PluginEngine.kt`):**
+  - Safely extend host classification, summary tags, and custom security advisories by dropping validated `.json` rule files into `<CONFIG_DIR>/plugins/` (`--list-plugins`, `--create-sample-plugin`, `GET /api/plugins`) with zero arbitrary code execution risk.
+- **Complete 15-Section User Manual, Independence Hardening & Android 24/7 Hub Guide (`docs/USER_MANUAL.md`, `manual_dialog.py`, `SettingsScreen.kt`, `THIRD_PARTY_LICENSES.md`, `Dockerfile`):**
+  - Confirmed 100% clean-room independence across all platforms, removed `nmap`/`dnsutils` from `Dockerfile`, hardened pure-Python `port_spec` (`OT-Safe` / `Deep`) and RFC 1035 PTR fallbacks when optional CLI tools are absent, expanded the full 15-section User Manual, and added an inline expandable **24/7 LANsCAN Hub Setup Guide** directly inside the Android app.
+
 ## [1.8.0] - 2026-12-31
 
 ### Major Release — Deep SSH/WinRM Inventory, UniFi/MikroTik Wi-Fi AP Auto-Topology, SPAN/PCAP JA4 & p0f Passive Decoder, OT-Safe Industrial Mode & macOS Docs

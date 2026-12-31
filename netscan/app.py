@@ -31,6 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if getattr(args, "portable", False):
+        from .storage import enable_portable_mode
+        enable_portable_mode()
+
     if has_cli_action(args):
         return run_cli(args)
 

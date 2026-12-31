@@ -7,6 +7,7 @@ import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetTools
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.OuiLookup
+import io.github.mrlundaa.lanscan.engine.PluginEngine
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
 import io.github.mrlundaa.lanscan.engine.ReportExporter
 import io.github.mrlundaa.lanscan.engine.SnmpPortMapper
@@ -945,5 +946,44 @@ class LanScanUnitTests {
         assertTrue(4840 in LanScanner.OT_SAFE_PORTS)
         assertFalse(515 in LanScanner.OT_SAFE_PORTS)
         for (p in 9100..9107) assertFalse(p in LanScanner.OT_SAFE_PORTS)
+    }
+
+    @Test
+    fun wave11_pluginEngine_andSnmpArpPrinterParsers() {
+        val rule = PluginEngine.DeclarativeRule(
+            id = "lab_scope",
+            name = "Lab Gear Pack",
+            portsAny = listOf(80),
+            httpTitleRegex = "Rigol|Keysight",
+            applyCategory = DeviceCategory.SMARTHOME,
+            applySummaryTag = "LXI Instrument",
+            findingSeverity = RiskLevel.MEDIUM,
+            findingTitle = "Lab instrument exposed"
+        )
+        val host = HostRecord(
+            ip = "10.10.0.88",
+            services = listOf(ServiceInfo(port = 80, http = HttpProbeInfo(title = "Rigol DS1054Z")))
+        )
+        val enriched = PluginEngine.applyRules(host, listOf(rule))
+        assertEquals(DeviceCategory.SMARTHOME, enriched.category)
+        assertTrue("LXI Instrument" in enriched.summary)
+        assertEquals(RiskLevel.MEDIUM, enriched.riskLevel)
+        assertTrue(enriched.securityFindings.any { it.title == "Lab instrument exposed" })
+
+        val arpMap = SnmpTelemetry.parseIpNetToMediaMacs(
+            listOf("1.3.6.1.2.1.4.22.1.2.4.10.20.0.55" to "aa:bb:cc:11:22:33")
+        )
+        assertEquals("aa:bb:cc:11:22:33", arpMap["10.20.0.55"])
+
+        val supplies = SnmpTelemetry.parsePrinterSupplies(
+            descrs = mapOf("1.1" to "Black Toner", "1.2" to "Cyan Toner"),
+            maxCap = mapOf("1.1" to 1000, "1.2" to 1000),
+            levels = mapOf("1.1" to 40, "1.2" to 750)
+        )
+        assertEquals(2, supplies.size)
+        assertEquals(4, supplies[0].percent)
+        assertEquals("critical", supplies[0].status)
+        assertEquals(75, supplies[1].percent)
+        assertEquals("ok", supplies[1].status)
     }
 }

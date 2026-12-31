@@ -32,6 +32,61 @@ UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
 SITES_PATH = os.path.join(CONFIG_DIR, "remote_sites.json")
 IP_HISTORY_PATH = os.path.join(CONFIG_DIR, "ip_history.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
+PORTABLE_MODE = False
+PORTABLE_MARKER_NAME = "lanscan_portable.marker"
+
+
+def _apply_config_dir(new_dir: str) -> None:
+    """Update CONFIG_DIR and all derived storage paths atomically (used by Portable USB Mode)."""
+    global CONFIG_DIR, SETTINGS_PATH, ANNOTATIONS_PATH, NETWORKS_PATH
+    global TIMELINE_PATH, UPTIME_PATH, SITES_PATH, IP_HISTORY_PATH, HISTORY_DIR
+    CONFIG_DIR = os.path.abspath(new_dir)
+    SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
+    ANNOTATIONS_PATH = os.path.join(CONFIG_DIR, "annotations.json")
+    NETWORKS_PATH = os.path.join(CONFIG_DIR, "networks.json")
+    TIMELINE_PATH = os.path.join(CONFIG_DIR, "timeline.json")
+    UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
+    SITES_PATH = os.path.join(CONFIG_DIR, "remote_sites.json")
+    IP_HISTORY_PATH = os.path.join(CONFIG_DIR, "ip_history.json")
+    HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
+
+
+def detect_portable_base_dir() -> str | None:
+    """Detect Portable USB Mode via LANSCAN_PORTABLE env var or `lanscan_portable.marker` file."""
+    env_val = (os.environ.get("LANSCAN_PORTABLE") or "").strip().lower()
+    if env_val in ("1", "true", "yes"):
+        return os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else os.getcwd()
+    candidates = [
+        os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else "",
+        os.getcwd(),
+    ]
+    for base in candidates:
+        if base and os.path.isfile(os.path.join(base, PORTABLE_MARKER_NAME)):
+            return base
+    return None
+
+
+def enable_portable_mode(base_dir: str | None = None) -> str:
+    """Activate Zero-Install Portable USB Mode, storing all data under `<base_dir>/lanscan_data`."""
+    global PORTABLE_MODE
+    root = base_dir or (
+        os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else os.getcwd()
+    )
+    data_dir = os.path.join(os.path.abspath(root), "lanscan_data")
+    _apply_config_dir(data_dir)
+    PORTABLE_MODE = True
+    _ensure_dirs()
+    return data_dir
+
+
+def is_portable_mode() -> bool:
+    return PORTABLE_MODE
+
+
+# Auto-activate Portable USB Mode if marker file or env var is present on import
+_auto_portable_root = detect_portable_base_dir()
+if _auto_portable_root:
+    enable_portable_mode(_auto_portable_root)
 
 
 def _ensure_dirs() -> None:

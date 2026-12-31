@@ -209,6 +209,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     cli.add_argument("--ip-history", metavar="IP", nargs="?", const="ALL", default="", help="Show historical MAC/hostname lease holders for an IP (or all IPs) and exit.")
     cli.add_argument("--ip-conflicts", action="store_true", help="List any IPs with multiple MACs observed within the last 24h and exit.")
     cli.add_argument("--analyze-pcap", metavar="PCAP_PATH", default="", help="Passively analyze a .pcap SPAN/TAP capture (802.1Q VLANs, p0f OS FP, JA4 TLS) and exit.")
+    cli.add_argument("--portable", action="store_true", help="Zero-install Portable USB Mode: store all configs, baselines & reports in ./lanscan_data/.")
+    cli.add_argument("--span-iface", metavar="IFACE", default="", help="Enable live continuous SPAN/TAP mirror interface streaming (802.1Q VLAN, p0f, JA4) inside --web.")
+    cli.add_argument("--router-arp-snmp", metavar="ROUTER_IP", default="", help="Query a router/L3 switch SNMP ARP table (ipNetToMediaPhysAddress) for cross-VLAN MACs and exit.")
+    cli.add_argument("--printer-supplies", metavar="PRINTER_IP", default="", help="Safely query SNMP Printer-MIB (UDP 161 only) for toner/ink levels & page counts and exit.")
+    cli.add_argument("--snmp-community", default="public", help="Read-only SNMPv2c community for --router-arp-snmp / --printer-supplies (default: public).")
+    cli.add_argument("--list-plugins", action="store_true", help="List loaded declarative JSON discovery plugins and exit.")
+    cli.add_argument("--create-sample-plugin", action="store_true", help="Create a starter declarative JSON discovery plugin template and exit.")
     cli.add_argument(
         "--mcp",
         action="store_true",
@@ -241,6 +248,10 @@ def has_cli_action(args: argparse.Namespace) -> bool:
         or bool(args.ip_history)
         or args.ip_conflicts
         or bool(args.analyze_pcap)
+        or bool(args.router_arp_snmp)
+        or bool(args.printer_supplies)
+        or args.list_plugins
+        or args.create_sample_plugin
     )
 
 
@@ -358,6 +369,33 @@ def run_cli(args: argparse.Namespace) -> int:
             print(f"PCAP analysis failed: {e}", file=sys.stderr)
             return 1
 
+    if args.list_plugins:
+        from .plugin_sdk import get_plugins_dir, load_plugins
+        plugs = load_plugins()
+        print(json.dumps({"plugins_dir": get_plugins_dir(), "count": len(plugs), "plugins": [
+            {"id": p.get("id"), "name": p.get("name"), "version": p.get("version", ""), "rules": len(p.get("rules") or [])}
+            for p in plugs
+        ]}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.create_sample_plugin:
+        from .plugin_sdk import save_sample_plugin
+        path = save_sample_plugin()
+        print(f"Created sample declarative JSON plugin (edit and set enabled=true): {path}")
+        return 0
+
+    if args.router_arp_snmp:
+        from .sysadmin_pro import query_router_snmp_arp_table
+        res = query_router_snmp_arp_table(args.router_arp_snmp, community=args.snmp_community)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if args.printer_supplies:
+        from .sysadmin_pro import query_printer_snmp_supplies
+        res = query_printer_snmp_supplies(args.printer_supplies, community=args.snmp_community)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
     if args.speedtest_server:
         from .speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer
         st_port = args.port if args.port != 8765 else DEFAULT_SPEEDTEST_PORT
@@ -400,6 +438,7 @@ def run_cli(args: argparse.Namespace) -> int:
             smtp_config=smtp_cfg,
             proxmox_url=args.proxmox_url,
             proxmox_token=args.proxmox_token,
+            span_iface=args.span_iface,
             mqtt_config={
                 "host": args.mqtt_host,
                 "port": args.mqtt_port,

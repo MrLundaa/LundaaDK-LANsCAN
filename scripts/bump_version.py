@@ -131,6 +131,7 @@ def main() -> int:
         ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-android\.apk)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-android-play\.aab)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(LANsCAN-Setup-)\d+\.\d+\.\d+(-x64\.exe)", rf"\g<1>{nxt}\g<2>", 0),
+        ("README.md", r"(LANsCAN-Portable-)\d+\.\d+\.\d+(-win64\.zip)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-macos\.dmg)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(lanscan-)\d+\.\d+\.\d+(-1-any\.pkg\.tar\.zst)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(lanscan_)\d+\.\d+\.\d+(_all\.deb)", rf"\g<1>{nxt}\g<2>", 0),

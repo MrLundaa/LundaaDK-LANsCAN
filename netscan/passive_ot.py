@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 import socket
 import struct
-from typing import Any
+import threading
+import time
+from typing import Any, Callable
 
 # Conservative OT-Safe TCP port list (zero printer spoolers, zero aggressive hammering)
 OT_SAFE_PORTS: tuple[int, ...] = (
@@ -367,3 +369,240 @@ def probe_opcua_endpoint(ip: str, port: int = 4840, timeout: float = 1.5) -> dic
     except Exception:
         pass
     return None
+
+
+# ------------------------------------------------------------------
+# 5. Live Continuous SPAN/TAP Mirror Streamer (AF_PACKET — Pure Stdlib)
+# ------------------------------------------------------------------
+class LiveSpanMonitor:
+    """Zero-packet continuous SPAN/TAP mirror interface listener (802.1Q VLAN, p0f OS, JA4 TLS).
+
+    Requires Linux raw packet capture (`root` or `CAP_NET_RAW`). Also exposes `ingest_frame()`
+    so captured Ethernet frames can be fed programmatically or unit-tested on any platform.
+    """
+
+    def __init__(
+        self,
+        interface: str,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.interface = (interface or "").strip()
+        self.on_event = on_event
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self.last_error = ""
+        self.packet_count = 0
+        self.known_vlans: set[int] = set()
+        self.hosts: dict[str, dict[str, Any]] = {}
+        self.recent_alerts: list[dict[str, Any]] = []
+
+    def ingest_frame(self, frame: bytes) -> dict[str, Any] | None:
+        """Decode one raw Ethernet frame and update live per-IP SPAN telemetry."""
+        dec = decode_ethernet_frame(frame)
+        if not dec:
+            return None
+        new_vlan_alert: dict[str, Any] | None = None
+        with self._lock:
+            self.packet_count += 1
+            sip = dec["src_ip"]
+            rec = self.hosts.setdefault(
+                sip,
+                {
+                    "ip": sip,
+                    "mac": dec["src_mac"],
+                    "vlans": [],
+                    "os_guess": "",
+                    "ja4": [],
+                    "snis": [],
+                    "packets": 0,
+                    "last_seen": "",
+                },
+            )
+            rec["packets"] += 1
+            rec["last_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            vid = dec.get("vlan_id")
+            if vid is not None:
+                if vid not in rec["vlans"]:
+                    rec["vlans"].append(vid)
+                if vid not in self.known_vlans:
+                    self.known_vlans.add(vid)
+                    new_vlan_alert = {
+                        "type": "SPAN_NEW_VLAN",
+                        "severity": "low",
+                        "ip": sip,
+                        "vlan_id": vid,
+                        "detail": f"New 802.1Q VLAN {vid} observed on SPAN interface {self.interface or 'live'} (first host {sip})",
+                        "ts": rec["last_seen"],
+                    }
+                    self.recent_alerts.append(new_vlan_alert)
+                    self.recent_alerts = self.recent_alerts[-100:]
+            if dec.get("p0f") and not rec["os_guess"]:
+                rec["os_guess"] = dec["p0f"]["os_guess"]
+            if dec.get("ja4"):
+                jf = dec["ja4"]["ja4"]
+                if jf not in rec["ja4"]:
+                    rec["ja4"].append(jf)
+                sni = dec["ja4"].get("sni")
+                if sni and sni not in rec["snis"]:
+                    rec["snis"].append(sni)
+        if new_vlan_alert and callable(self.on_event):
+            try:
+                self.on_event(new_vlan_alert)
+            except Exception:
+                pass
+        return dec
+
+    def start(self) -> tuple[bool, str]:
+        if self.running:
+            return True, f"Live SPAN monitor already running on {self.interface}."
+        if not hasattr(socket, "AF_PACKET"):
+            self.last_error = "Live AF_PACKET SPAN capture is supported on Linux (use offline .pcap analyzer on Windows/macOS)."
+            return False, self.last_error
+        try:
+            sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
+            if self.interface:
+                sock.bind((self.interface, 0))
+            sock.settimeout(0.5)
+        except PermissionError:
+            self.last_error = f"Permission denied opening raw SPAN capture on '{self.interface}' (run with CAP_NET_RAW or root)."
+            return False, self.last_error
+        except Exception as e:
+            self.last_error = str(e)
+            return False, self.last_error
+
+        self._stop.clear()
+        self.running = True
+        self.last_error = ""
+
+        def _loop() -> None:
+            try:
+                while not self._stop.is_set():
+                    try:
+                        raw, _ = sock.recvfrom(65535)
+                        self.ingest_frame(raw)
+                    except socket.timeout:
+                        continue
+                    except Exception:
+                        break
+            finally:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                self.running = False
+
+        self._thread = threading.Thread(target=_loop, name="lanscan-span", daemon=True)
+        self._thread.start()
+        return True, f"Live SPAN monitor listening on {self.interface or 'all interfaces'}."
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self.running = False
+
+    def status_dict(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self.running,
+                "interface": self.interface,
+                "packet_count": self.packet_count,
+                "host_count": len(self.hosts),
+                "vlans": sorted(self.known_vlans),
+                "hosts": list(self.hosts.values())[:200],
+                "recent_alerts": list(self.recent_alerts[-25:]),
+                "error": self.last_error,
+            }
+
+
+# ------------------------------------------------------------------
+# 6. Pure-Stdlib Promiscuous NIC / Hidden Packet Sniffer Detector
+# ------------------------------------------------------------------
+# Standard non-broadcast software-filter MAC (FF:FF:FF:FF:FF:FE):
+# Normal NICs drop this frame in hardware; NICs in promiscuous mode forward it to the OS stack,
+# which sees its own target IP in the ARP request and replies!
+PROMISCUOUS_TEST_DST_MAC = b"\xff\xff\xff\xff\xff\xfe"
+
+
+def build_promiscuous_arp_probe(src_mac: bytes, src_ip: str, target_ip: str) -> bytes:
+    """Build a standard Ethernet/ARP unicast-IP frame addressed to non-broadcast MAC FF:FF:FF:FF:FF:FE."""
+    eth = PROMISCUOUS_TEST_DST_MAC + src_mac + struct.pack("!H", 0x0806)
+    arp = struct.pack(
+        "!HHBBH6s4s6s4s",
+        1,       # HTYPE Ethernet
+        0x0800,  # PTYPE IPv4
+        6,       # HLEN
+        4,       # PLEN
+        1,       # OPER Request
+        src_mac,
+        socket.inet_aton(src_ip),
+        b"\x00" * 6,
+        socket.inet_aton(target_ip),
+    )
+    return eth + arp
+
+
+def classify_promiscuous_arp_reply(frame: bytes, expected_target_ips: set[str]) -> dict[str, str] | None:
+    """Classify an incoming Ethernet ARP Reply frame; returns suspect host info if it replied to our probe."""
+    if len(frame) < 42:
+        return None
+    ethertype = struct.unpack("!H", frame[12:14])[0]
+    if ethertype != 0x0806:
+        return None
+    oper = struct.unpack("!H", frame[20:22])[0]
+    if oper != 2:  # ARP Reply
+        return None
+    sender_mac = ":".join(f"{b:02x}" for b in frame[22:28])
+    sender_ip = socket.inet_ntoa(frame[28:32])
+    if sender_ip in expected_target_ips:
+        return {
+            "ip": sender_ip,
+            "mac": sender_mac,
+            "reason": "Host replied to non-broadcast MAC (FF:FF:FF:FF:FF:FE) ARP probe — likely running in promiscuous packet-sniffing mode.",
+        }
+    return None
+
+
+def detect_promiscuous_hosts(
+    interface: str,
+    src_ip: str,
+    target_ips: list[str],
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Opt-in active promiscuous NIC detector (Linux AF_PACKET, requires CAP_NET_RAW/root)."""
+    if not hasattr(socket, "AF_PACKET"):
+        return {"ok": False, "suspects": [], "error": "Promiscuous ARP probe requires Linux raw AF_PACKET socket."}
+    clean_targets = [ip.strip() for ip in target_ips if ip.strip() and ip.strip() != src_ip][:128]
+    if not clean_targets:
+        return {"ok": True, "suspects": [], "error": ""}
+    try:
+        sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0806))
+        sock.bind((interface, 0))
+        src_mac = sock.getsockname()[4]
+        sock.settimeout(0.2)
+    except PermissionError:
+        return {"ok": False, "suspects": [], "error": f"Permission denied on '{interface}' (requires root or CAP_NET_RAW)."}
+    except Exception as e:
+        return {"ok": False, "suspects": [], "error": str(e)}
+
+    suspects_by_ip: dict[str, dict[str, str]] = {}
+    target_set = set(clean_targets)
+    try:
+        for tip in clean_targets:
+            sock.send(build_promiscuous_arp_probe(src_mac, src_ip, tip))
+        deadline = time.monotonic() + max(0.5, timeout)
+        while time.monotonic() < deadline:
+            try:
+                raw, _ = sock.recvfrom(2048)
+                hit = classify_promiscuous_arp_reply(raw, target_set)
+                if hit:
+                    suspects_by_ip[hit["ip"]] = hit
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+    finally:
+        sock.close()
+    return {"ok": True, "tested_count": len(clean_targets), "suspects": list(suspects_by_ip.values()), "error": ""}

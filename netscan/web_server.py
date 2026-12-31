@@ -103,6 +103,7 @@ class WebAgentState:
         proxmox_url: str = "",
         proxmox_token: str = "",
         mqtt_config: dict[str, Any] | None = None,
+        span_iface: str = "",
     ) -> None:
         self.storage = storage
         self.target_range = target_range
@@ -117,6 +118,7 @@ class WebAgentState:
         self.proxmox_url = (proxmox_url or "").strip()
         self.proxmox_token = (proxmox_token or "").strip()
         self.mqtt_config = dict(mqtt_config) if isinstance(mqtt_config, dict) else None
+        self.span_iface = (span_iface or "").strip()
         self.hypervisor_snapshot: dict[str, Any] = {}
         self.last_mqtt_status: dict[str, Any] = {}
         self.lock = threading.Lock()
@@ -128,6 +130,7 @@ class WebAgentState:
         self.resolved_target = target_range
         self._stop_event = threading.Event()
         self.passive_sensor: PassiveTrafficSensor | None = None
+        self.span_monitor: Any = None
         self.isp_monitor: IspOutageMonitor | None = None
         self.trap_receiver: SyslogAndTrapReceiver | None = None
         self.flow_collector: FlowTopTalkersCollector | None = None
@@ -154,6 +157,19 @@ class WebAgentState:
                 network_label=self.resolved_target,
                 known_hosts=self.hosts,
                 on_event=self._on_passive_event,
+            )
+        if self.span_iface:
+            from .passive_ot import LiveSpanMonitor
+            self.span_monitor = LiveSpanMonitor(
+                interface=self.span_iface,
+                on_event=lambda ev: self.storage.append_custom_timeline_event(
+                    event_type=str(ev.get("type", "SPAN_NEW_VLAN")),
+                    severity=str(ev.get("severity", "low")),
+                    ip=str(ev.get("ip", "")),
+                    name=f"VLAN {ev.get('vlan_id', '')}".strip(),
+                    detail=str(ev.get("detail", "")),
+                    network=self.resolved_target,
+                ),
             )
         if self.enable_isp_monitor:
             self.isp_monitor = IspOutageMonitor(on_transition=self._on_isp_transition)
@@ -382,6 +398,8 @@ class WebAgentState:
     def start_background_loop(self) -> None:
         if self.passive_sensor:
             self.passive_sensor.start()
+        if self.span_monitor:
+            self.span_monitor.start()
         if self.isp_monitor:
             self.isp_monitor.start()
         if self.trap_receiver:
@@ -405,6 +423,8 @@ class WebAgentState:
         self._stop_event.set()
         if self.passive_sensor:
             self.passive_sensor.stop()
+        if self.span_monitor:
+            self.span_monitor.stop()
         if self.isp_monitor:
             self.isp_monitor.stop()
         if self.trap_receiver:
@@ -662,6 +682,16 @@ def create_web_server(
                 self._send_json({"grade": grade, "summary": desc, **hdata})
             elif path == "/api/passive":
                 self._send_json(state.passive_sensor.status_dict() if state.passive_sensor else {"running": False})
+            elif path == "/api/span":
+                self._send_json(state.span_monitor.status_dict() if state.span_monitor else {"running": False, "interface": "", "hosts": [], "vlans": []})
+            elif path == "/api/plugins":
+                from .plugin_sdk import get_plugins_dir, load_plugins
+                plugs = load_plugins()
+                self._send_json({
+                    "plugins_dir": get_plugins_dir(),
+                    "count": len(plugs),
+                    "plugins": [{"id": p.get("id"), "name": p.get("name"), "version": p.get("version", ""), "rules": len(p.get("rules") or [])} for p in plugs],
+                })
             elif path == "/api/isp":
                 self._send_json(state.isp_monitor.status_dict() if state.isp_monitor else {"running": False})
             elif path == "/metrics":

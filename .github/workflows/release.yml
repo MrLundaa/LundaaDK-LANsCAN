@@ -76,6 +76,16 @@ jobs:
       - name: Build Windows 11 Installer (.exe) via PyInstaller + Inno Setup
         run: |
           python packaging/windows/build_windows.py
+      - name: Package Zero-Install Portable USB ZIP (Windows x64)
+        shell: pwsh
+        run: |
+          $ver = (Get-Content VERSION -Raw).Trim()
+          $portableDir = "dist/LANsCAN-Portable-$ver-win64"
+          if (Test-Path "dist/LANsCAN") {
+            Copy-Item -Recurse -Force "dist/LANsCAN" $portableDir
+            Set-Content -Path "$portableDir/lanscan_portable.marker" -Value "LANsCAN Portable USB Mode"
+            Compress-Archive -Path "$portableDir/*" -DestinationPath "dist/LANsCAN-Portable-$ver-win64.zip" -Force
+          }
       - name: Check if SignPath Foundation secrets are configured
         id: check-signpath
         shell: bash
@@ -111,13 +121,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist-signed/LANsCAN-Setup-*.exe
+          path: |
+            dist-signed/LANsCAN-Setup-*.exe
+            dist/LANsCAN-Portable-*-win64.zip
       - name: Upload unsigned Windows installer (SignPath not yet configured)
         if: steps.check-signpath.outputs.enabled != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/LANsCAN-Setup-*.exe
+          path: |
+            dist/LANsCAN-Setup-*.exe
+            dist/LANsCAN-Portable-*-win64.zip
 
   build-macos:
     runs-on: macos-latest
