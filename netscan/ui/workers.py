@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import copy
 import time
 
@@ -11,6 +12,53 @@ from ..engine import NetworkScanner
 from ..models import HostRecord, ScanConfig
 from ..tools import run_ping_diagnostics
 from ..updater import check_latest_release
+
+
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def cleanup_qthread(worker: QThread | None, wait_ms: int = 300) -> None:
+    """Safely detach or join a dialog QThread so closing never aborts Qt6."""
+    if worker is None:
+        return
+    try:
+        running = worker.isRunning()
+    except RuntimeError:
+        return
+    if not running:
+        return
+    for sig_name in ("done", "finished_ping", "finished_scan", "finished_host", "update_checked", "check_failed"):
+        sig = getattr(worker, sig_name, None)
+        if sig is not None:
+            try:
+                sig.disconnect()
+            except Exception:
+                pass
+    worker.quit()
+    if not worker.wait(wait_ms):
+        if worker not in _DETACHED_WORKERS:
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(
+                lambda w=worker: (_DETACHED_WORKERS.remove(w) if w in _DETACHED_WORKERS else None, w.deleteLater())
+            )
+
+
+def wait_detached_workers(timeout_ms: int = 5000) -> None:
+    """Drain detached dialog QThreads before exit so Qt6 never aborts with SIGABRT."""
+    deadline = time.monotonic() + max(0.1, timeout_ms / 1000.0)
+    for w in list(_DETACHED_WORKERS):
+        try:
+            if w.isRunning():
+                rem = max(50, int((deadline - time.monotonic()) * 1000))
+                w.quit()
+                w.wait(rem)
+        except RuntimeError:
+            pass
+        if w in _DETACHED_WORKERS:
+            _DETACHED_WORKERS.remove(w)
+
+
+atexit.register(wait_detached_workers)
 
 
 class FullScanWorker(QThread):

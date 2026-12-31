@@ -19,6 +19,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from netscan import cli
+from tests import isolated_storage
 from netscan.models import HostRecord
 from netscan.passive_ot import (
     OT_SAFE_PORTS,
@@ -278,7 +279,7 @@ To Be Filled By O.E.M.
         try:
             buf = io.StringIO()
             args_pcap = cli.build_arg_parser().parse_args(["--analyze-pcap", pcap_path, "--format", "json"])
-            with redirect_stdout(buf):
+            with isolated_storage(), redirect_stdout(buf):
                 rc = cli.run_cli(args_pcap)
             self.assertEqual(rc, 0)
             out_json = json.loads(buf.getvalue())
@@ -314,43 +315,53 @@ To Be Filled By O.E.M.
 
         # Loopback TCP server test for probe_modbus_device_id
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
-        port_mb = srv.getsockname()[1]
+        try:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port_mb = srv.getsockname()[1]
 
-        def _serve_mb() -> None:
-            conn, _ = srv.accept()
-            with conn:
-                conn.recv(64)
-                conn.sendall(mb_resp)
+            def _serve_mb() -> None:
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.recv(64)
+                        conn.sendall(mb_resp)
+                finally:
+                    srv.close()
+
+            t1 = threading.Thread(target=_serve_mb, daemon=True)
+            t1.start()
+            mb_info = probe_modbus_device_id("127.0.0.1", port=port_mb, timeout=2.0)
+            t1.join(timeout=2.0)
+        finally:
             srv.close()
-
-        t1 = threading.Thread(target=_serve_mb, daemon=True)
-        t1.start()
-        mb_info = probe_modbus_device_id("127.0.0.1", port=port_mb, timeout=2.0)
-        t1.join(timeout=2.0)
         self.assertIsNotNone(mb_info)
         assert mb_info is not None
         self.assertIn("Schneider Electric", mb_info["model"])
 
         # Loopback TCP server test for probe_opcua_endpoint
         srv2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv2.bind(("127.0.0.1", 0))
-        srv2.listen(1)
-        port_ua = srv2.getsockname()[1]
+        try:
+            srv2.bind(("127.0.0.1", 0))
+            srv2.listen(1)
+            port_ua = srv2.getsockname()[1]
 
-        def _serve_ua() -> None:
-            conn, _ = srv2.accept()
-            with conn:
-                hdr = conn.recv(128)
-                if hdr.startswith(b"HELF"):
-                    conn.sendall(b"ACKF" + struct.pack("<IIIIII", 28, 0, 65535, 65535, 0, 0))
+            def _serve_ua() -> None:
+                try:
+                    conn, _ = srv2.accept()
+                    with conn:
+                        hdr = conn.recv(128)
+                        if hdr.startswith(b"HELF"):
+                            conn.sendall(b"ACKF" + struct.pack("<IIIIII", 28, 0, 65535, 65535, 0, 0))
+                finally:
+                    srv2.close()
+
+            t2 = threading.Thread(target=_serve_ua, daemon=True)
+            t2.start()
+            ua_info = probe_opcua_endpoint("127.0.0.1", port=port_ua, timeout=2.0)
+            t2.join(timeout=2.0)
+        finally:
             srv2.close()
-
-        t2 = threading.Thread(target=_serve_ua, daemon=True)
-        t2.start()
-        ua_info = probe_opcua_endpoint("127.0.0.1", port=port_ua, timeout=2.0)
-        t2.join(timeout=2.0)
         self.assertIsNotNone(ua_info)
         assert ua_info is not None
         self.assertEqual(ua_info["type"], "OPC UA Industrial Server")

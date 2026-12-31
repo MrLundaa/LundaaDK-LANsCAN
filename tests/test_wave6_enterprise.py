@@ -158,7 +158,9 @@ class TestWave6Enterprise(unittest.TestCase):
         self.assertEqual(len(evaluate_watchdog_alerts([h_new], base, now_dt=now_dt)), 1)
 
     def test_scheduled_report_generation_and_web_metrics_endpoint(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
+        from tests import isolated_storage
+
+        with isolated_storage() as td:
             hosts = [HostRecord(ip="10.10.0.1", best_name="gateway", category="router_gw")]
             files = generate_scheduled_report_files(hosts, target_range="10.10.0.1-254", gateway_ip="10.10.0.1", output_dir=td)
             self.assertTrue(os.path.exists(files["html_path"]))
@@ -214,24 +216,20 @@ class TestWave6Enterprise(unittest.TestCase):
 
     def test_wave6_ui_dialog_imports_cleanly(self) -> None:
         # Test Topology overrides persistence + User Manual loader even without PySide6
-        import netscan.storage as st_mod
-        with tempfile.TemporaryDirectory() as td:
-            orig = st_mod.SETTINGS_PATH
-            st_mod.SETTINGS_PATH = os.path.join(td, "settings.json")
-            try:
-                st = StorageManager()
-                st.save_topology_overrides(
-                    "10.10.0.1-254@10.10.0.1",
-                    {
-                        "links": {"10.10.0.50": {"parent_ip": "10.10.0.2", "link_type": "wifi", "port_label": "AP-1"}},
-                        "positions": {"10.10.0.50": [120.5, 340.0]},
-                    },
-                )
-                reloaded = StorageManager().get_topology_overrides("10.10.0.1-254@10.10.0.1")
-                self.assertEqual(reloaded["links"]["10.10.0.50"]["link_type"], "wifi")
-                self.assertEqual(reloaded["positions"]["10.10.0.50"], [120.5, 340.0])
-            finally:
-                st_mod.SETTINGS_PATH = orig
+        from tests import isolated_storage
+
+        with isolated_storage():
+            st = StorageManager()
+            st.save_topology_overrides(
+                "10.10.0.1-254@10.10.0.1",
+                {
+                    "links": {"10.10.0.50": {"parent_ip": "10.10.0.2", "link_type": "wifi", "port_label": "AP-1"}},
+                    "positions": {"10.10.0.50": [120.5, 340.0]},
+                },
+            )
+            reloaded = StorageManager().get_topology_overrides("10.10.0.1-254@10.10.0.1")
+            self.assertEqual(reloaded["links"]["10.10.0.50"]["link_type"], "wifi")
+            self.assertEqual(reloaded["positions"]["10.10.0.50"], [120.5, 340.0])
 
         try:
             import PySide6  # noqa: F401

@@ -161,54 +161,47 @@ class TestWave9V17(unittest.TestCase):
         self.assertIn("10.10.0.158", sensor.ip_conflicts)
 
         # 2) Persistent Per-IP Lease History & 24h Conflict Detection in StorageManager
-        with tempfile.TemporaryDirectory() as td:
-            import netscan.storage as st_mod
-            orig_ip = st_mod.IP_HISTORY_PATH
-            orig_set = st_mod.SETTINGS_PATH
-            st_mod.IP_HISTORY_PATH = os.path.join(td, "ip_history.json")
-            st_mod.SETTINGS_PATH = os.path.join(td, "settings.json")
+        from tests import isolated_storage
+
+        with isolated_storage():
+            st = StorageManager()
+            c1 = st.record_ip_history([HostRecord(ip="10.10.0.158", mac="aa:bb:cc:dd:ee:01", best_name="Device-A", vendor="Apple")])
+            self.assertEqual(len(c1), 0)
+            c2 = st.record_ip_history([HostRecord(ip="10.10.0.158", mac="aa:bb:cc:dd:ee:02", best_name="Device-B", vendor="Intel")])
+            self.assertEqual(len(c2), 1)
+            self.assertEqual(c2[0]["ip"], "10.10.0.158")
+
+            hist = st.get_ip_history("10.10.0.158")
+            self.assertEqual(len(hist), 2)
+            confs = st.detect_ip_conflicts(24)
+            self.assertEqual(len(confs), 1)
+
+            # Web Hub endpoints + MCP tools
+            agent = WebAgentState(storage=st, target_range="10.10.0.1-10.10.0.254", interval_sec=0)
+            httpd = create_web_server(agent, host="127.0.0.1", port=0)
+            wport = httpd.server_address[1]
+            wt = threading.Thread(target=httpd.serve_forever, daemon=True)
+            wt.start()
             try:
-                st = StorageManager()
-                c1 = st.record_ip_history([HostRecord(ip="10.10.0.158", mac="aa:bb:cc:dd:ee:01", best_name="Device-A", vendor="Apple")])
-                self.assertEqual(len(c1), 0)
-                c2 = st.record_ip_history([HostRecord(ip="10.10.0.158", mac="aa:bb:cc:dd:ee:02", best_name="Device-B", vendor="Intel")])
-                self.assertEqual(len(c2), 1)
-                self.assertEqual(c2[0]["ip"], "10.10.0.158")
-
-                hist = st.get_ip_history("10.10.0.158")
-                self.assertEqual(len(hist), 2)
-                confs = st.detect_ip_conflicts(24)
-                self.assertEqual(len(confs), 1)
-
-                # Web Hub endpoints + MCP tools
-                agent = WebAgentState(storage=st, target_range="10.10.0.1-10.10.0.254", interval_sec=0)
-                httpd = create_web_server(agent, host="127.0.0.1", port=0)
-                wport = httpd.server_address[1]
-                wt = threading.Thread(target=httpd.serve_forever, daemon=True)
-                wt.start()
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{wport}/api/ip-history?ip=10.10.0.158", timeout=3) as r:
-                        d = json.loads(r.read().decode("utf-8"))
-                        self.assertEqual(len(d["history"]), 2)
-                    with urllib.request.urlopen(f"http://127.0.0.1:{wport}/api/ip-conflicts", timeout=3) as r:
-                        cd = json.loads(r.read().decode("utf-8"))
-                        self.assertEqual(len(cd), 1)
-                    with urllib.request.urlopen(f"http://127.0.0.1:{wport}/api/cve-pack", timeout=3) as r:
-                        kp = json.loads(r.read().decode("utf-8"))
-                        self.assertGreaterEqual(kp["kev_count"], 7)
-                finally:
-                    httpd.shutdown()
-                    httpd.server_close()
-
-                m1 = handle_mcp_request(
-                    {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "get_ip_history", "arguments": {"ip": "10.10.0.158"}}},
-                    storage=st,
-                )
-                self.assertFalse(m1["result"]["isError"])
-                self.assertIn("Device-A", m1["result"]["content"][0]["text"])
+                with urllib.request.urlopen(f"http://127.0.0.1:{wport}/api/ip-history?ip=10.10.0.158", timeout=3) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(len(d["history"]), 2)
+                with urllib.request.urlopen(f"http://127.0.0.1:{wport}/api/ip-conflicts", timeout=3) as r:
+                    cd = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(len(cd), 1)
+                with urllib.request.urlopen(f"http://127.0.0.1:{wport}/api/cve-pack", timeout=3) as r:
+                    kp = json.loads(r.read().decode("utf-8"))
+                    self.assertGreaterEqual(kp["kev_count"], 7)
             finally:
-                st_mod.IP_HISTORY_PATH = orig_ip
-                st_mod.SETTINGS_PATH = orig_set
+                httpd.shutdown()
+                httpd.server_close()
+
+            m1 = handle_mcp_request(
+                {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "get_ip_history", "arguments": {"ip": "10.10.0.158"}}},
+                storage=st,
+            )
+            self.assertFalse(m1["result"]["isError"])
+            self.assertIn("Device-A", m1["result"]["content"][0]["text"])
 
     def test_ble_tracker_and_covert_camera_classifier_and_cli_flags(self) -> None:
         raw = (
@@ -252,7 +245,7 @@ class TestWave9V17(unittest.TestCase):
                 cico = get_category_icon(cat)
                 self.assertFalse(cico.isNull(), msg=f"Category icon {cat} was null")
         except ImportError:
-            pass
+            self.skipTest("PySide6 not installed")
 
 
 if __name__ == "__main__":

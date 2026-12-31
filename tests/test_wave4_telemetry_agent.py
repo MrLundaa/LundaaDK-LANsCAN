@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import tempfile
 import unittest
 import urllib.request
 
@@ -112,53 +111,56 @@ class TestWave4TelemetryAndAgent(unittest.TestCase):
             srv.stop()
 
     def test_mcp_server_and_web_dashboard_rest_api(self) -> None:
-        st = StorageManager()
-        init_r = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, storage=st)
-        self.assertEqual(init_r["result"]["protocolVersion"], "2024-11-05")
+        from tests import isolated_storage
 
-        tools_r = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, storage=st)
-        names = [t["name"] for t in tools_r["result"]["tools"]]
-        self.assertIn("list_hosts", names)
-        self.assertIn("calculate_subnet", names)
+        with isolated_storage():
+            st = StorageManager()
+            init_r = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, storage=st)
+            self.assertEqual(init_r["result"]["protocolVersion"], "2024-11-05")
 
-        calc_r = handle_mcp_request(
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "calculate_subnet", "arguments": {"cidr": "10.10.0.0/24"}}},
-            storage=st,
-        )
-        self.assertFalse(calc_r["result"]["isError"])
-        self.assertIn("10.10.0.255", calc_r["result"]["content"][0]["text"])
+            tools_r = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, storage=st)
+            names = [t["name"] for t in tools_r["result"]["tools"]]
+            self.assertIn("list_hosts", names)
+            self.assertIn("calculate_subnet", names)
 
-        # CLI flags recognized
-        p = build_arg_parser()
-        self.assertTrue(has_cli_action(p.parse_args(["--web", "--port", "8765"])))
-        self.assertTrue(has_cli_action(p.parse_args(["--mcp"])))
-        self.assertTrue(has_cli_action(p.parse_args(["--speedtest-server"])))
+            calc_r = handle_mcp_request(
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "calculate_subnet", "arguments": {"cidr": "10.10.0.0/24"}}},
+                storage=st,
+            )
+            self.assertFalse(calc_r["result"]["isError"])
+            self.assertIn("10.10.0.255", calc_r["result"]["content"][0]["text"])
 
-        # Web Dashboard server + Bearer token enforcement on loopback
-        agent = WebAgentState(st, target_range="10.10.0.0/24", interval_sec=0, auth_token="secret123")
-        agent.hosts = [HostRecord(ip="10.10.0.1", best_name="Core-GW", category="router_gw")]
-        httpd = create_web_server(agent, host="127.0.0.1", port=0)
-        port = httpd.server_address[1]
-        import threading
-        t = threading.Thread(target=httpd.serve_forever, daemon=True)
-        t.start()
-        try:
-            # Unauthorized without token
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2.0)
-            self.assertEqual(ctx.exception.code, 401)
-            ctx.exception.close()
+            # CLI flags recognized
+            p = build_arg_parser()
+            self.assertTrue(has_cli_action(p.parse_args(["--web", "--port", "8765"])))
+            self.assertTrue(has_cli_action(p.parse_args(["--mcp"])))
+            self.assertTrue(has_cli_action(p.parse_args(["--speedtest-server"])))
 
-            # Authorized with ?token=
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status?token=secret123", timeout=2.0) as r:
-                body = json.loads(r.read().decode("utf-8"))
-            self.assertEqual(body["host_count"], 1)
+            # Web Dashboard server + Bearer token enforcement on loopback
+            agent = WebAgentState(st, target_range="10.10.0.0/24", interval_sec=0, auth_token="secret123")
+            agent.hosts = [HostRecord(ip="10.10.0.1", best_name="Core-GW", category="router_gw")]
+            httpd = create_web_server(agent, host="127.0.0.1", port=0)
+            port = httpd.server_address[1]
+            import threading
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                # Unauthorized without token
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2.0)
+                self.assertEqual(ctx.exception.code, 401)
+                ctx.exception.close()
 
-            html_page = build_web_dashboard_html(agent)
-            self.assertIn("Core-GW", html_page)
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
+                # Authorized with ?token=
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status?token=secret123", timeout=2.0) as r:
+                    body = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(body["host_count"], 1)
+
+                html_page = build_web_dashboard_html(agent)
+                self.assertIn("Core-GW", html_page)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
     def test_wave4_ui_dialogs_import_cleanly(self) -> None:
         if importlib.util.find_spec("PySide6") is None:

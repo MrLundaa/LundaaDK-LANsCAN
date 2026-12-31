@@ -20,23 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..wifi_analyzer import scan_wifi_neighbors
-
-
-_DETACHED_WORKERS: list[QThread] = []
-
-
-def _cleanup_qthread(worker: QThread | None) -> None:
-    if worker is not None and worker.isRunning():
-        try:
-            worker.done.disconnect()  # type: ignore[attr-defined]
-        except Exception:
-            pass
-        worker.quit()
-        if not worker.wait(300):
-            _DETACHED_WORKERS.append(worker)
-            worker.finished.connect(
-                lambda w=worker: (_DETACHED_WORKERS.remove(w) if w in _DETACHED_WORKERS else None, w.deleteLater())
-            )
+from .workers import cleanup_qthread as _cleanup_qthread
 
 
 class _WifiScanWorker(QThread):

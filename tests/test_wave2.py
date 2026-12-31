@@ -163,7 +163,7 @@ class TestWave2AndSysadminFeatures(unittest.TestCase):
             "netscan.ui.health_dashboard",
             "netscan.ui.host_detail",
         ):
-            importlib.import_module(mod)
+            self.assertIsNotNone(importlib.import_module(mod))
 
 
 if __name__ == "__main__":

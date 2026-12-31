@@ -45,6 +45,8 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
             HostRecord(ip="10.10.0.10", best_name="win10-box", os_guess="Windows 10 Build 19045", category="workstation"),
         ]
 
+        from unittest.mock import patch
+        from netscan.ui import wifi_dialog
         from netscan.ui.colors_dialog import ColorsDialog
         from netscan.ui.enterprise_dialog import EnterpriseMonitorDialog
         from netscan.ui.heatmap_dialog import WifiHeatmapDialog
@@ -57,26 +59,34 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
         from netscan.ui.toolbox_dialog import ToolboxDialog
         from netscan.ui.topology_dialog import TopologyDialog
         from netscan.ui.wifi_dialog import WifiAnalyzerDialog
+        from netscan.ui.workers import wait_detached_workers
 
         cat_colors = st.get_colors().get("categories", {})
-        dialogs = [
-            ColorsDialog(st.get_colors(), "subtle", 32, None, custom_categories=[]),
-            EnterpriseMonitorDialog(hosts, st),
-            WifiHeatmapDialog(),
-            HistoryDialog(st, ""),
-            IpamDialog(hosts, "10.10.0.0/24", storage=st),
-            UserManualDialog(),
-            SpyCheckDialog(hosts),
-            SwitchPanelDialog(hosts),
-            TimelineDialog(st, "10.10.0.0/24"),
-            ToolboxDialog(hosts=hosts, gateway_ip="10.10.0.1", dns_servers=["10.10.0.1"], target_cidr="10.10.0.0/24"),
-            TopologyDialog(hosts=hosts, gateway_ip="10.10.0.1", category_colors=cat_colors, storage=st, target_range="10.10.0.0/24"),
-            WifiAnalyzerDialog(),
-        ]
-        for dlg in dialogs:
-            dlg.close()
-            dlg.deleteLater()
-        app.processEvents()
+        with patch.object(
+            wifi_dialog,
+            "scan_wifi_neighbors",
+            return_value={"aps": [], "alerts": [], "count_24": 0, "count_5": 0, "count_6": 0, "best_channel_24": 1, "best_channel_5": 36},
+        ):
+            dialogs = [
+                ColorsDialog(st.get_colors(), "subtle", 32, None, custom_categories=[]),
+                EnterpriseMonitorDialog(hosts, st),
+                WifiHeatmapDialog(),
+                HistoryDialog(st, ""),
+                IpamDialog(hosts, "10.10.0.0/24", storage=st),
+                UserManualDialog(),
+                SpyCheckDialog(hosts),
+                SwitchPanelDialog(hosts),
+                TimelineDialog(st, "10.10.0.0/24"),
+                ToolboxDialog(hosts=hosts, gateway_ip="10.10.0.1", dns_servers=["10.10.0.1"], target_cidr="10.10.0.0/24"),
+                TopologyDialog(hosts=hosts, gateway_ip="10.10.0.1", category_colors=cat_colors, storage=st, target_range="10.10.0.0/24"),
+                WifiAnalyzerDialog(),
+            ]
+            for dlg in dialogs:
+                dlg.done(0)
+                dlg.close()
+                dlg.deleteLater()
+            app.processEvents()
+            wait_detached_workers(3000)
 
         # Verify every Desktop manual sidebar anchor resolves in docs/USER_MANUAL.md
         md = load_user_manual_markdown()
@@ -356,7 +366,7 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
             from PySide6.QtWidgets import QApplication, QPushButton
             from netscan.ui.main_window import MainWindow
         except ImportError:
-            return
+            self.skipTest("PySide6 not installed")
         app = QApplication.instance() or QApplication([])
         win = MainWindow()
         try:

@@ -121,18 +121,15 @@ class TestWave7V15(unittest.TestCase):
             self.assertIn("<svg", html_sheet)
 
             # Storage persistence for watched services & DCIM metadata
-            import netscan.storage as st_mod
-            orig = st_mod.SETTINGS_PATH
-            st_mod.SETTINGS_PATH = os.path.join(td, "settings.json")
-            try:
+            from tests import isolated_storage
+
+            with isolated_storage():
                 st = StorageManager()
                 st.save_watched_services([{"name": "Proxmox", "target": "https://10.10.0.10:8006"}])
                 st.save_host_asset_metadata("74:ac:b9:11:22:33", meta["74:ac:b9:11:22:33"])
                 st2 = StorageManager()
                 self.assertEqual(len(st2.get_watched_services()), 1)
                 self.assertEqual(st2.get_asset_metadata_map()["74:ac:b9:11:22:33"]["rack_u"], "U1")
-            finally:
-                st_mod.SETTINGS_PATH = orig
 
 
 if __name__ == "__main__":

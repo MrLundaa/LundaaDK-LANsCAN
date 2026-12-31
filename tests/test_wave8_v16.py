@@ -34,7 +34,6 @@ from netscan.ha_mqtt import (
 )
 from netscan.hypervisor_sync import (
     apply_hypervisor_to_hosts,
-    evaluate_hypervisor_health,
     normalize_pve_token,
     parse_proxmox_resources,
     parse_pve_net_config,
@@ -232,45 +231,41 @@ class TestWave8V16(unittest.TestCase):
         self.assertEqual(args.mqtt_host, "10.10.0.218")
         self.assertEqual(args.export_diagram, "topo.drawio")
 
-        with tempfile.TemporaryDirectory() as td:
-            import netscan.storage as st_mod
-            orig = st_mod.SETTINGS_PATH
-            st_mod.SETTINGS_PATH = os.path.join(td, "settings.json")
-            try:
-                st = StorageManager()
-                agent = WebAgentState(storage=st, target_range="10.10.0.1-10.10.0.254", interval_sec=0)
-                agent.hosts = [
-                    HostRecord(ip="10.10.0.1", best_name="GW", category="router_gw"),
-                    HostRecord(ip="10.10.0.200", best_name="Proxmox", category="server"),
-                ]
-                httpd = create_web_server(agent, host="127.0.0.1", port=0)
-                port = httpd.server_address[1]
-                t = threading.Thread(target=httpd.serve_forever, daemon=True)
-                t.start()
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/pair-info", timeout=3) as r:
-                        pinfo = json.loads(r.read().decode("utf-8"))
-                        self.assertEqual(pinfo["host_count"], 2)
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/topology.drawio", timeout=3) as r:
-                        self.assertIn("<mxfile", r.read().decode("utf-8"))
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/topology.mmd", timeout=3) as r:
-                        self.assertIn("flowchart TD", r.read().decode("utf-8"))
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/topology.vsdx", timeout=3) as r:
-                        raw_vsdx = r.read()
-                        self.assertTrue(zipfile.is_zipfile(io.BytesIO(raw_vsdx)))
-                finally:
-                    httpd.shutdown()
-                    httpd.server_close()
+        from tests import isolated_storage
 
-                # MCP export_topology_mermaid tool
-                mresp = handle_mcp_request(
-                    {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "export_topology_mermaid", "arguments": {}}},
-                    storage=st,
-                )
-                self.assertIsNotNone(mresp)
-                self.assertFalse(mresp["result"]["isError"])
+        with isolated_storage():
+            st = StorageManager()
+            agent = WebAgentState(storage=st, target_range="10.10.0.1-10.10.0.254", interval_sec=0)
+            agent.hosts = [
+                HostRecord(ip="10.10.0.1", best_name="GW", category="router_gw"),
+                HostRecord(ip="10.10.0.200", best_name="Proxmox", category="server"),
+            ]
+            httpd = create_web_server(agent, host="127.0.0.1", port=0)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/pair-info", timeout=3) as r:
+                    pinfo = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(pinfo["host_count"], 2)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/topology.drawio", timeout=3) as r:
+                    self.assertIn("<mxfile", r.read().decode("utf-8"))
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/topology.mmd", timeout=3) as r:
+                    self.assertIn("flowchart TD", r.read().decode("utf-8"))
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/topology.vsdx", timeout=3) as r:
+                    raw_vsdx = r.read()
+                    self.assertTrue(zipfile.is_zipfile(io.BytesIO(raw_vsdx)))
             finally:
-                st_mod.SETTINGS_PATH = orig
+                httpd.shutdown()
+                httpd.server_close()
+
+            # MCP export_topology_mermaid tool
+            mresp = handle_mcp_request(
+                {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "export_topology_mermaid", "arguments": {}}},
+                storage=st,
+            )
+            self.assertIsNotNone(mresp)
+            self.assertFalse(mresp["result"]["isError"])
 
 
 if __name__ == "__main__":

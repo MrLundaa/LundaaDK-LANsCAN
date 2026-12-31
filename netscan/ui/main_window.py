@@ -59,7 +59,6 @@ from ..watchdog import evaluate_watchdog_alerts, send_webhook_alert
 from .color_utils import (
     AccentIPDelegate,
     CategoryPillDelegate,
-    DiscoveryBadgesDelegate,
     RiskBadgeDelegate,
     StatusBadgeDelegate,
     contrast_text,
@@ -81,7 +80,7 @@ from .enterprise_dialog import EnterpriseMonitorDialog
 from .heatmap_dialog import WifiHeatmapDialog
 from .manual_dialog import UserManualDialog
 from .wifi_dialog import WifiAnalyzerDialog
-from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker
+from .workers import DeepScanWorker, FullScanWorker, PingWorker, SecurityAuditWorker, UpdateCheckWorker, wait_detached_workers
 
 
 COLUMNS = [
@@ -351,10 +350,16 @@ class MainWindow(QMainWindow):
         self._populate_interfaces()
         self._load_initial_snapshot()
         self._refresh_all_views()
+        self._disclaimer_timer = QTimer(self)
+        self._disclaimer_timer.setSingleShot(True)
+        self._disclaimer_timer.timeout.connect(self._show_authorized_use_disclaimer)
+        self._startup_update_timer = QTimer(self)
+        self._startup_update_timer.setSingleShot(True)
+        self._startup_update_timer.timeout.connect(lambda: self._start_update_check(manual=False))
         if int(self.storage.settings.get("disclaimer_accepted_version", 0) or 0) < 1:
-            QTimer.singleShot(150, self._show_authorized_use_disclaimer)
+            self._disclaimer_timer.start(150)
         if self.storage.settings.get("check_updates_on_startup", True):
-            QTimer.singleShot(2000, lambda: self._start_update_check(manual=False))
+            self._startup_update_timer.start(2000)
             self._update_periodic_timer.start(4 * 60 * 60 * 1000)  # Re-check every 4 hours while running
 
     def _build_ui(self) -> None:
@@ -976,6 +981,8 @@ class MainWindow(QMainWindow):
 
     def _show_authorized_use_disclaimer(self) -> None:
         """One-time first-launch Authorized Use & Defensive Ethics acknowledgment."""
+        if not self.isVisible():
+            return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowTitle(f"{__app_name__} — Authorized Use Notice")
@@ -998,7 +1005,11 @@ class MainWindow(QMainWindow):
         decline_btn = box.addButton("Decline && Exit", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(agree_btn)
         box.exec()
-        if box.clickedButton() == agree_btn:
+        try:
+            clicked = box.clickedButton()
+        except RuntimeError:
+            return
+        if clicked == agree_btn:
             self.storage.settings["disclaimer_accepted_version"] = 1
             self.storage.save_settings()
         else:
@@ -2549,6 +2560,8 @@ class MainWindow(QMainWindow):
         self.status_left.setText("   •   ".join(parts))
 
     def closeEvent(self, event) -> None:
+        self._disclaimer_timer.stop()
+        self._startup_update_timer.stop()
         self._watch_timer.stop()
         self._update_periodic_timer.stop()
         if getattr(self, "_passive_sensor", None):
@@ -2565,4 +2578,5 @@ class MainWindow(QMainWindow):
                 else:
                     w.quit()
                 w.wait(2000)
+        wait_detached_workers(2500)
         super().closeEvent(event)

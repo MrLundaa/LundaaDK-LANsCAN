@@ -7,8 +7,6 @@ Shadow-AI Security Advisory, and DKIM/SMTP Mail Diagnostics.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import threading
 import unittest
 import urllib.request
@@ -212,50 +210,43 @@ On
         self.assertTrue(any(f.get("category") == "Shadow AI" for f in h.security_findings))
 
     def test_multisite_sync_hub_api_and_mcp_list_sites(self) -> None:
-        import netscan.storage as st_mod
-        with tempfile.TemporaryDirectory() as td:
-            orig_sites = st_mod.SITES_PATH
-            orig_tl = st_mod.TIMELINE_PATH
-            st_mod.SITES_PATH = os.path.join(td, "remote_sites.json")
-            st_mod.TIMELINE_PATH = os.path.join(td, "timeline.json")
-            try:
-                storage = StorageManager()
-                agent = WebAgentState(storage=storage, target_range="10.10.0.1-254", interval_sec=0, auth_token="syncsecret")
-                srv = create_web_server(agent, host="127.0.0.1", port=0)
-                port = srv.server_address[1]
-                t = threading.Thread(target=srv.serve_forever, daemon=True)
-                t.start()
-                try:
-                    ok, _ = push_sync_snapshot(
-                        f"http://127.0.0.1:{port}",
-                        site_name="Branch-VLAN20",
-                        target="10.20.0.0/24",
-                        gateway="10.20.0.1",
-                        hosts=[HostRecord(ip="10.20.0.10", best_name="branch-nas")],
-                        auth_token="syncsecret",
-                    )
-                    self.assertTrue(ok)
-                    req = urllib.request.Request(
-                        f"http://127.0.0.1:{port}/api/nodes",
-                        headers={"Authorization": "Bearer syncsecret"},
-                    )
-                    with urllib.request.urlopen(req, timeout=3) as resp:
-                        nodes = json.loads(resp.read().decode("utf-8"))
-                    self.assertEqual(len(nodes), 1)
-                    self.assertEqual(nodes[0]["site_name"], "Branch-VLAN20")
+        from tests import isolated_storage
 
-                    mcp_resp = handle_mcp_request(
-                        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "list_remote_sites", "arguments": {}}},
-                        storage=storage,
-                    )
-                    self.assertIsNotNone(mcp_resp)
-                    self.assertIn("Branch-VLAN20", mcp_resp["result"]["content"][0]["text"])
-                finally:
-                    srv.shutdown()
-                    srv.server_close()
+        with isolated_storage():
+            storage = StorageManager()
+            agent = WebAgentState(storage=storage, target_range="10.10.0.1-254", interval_sec=0, auth_token="syncsecret")
+            srv = create_web_server(agent, host="127.0.0.1", port=0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                ok, _ = push_sync_snapshot(
+                    f"http://127.0.0.1:{port}",
+                    site_name="Branch-VLAN20",
+                    target="10.20.0.0/24",
+                    gateway="10.20.0.1",
+                    hosts=[HostRecord(ip="10.20.0.10", best_name="branch-nas")],
+                    auth_token="syncsecret",
+                )
+                self.assertTrue(ok)
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/nodes",
+                    headers={"Authorization": "Bearer syncsecret"},
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    nodes = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(nodes), 1)
+                self.assertEqual(nodes[0]["site_name"], "Branch-VLAN20")
+
+                mcp_resp = handle_mcp_request(
+                    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "list_remote_sites", "arguments": {}}},
+                    storage=storage,
+                )
+                self.assertIsNotNone(mcp_resp)
+                self.assertIn("Branch-VLAN20", mcp_resp["result"]["content"][0]["text"])
             finally:
-                st_mod.SITES_PATH = orig_sites
-                st_mod.TIMELINE_PATH = orig_tl
+                srv.shutdown()
+                srv.server_close()
 
     def test_wave5_ui_dialogs_import_cleanly(self) -> None:
         try:
