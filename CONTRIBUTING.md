@@ -26,6 +26,7 @@ cd LundaaDK-LANsCAN
    ./scripts/build_deb.sh
    ```
 5. **Licensing:** All contributions must be original work compatible with **GNU GPL v3.0 or later** (`GPL-3.0-or-later`). Do not copy copyrighted databases, logos, or third-party code.
+6. **Android Google Play Readiness:** All Android changes (including work done in Android Studio) **must** keep Google Play compliance intact — see [`android/GOOGLE_PLAY_COMPLIANCE.md`](android/GOOGLE_PLAY_COMPLIANCE.md) (automatically verified on every commit by GitHub Actions CI).
 
 ## Versioning (Maintainers)
 

@@ -90,6 +90,41 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Enforce Google Play Compliance Guardrails
+        run: |
+          python3 - <<'EOF'
+          import os, re
+
+          gradle = open("android/app/build.gradle.kts", encoding="utf-8").read()
+          m_target = re.search(r"targetSdk\s*=\s*(\d+)", gradle)
+          m_compile = re.search(r"compileSdk\s*=\s*(\d+)", gradle)
+          assert m_target and int(m_target.group(1)) >= 36, f"targetSdk must be >= 36 for Google Play (found {m_target})"
+          assert m_compile and int(m_compile.group(1)) >= 36, f"compileSdk must be >= 36 for Google Play (found {m_compile})"
+
+          # Ensure Play flavor disables external donations & self-update
+          play_block = gradle.split('create("play")', 1)[1]
+          assert 'ALLOW_EXTERNAL_DONATION", "false"' in play_block, "Play flavor must disable ALLOW_EXTERNAL_DONATION"
+          assert 'ALLOW_SELF_UPDATE", "false"' in play_block, "Play flavor must disable ALLOW_SELF_UPDATE"
+
+          # Ensure backup exclusion rules & monochrome icon stay wired
+          manifest = open("android/app/src/main/AndroidManifest.xml", encoding="utf-8").read()
+          assert 'android:dataExtractionRules="@xml/data_extraction_rules"' in manifest
+          assert 'android:fullBackupContent="@xml/backup_rules"' in manifest
+          launcher = open("android/app/src/main/res/mipmap-anydpi/ic_launcher.xml", encoding="utf-8").read()
+          assert "<monochrome" in launcher, "Adaptive icon must include <monochrome> for Android 13+"
+
+          # Guard against regressions to empty TrustAllX509TrustManager or unconditional HostnameVerifier
+          for root, _, files in os.walk("android/app/src/main/java"):
+              for fn in files:
+                  if not fn.endswith((".kt", ".java")):
+                      continue
+                  p = os.path.join(root, fn)
+                  txt = open(p, encoding="utf-8").read()
+                  assert not re.search(r"checkServerTrusted\([^)]*\)\s*\{\s*\}", txt), f"Empty checkServerTrusted() in {p}"
+                  assert not re.search(r"setHostnameVerifier\s*\{\s*[^}]*->\s*true\s*\}", txt), f"Unconditional HostnameVerifier in {p}"
+
+          print("Google Play compliance guardrails PASSED!")
+          EOF
       - name: Run Android unit tests & compile FOSS & Play flavors
         working-directory: android
         run: ./gradlew testFossDebugUnitTest testPlayDebugUnitTest assembleFossDebug assemblePlayDebug --no-daemon

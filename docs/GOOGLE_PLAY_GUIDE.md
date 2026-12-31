@@ -1,5 +1,7 @@
 # Publishing & Updating LANsCAN on Google Play (and SignPath Windows Signing)
 
+> **Developer Guardrail:** Before making any Android changes (including in Android Studio), see [`android/GOOGLE_PLAY_COMPLIANCE.md`](../android/GOOGLE_PLAY_COMPLIANCE.md) for the mandatory Google Play compliance checklist enforced automatically in CI.
+
 This guide walks you through **every step** from initial setup to publishing **LANsCAN** (`io.github.mrlundaa.lanscan`) on the Google Play Store, pushing future updates, and activating free Windows EV signing via **SignPath Foundation**.
 
 ---

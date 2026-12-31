@@ -1059,4 +1059,22 @@ class LanScanUnitTests {
         assertNotNull(LanTlsHelper.createLanProbeSslContext("example.com"))
         assertNotNull(LanTlsHelper.createLanHostnameVerifier("192.168.1.1"))
     }
+
+    @Test
+    fun googlePlayComplianceGuardrails_mustNeverRegress() {
+        // Permanent Play Store flavor guardrails: Play builds must NEVER enable external donations or self-updates
+        if (BuildConfig.FLAVOR == "play") {
+            assertFalse("Play flavor must disable external donation links", BuildConfig.ALLOW_EXTERNAL_DONATION)
+            assertFalse("Play flavor must disable in-app APK self-updates", BuildConfig.ALLOW_SELF_UPDATE)
+        } else if (BuildConfig.FLAVOR == "foss") {
+            assertTrue("FOSS flavor should allow external donation links", BuildConfig.ALLOW_EXTERNAL_DONATION)
+            assertTrue("FOSS flavor should allow FOSS GitHub update checks", BuildConfig.ALLOW_SELF_UPDATE)
+        }
+        // Raw printer spooler ports must stay excluded across all flavors
+        for (pp in listOf(515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107)) {
+            assertFalse("Raw printer port $pp must never be scanned", pp in LanScanner.CURATED_PORTS)
+            assertFalse("Raw printer port $pp must never be in OT-Safe ports", pp in LanScanner.OT_SAFE_PORTS)
+            assertFalse("Raw printer port $pp must never be in SpyCheck ports", pp in SpyCheck.SPYCAM_PORTS)
+        }
+    }
 }
