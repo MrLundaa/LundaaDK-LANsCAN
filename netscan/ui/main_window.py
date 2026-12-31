@@ -69,7 +69,7 @@ from .colors_dialog import ColorsDialog
 from .health_dashboard import HealthDashboardWidget
 from .history_dialog import HistoryDialog
 from .host_detail import FlowLayout, HostDetailPanel
-from .icons import get_action_icon, get_category_icon
+from .icons import get_action_icon, get_brand_logo_pixmap, get_category_icon
 from .ipam_dialog import IpamDialog
 from .spy_check_dialog import SpyCheckDialog
 from .switch_panel_dialog import SwitchPanelDialog
@@ -391,19 +391,34 @@ class MainWindow(QMainWindow):
         nav_bar.setContentsMargins(0, 0, 0, 0)
         nav_bar.setSpacing(6)
 
+        brand_box = QHBoxLayout()
+        brand_box.setContentsMargins(0, 0, 0, 0)
+        brand_box.setSpacing(10)
+
         self.brand_emblem = QLabel()
         self.brand_emblem.setStyleSheet("background: transparent;")
-        self.brand_emblem.setPixmap(get_action_icon("radar", "#38bdf8", 22).pixmap(22, 22))
-        self.brand_emblem.setToolTip(f"{__app_name__} v{__version__}")
-        nav_bar.addWidget(self.brand_emblem)
+        self.brand_emblem.setFixedSize(44, 44)
+        self.brand_emblem.setPixmap(get_brand_logo_pixmap(44, light=False))
+        self.brand_emblem.setToolTip(f"{__app_name__} v{__version__} — Network Discovery & Security Suite")
+        brand_box.addWidget(self.brand_emblem, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        brand_title = QLabel(__app_name__)
-        brand_title.setObjectName("brandTitle")
-        nav_bar.addWidget(brand_title)
+        brand_text_col = QVBoxLayout()
+        brand_text_col.setContentsMargins(0, 0, 0, 0)
+        brand_text_col.setSpacing(1)
+
+        brand_title_row = QHBoxLayout()
+        brand_title_row.setContentsMargins(0, 0, 0, 0)
+        brand_title_row.setSpacing(8)
+
+        self.brand_title = QLabel()
+        self.brand_title.setObjectName("brandTitle")
+        self.brand_title.setTextFormat(Qt.TextFormat.RichText)
+        self.brand_title.setText("LAN<span style='color:#38bdf8;'>sCAN</span>")
+        brand_title_row.addWidget(self.brand_title, 0, Qt.AlignmentFlag.AlignVCenter)
 
         ver_badge = QLabel(f"v{__version__}")
         ver_badge.setObjectName("brandVersionPill")
-        nav_bar.addWidget(ver_badge)
+        brand_title_row.addWidget(ver_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         from ..storage import is_portable_mode
         if is_portable_mode():
@@ -413,7 +428,16 @@ class MainWindow(QMainWindow):
                 "border: 1px solid rgba(34, 197, 94, 110); border-radius: 6px; "
                 "padding: 2px 7px; font-size: 11px; font-weight: 700;"
             )
-            nav_bar.addWidget(port_badge)
+            brand_title_row.addWidget(port_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        brand_title_row.addStretch(1)
+        brand_text_col.addLayout(brand_title_row)
+
+        self.brand_subtitle = QLabel("Network Discovery & Security Suite")
+        self.brand_subtitle.setObjectName("brandSubtitle")
+        brand_text_col.addWidget(self.brand_subtitle)
+
+        brand_box.addLayout(brand_text_col)
+        nav_bar.addLayout(brand_box)
 
         nav_bar.addStretch(1)
 
@@ -1257,7 +1281,9 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(get_theme_stylesheet(mode))
         ico_col = "#2563eb" if mode == "light" else "#38bdf8"
         if hasattr(self, "brand_emblem"):
-            self.brand_emblem.setPixmap(get_action_icon("radar", ico_col, 22).pixmap(22, 22))
+            self.brand_emblem.setPixmap(get_brand_logo_pixmap(44, light=(mode == "light")))
+        if hasattr(self, "brand_title"):
+            self.brand_title.setText(f"LAN<span style='color:{ico_col};'>sCAN</span>")
         for attr, icon_name in (
             ("topo_btn", "topology"),
             ("tools_btn", "tools"),

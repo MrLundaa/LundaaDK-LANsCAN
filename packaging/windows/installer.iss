@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for LANsCAN Windows 10/11 (x64) Installer
 #define MyAppName "LANsCAN"
-#define MyAppVersion "2.0.4"
+#define MyAppVersion "2.0.5"
 #define MyAppPublisher "MrLundaa (LundaaDK)"
 #define MyAppURL "https://github.com/MrLundaa/LundaaDK-LANsCAN"
 #define MyAppExeName "LANsCAN.exe"

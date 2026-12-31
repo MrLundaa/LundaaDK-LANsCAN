@@ -77,16 +77,23 @@ QFrame#topVDivider {
 QLabel#brandTitle {
     background: transparent;
     color: #f8fafc;
-    font-size: 15px;
+    font-size: 22px;
     font-weight: 800;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.6px;
+}
+QLabel#brandSubtitle {
+    background: transparent;
+    color: #94a3b8;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.35px;
 }
 QLabel#brandVersionPill {
     background-color: #111c32;
     color: #38bdf8;
     border: 1px solid #243249;
     border-radius: 6px;
-    padding: 2px 7px;
+    padding: 2px 8px;
     font-size: 11px;
     font-weight: 700;
 }
@@ -301,16 +308,23 @@ QFrame#topVDivider {
 QLabel#brandTitle {
     background: transparent;
     color: #0f172a;
-    font-size: 15px;
+    font-size: 22px;
     font-weight: 800;
-    letter-spacing: 0.4px;
+    letter-spacing: 0.6px;
+}
+QLabel#brandSubtitle {
+    background: transparent;
+    color: #64748b;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.35px;
 }
 QLabel#brandVersionPill {
     background-color: #eff6ff;
     color: #2563eb;
     border: 1px solid #bfdbfe;
     border-radius: 6px;
-    padding: 2px 7px;
+    padding: 2px 8px;
     font-size: 11px;
     font-weight: 700;
 }
@@ -349,6 +363,10 @@ QLineEdit, QComboBox, QSpinBox, QTextEdit, QPlainTextEdit {
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border-color: #2563eb;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 20px;
 }
 QTableView, QTableWidget, QTreeView, QListWidget {
     background-color: #ffffff;

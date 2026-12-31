@@ -12,9 +12,10 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+_LOGO_CACHE: dict[tuple[int, bool], QPixmap] = {}
 
 
 def _pen(color: QColor, width: float = 1.6) -> QPen:
@@ -313,3 +314,83 @@ def get_category_icon(category: str, color_hex: str = "#38bdf8", size: int = 16)
     ico = QIcon(pix)
     _ICON_CACHE[key] = ico
     return ico
+
+
+def get_brand_logo_pixmap(size: int = 44, light: bool = False) -> QPixmap:
+    """Render the official LANsCAN multi-color radar logo emblem cleanly at 2x HiDPI (pure QPainter)."""
+    key = (size, light)
+    cached = _LOGO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    dpr = 2
+    pix = QPixmap(size * dpr, size * dpr)
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    scale = size / 128.0
+    p.scale(scale, scale)
+
+    # Rounded dark-navy badge with subtle diagonal gradient & crisp accent border
+    bg = QLinearGradient(6.0, 6.0, 122.0, 122.0)
+    bg.setColorAt(0.0, QColor("#0f172a"))
+    bg.setColorAt(1.0, QColor("#1e293b"))
+    border_col = QColor("#2563eb") if light else QColor("#38bdf8")
+    p.setBrush(QBrush(bg))
+    p.setPen(QPen(border_col, 3.2))
+    p.drawRoundedRect(QRectF(6.0, 6.0, 116.0, 116.0), 26.0, 26.0)
+
+    # Concentric radar rings
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor("#334155"), 2.5))
+    for rad in (44.0, 29.0, 14.0):
+        p.drawEllipse(QPointF(64.0, 64.0), rad, rad)
+
+    # Crosshairs
+    p.setPen(QPen(QColor("#334155"), 1.8))
+    p.drawLine(QPointF(20.0, 64.0), QPointF(108.0, 64.0))
+    p.drawLine(QPointF(64.0, 20.0), QPointF(64.0, 108.0))
+
+    # Glowing radar sweep wedge (12 o'clock clockwise ~62 deg)
+    sweep_grad = QLinearGradient(64.0, 20.0, 103.0, 64.0)
+    c_start = QColor("#38bdf8")
+    c_start.setAlphaF(0.62)
+    c_end = QColor("#10b981")
+    c_end.setAlphaF(0.10)
+    sweep_grad.setColorAt(0.0, c_start)
+    sweep_grad.setColorAt(1.0, c_end)
+    wedge = QPainterPath()
+    wedge.moveTo(64.0, 64.0)
+    wedge.arcTo(QRectF(20.0, 20.0, 88.0, 88.0), 90.0, -62.0)
+    wedge.closeSubpath()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(sweep_grad))
+    p.drawPath(wedge)
+
+    # Sweep needle
+    needle_pen = QPen(QColor("#38bdf8"), 3.2)
+    needle_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(needle_pen)
+    p.drawLine(QPointF(64.0, 64.0), QPointF(103.0, 44.0))
+
+    # Center hub node
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(QColor("#38bdf8")))
+    p.drawEllipse(QPointF(64.0, 64.0), 6.2, 6.2)
+
+    # Four signature color-coded discovered host dots
+    dot_outline = QPen(QColor("#0f172a"), 2.2)
+    p.setPen(dot_outline)
+    for dx, dy, dr, dcol in (
+        (84.0, 40.0, 6.2, "#10b981"),
+        (44.0, 45.0, 5.8, "#8b5cf6"),
+        (87.0, 79.0, 5.8, "#f59e0b"),
+        (41.0, 84.0, 5.2, "#ec4899"),
+    ):
+        p.setBrush(QBrush(QColor(dcol)))
+        p.drawEllipse(QPointF(dx, dy), dr, dr)
+
+    p.end()
+    _LOGO_CACHE[key] = pix
+    return pix

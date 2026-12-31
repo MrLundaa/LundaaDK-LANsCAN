@@ -7,6 +7,13 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.5] - 2026-12-31
+
+### Desktop UI Polish
+- **Upgraded Desktop Top-Left Brand Identity (`netscan/ui/icons.py`, `netscan/ui/main_window.py`, `netscan/ui/theme.py`):**
+  - Replaced the small monochrome `22px` top-left icon with a crisp `44×44` 2x-HiDPI pure-`QPainter` rendering of the official multi-color LANsCAN radar emblem (`get_brand_logo_pixmap`).
+  - Upgraded the brand wordmark to bold `22px` dual-tone **`LANsCAN`** alongside the version pill and a subtle `Network Discovery & Security Suite` tagline, cleanly adapted for both Dark and Light themes (plus cleaned Light-mode `QComboBox::drop-down` border styling).
+
 ## [2.0.4] - 2026-12-31
 
 ### Cross-Platform Hardening, Accuracy & Reliability Pass
