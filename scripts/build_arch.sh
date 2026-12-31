@@ -13,8 +13,8 @@ mkdir -p "$OUT_DIR"
 # Create clean source tarball expected by PKGBUILD
 STAGE="$WORK_DIR/lanscan-$VER"
 mkdir -p "$STAGE"
-cp -r "$ROOT/netscan" "$ROOT/assets" "$ROOT/packaging" \
-      "$ROOT/main.py" "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" \
+cp -r "$ROOT/netscan" "$ROOT/assets" "$ROOT/packaging" "$ROOT/docs" \
+      "$ROOT/main.py" "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" "$ROOT/PRIVACY.md" \
       "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$ROOT/SECURITY.md" "$ROOT/VERSION" \
       "$STAGE/"
 find "$STAGE" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true

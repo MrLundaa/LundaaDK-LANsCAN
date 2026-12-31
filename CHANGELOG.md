@@ -7,6 +7,11 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.8] - 2026-12-31
+
+### Packaging Fix
+- **Included `docs/` and `PRIVACY.md` in Arch & RPM Source Tarballs (`scripts/build_arch.sh`, `scripts/build_rpm.sh`):** Fixed `build-arch` and `build-rpm` release staging so `docs/USER_MANUAL.md` and `PRIVACY.md` are packaged cleanly in `.pkg.tar.zst` and `.noarch.rpm` releases.
+
 ## [2.0.7] - 2026-12-31
 
 ### Final Cross-Platform Optimization, Hardening & Packaging Polish

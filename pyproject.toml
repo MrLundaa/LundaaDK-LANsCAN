@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lanscan"
-version = "2.0.7"
+version = "2.0.8"
 description = "Multi-layer local network scanner, service fingerprinter, and security auditor with a customizable Qt6 GUI"
 readme = "README.md"
 license = "GPL-3.0-or-later"
