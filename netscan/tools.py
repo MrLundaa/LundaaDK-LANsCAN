@@ -123,8 +123,8 @@ def send_desktop_notification(title: str, body: str) -> bool:
             return False
     if sys.platform == "darwin":
         try:
-            safe_t = title.replace('"', '\\"')
-            safe_b = body.replace('"', '\\"')
+            safe_t = title.replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+            safe_b = body.replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
             subprocess.Popen(
                 ["osascript", "-e", f'display notification "{safe_b}" with title "{safe_t}"'],
                 stdout=subprocess.DEVNULL,

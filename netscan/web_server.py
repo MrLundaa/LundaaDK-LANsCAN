@@ -14,6 +14,7 @@ Serves:
 from __future__ import annotations
 
 import datetime
+import hmac
 import html
 import json
 import threading
@@ -594,10 +595,10 @@ def create_web_server(
             # 1) Legacy single Bearer token (always grants full admin access for Hub Companion / API scripts)
             if state.auth_token:
                 auth = self.headers.get("Authorization", "")
-                if auth == f"Bearer {state.auth_token}":
+                if hmac.compare_digest(auth, f"Bearer {state.auth_token}"):
                     return True
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                if qs.get("token", [""])[0] == state.auth_token:
+                if hmac.compare_digest(qs.get("token", [""])[0], state.auth_token):
                     return True
             # 2) Optional Multi-User RBAC (HTTP Basic or signed HttpOnly session cookie)
             rbac = getattr(state, "rbac", None)
@@ -615,6 +616,10 @@ def create_web_server(
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'",
+            )
 
         def _send_json(self, obj: Any, code: int = 200) -> None:
             raw = json.dumps(obj, indent=2, ensure_ascii=False).encode("utf-8")
@@ -823,8 +828,8 @@ def create_web_server(
                 self._send_json(res, 200 if res.get("ok") else 500)
             elif path == "/api/nodes/sync":
                 try:
-                    clen = int(self.headers.get("Content-Length", "0"))
-                    raw = self.rfile.read(min(clen, 4_000_000))
+                    clen = max(0, min(int(self.headers.get("Content-Length", "0")), 4_000_000))
+                    raw = self.rfile.read(clen) if clen > 0 else b""
                     payload = json.loads(raw.decode("utf-8", errors="ignore"))
                     if not isinstance(payload, dict):
                         self._send_json({"error": "JSON object expected"}, 400)

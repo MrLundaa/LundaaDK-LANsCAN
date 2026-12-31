@@ -126,11 +126,11 @@ class LanScanner(private val context: Context) {
             val arpMap = OuiLookup.readArpTable()
             val passiveResults = coroutineScope {
                 // Wave 0a: High-value naming & infrastructure protocols (mDNS, SSDP, WSDD, UBNT, MNDP)
-                val fMdns = async { try { ProtocolProbes.discoverMdns(emptyTargetSetForLarge, localIp) } catch (_: Throwable) { emptyMap() } }
-                val fSsdp = async { try { ProtocolProbes.discoverSsdp(emptyTargetSetForLarge) } catch (_: Throwable) { emptyMap() } }
-                val fWsdd = async { try { ProtocolProbes.discoverWsdd(emptyTargetSetForLarge) } catch (_: Throwable) { emptyMap() } }
-                val fUbnt = async { try { ProtocolProbes.discoverUbnt(emptyList(), subnetBcast, emptyTargetSetForLarge) } catch (_: Throwable) { emptyMap() } }
-                val fMndp = async { try { ProtocolProbes.discoverMndp(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
+                val fMdns = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverMdns(emptyTargetSetForLarge, localIp) } }
+                val fSsdp = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverSsdp(emptyTargetSetForLarge) } }
+                val fWsdd = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverWsdd(emptyTargetSetForLarge) } }
+                val fUbnt = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverUbnt(emptyList(), subnetBcast, emptyTargetSetForLarge) } }
+                val fMndp = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverMndp(emptyTargetSetForLarge, subnetBcast) } }
                 val rMdns = fMdns.await().filterKeys(targetFilter)
                 val rSsdp = fSsdp.await().filterKeys(targetFilter)
                 val rWsdd = fWsdd.await().filterKeys(targetFilter)
@@ -139,12 +139,12 @@ class LanScanner(private val context: Context) {
 
                 // Wave 0b: Smart Home, Consoles, Managed Switches, Wave-2 IoT/OT & UPnP IGD Auditor
                 onProgress(9, "Phase 1/4: Smart Home, Gaming, Switches & UPnP IGD discovery...")
-                val fRoomba = async { try { ProtocolProbes.discoverRoomba(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
-                val fMiio = async { try { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
-                val fConsoles = async { try { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
-                val fSwitches = async { try { ProtocolProbes.discoverManagedSwitches(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
-                val fWave2 = async { try { Wave2Probes.discoverIotAndOtWave2(emptyTargetSetForLarge, subnetBcast) } catch (_: Throwable) { emptyMap() } }
-                val fUpnpFwd = async { try { Wave2Probes.auditUpnpPortForwards(gatewayIp) } catch (_: Throwable) { emptyList() } }
+                val fRoomba = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverRoomba(emptyTargetSetForLarge, subnetBcast) } }
+                val fMiio = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverMiio(emptyTargetSetForLarge, subnetBcast) } }
+                val fConsoles = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverGamingConsoles(emptyTargetSetForLarge, subnetBcast) } }
+                val fSwitches = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverManagedSwitches(emptyTargetSetForLarge, subnetBcast) } }
+                val fWave2 = async { runPassiveProbe(emptyMap()) { Wave2Probes.discoverIotAndOtWave2(emptyTargetSetForLarge, subnetBcast) } }
+                val fUpnpFwd = async { runPassiveProbe(emptyList()) { Wave2Probes.auditUpnpPortForwards(gatewayIp) } }
                 PassiveDiscoveryBundle(
                     mdns = rMdns,
                     ssdp = rSsdp,
@@ -908,6 +908,15 @@ class LanScanner(private val context: Context) {
             } catch (_: Exception) {}
         }
         return null
+    }
+
+    /** Run a passive LAN probe safely without swallowing coroutine CancellationException or JVM Errors. */
+    private inline fun <T> runPassiveProbe(default: T, block: () -> T): T = try {
+        block()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        default
     }
 
     /** High-speed zero-subprocess host probe for massive /16–/20 subnets (avoids spawning 65k ping processes). */

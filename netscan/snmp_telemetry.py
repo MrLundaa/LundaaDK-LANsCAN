@@ -19,7 +19,6 @@ from .models import HostRecord
 from .snmp_portmap import (
     OID_IF_DESCR,
     OID_IF_NAME,
-    _ber_len,
     _encode_int,
     _encode_oid,
     _encode_seq,

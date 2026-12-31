@@ -150,6 +150,7 @@ jobs:
           pyinstaller --noconfirm --windowed --name "LANsCAN" \
             --add-data "netscan/assets:netscan/assets" \
             --add-data "docs/USER_MANUAL.md:docs" \
+            --add-data "PRIVACY.md:." \
             main.py
           mkdir -p dist/dmg_stage
           cp -R dist/LANsCAN.app dist/dmg_stage/

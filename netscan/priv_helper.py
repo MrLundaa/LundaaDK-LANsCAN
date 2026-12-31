@@ -230,42 +230,41 @@ def listen_lldp_cdp(iface: str, duration: float = 5.0) -> tuple[list[dict[str, A
     if not iface:
         return [], []
     try:
-        sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
-        sock.bind((iface, 0))
-        sock.settimeout(0.8)
-        end = time.time() + duration
-        while time.time() < end:
-            try:
-                frame = sock.recv(2048)
-                if len(frame) < 20:
-                    continue
-                dst = frame[:6]
-                src_mac = ":".join(f"{b:02x}" for b in frame[6:12])
-                ethertype = struct.unpack("!H", frame[12:14])[0]
-                if ethertype == 0x88CC:  # LLDP
-                    parsed = _parse_lldp_frame(frame[14:])
-                    parsed["src_mac"] = src_mac
-                    key = f"lldp:{src_mac}:{parsed.get('port_id', '')}"
-                    seen[key] = parsed
-                elif dst == b"\x01\x00\x0c\xcc\xcc\xcc" and len(frame) > 22:
-                    if frame[20:22] == b"\x20\x00":
-                        parsed = _parse_cdp_frame(frame[22:])
+        with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)) as sock:
+            sock.bind((iface, 0))
+            sock.settimeout(0.8)
+            end = time.time() + duration
+            while time.time() < end:
+                try:
+                    frame = sock.recv(2048)
+                    if len(frame) < 20:
+                        continue
+                    dst = frame[:6]
+                    src_mac = ":".join(f"{b:02x}" for b in frame[6:12])
+                    ethertype = struct.unpack("!H", frame[12:14])[0]
+                    if ethertype == 0x88CC:  # LLDP
+                        parsed = _parse_lldp_frame(frame[14:])
                         parsed["src_mac"] = src_mac
-                        key = f"cdp:{src_mac}:{parsed.get('port_id', '')}"
+                        key = f"lldp:{src_mac}:{parsed.get('port_id', '')}"
                         seen[key] = parsed
-                elif ethertype == 0x0800 and len(frame) > 280:
-                    # IPv4 UDP port 68 -> 67 (Passive DHCP Discover/Request fingerprinting)
-                    ihl = (frame[14] & 0x0F) * 4
-                    proto = frame[23]
-                    if proto == 17 and len(frame) >= 14 + ihl + 8:
-                        sport, dport = struct.unpack("!HH", frame[14 + ihl:14 + ihl + 4])
-                        if dport == 67 and sport == 68:
-                            dfp = _parse_dhcp_client_packet(frame[14 + ihl + 8:])
-                            if dfp and dfp.get("mac"):
-                                dhcp_fps[dfp["mac"]] = dfp
-            except socket.timeout:
-                continue
-        sock.close()
+                    elif dst == b"\x01\x00\x0c\xcc\xcc\xcc" and len(frame) > 22:
+                        if frame[20:22] == b"\x20\x00":
+                            parsed = _parse_cdp_frame(frame[22:])
+                            parsed["src_mac"] = src_mac
+                            key = f"cdp:{src_mac}:{parsed.get('port_id', '')}"
+                            seen[key] = parsed
+                    elif ethertype == 0x0800 and len(frame) > 280:
+                        # IPv4 UDP port 68 -> 67 (Passive DHCP Discover/Request fingerprinting)
+                        ihl = (frame[14] & 0x0F) * 4
+                        proto = frame[23]
+                        if proto == 17 and len(frame) >= 14 + ihl + 8:
+                            sport, dport = struct.unpack("!HH", frame[14 + ihl:14 + ihl + 4])
+                            if dport == 67 and sport == 68:
+                                dfp = _parse_dhcp_client_packet(frame[14 + ihl + 8:])
+                                if dfp and dfp.get("mac"):
+                                    dhcp_fps[dfp["mac"]] = dfp
+                except socket.timeout:
+                    continue
     except Exception:
         pass
     return list(seen.values()), list(dhcp_fps.values())

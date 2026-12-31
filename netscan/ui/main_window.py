@@ -1617,7 +1617,7 @@ class MainWindow(QMainWindow):
         elif not self._update_retry_used:
             # Retry once after 15s in case Wi-Fi was still connecting at startup
             self._update_retry_used = True
-            QTimer.singleShot(15000, lambda: self._start_update_check(manual=False))
+            self._startup_update_timer.start(15000)
 
     def _show_update_dialog(self) -> None:
         info = self._latest_update_info
@@ -2457,10 +2457,24 @@ class MainWindow(QMainWindow):
             return
         if shutil.which("konsole"):
             subprocess.Popen(["konsole", "--hold", "-e"] + cmd)
+        elif shutil.which("ptyxis"):
+            subprocess.Popen(["ptyxis", "--"] + cmd)
+        elif shutil.which("gnome-terminal"):
+            subprocess.Popen(["gnome-terminal", "--"] + cmd)
+        elif shutil.which("xfce4-terminal"):
+            subprocess.Popen(["xfce4-terminal", "--hold", "-x"] + cmd)
+        elif shutil.which("kitty"):
+            subprocess.Popen(["kitty", "--hold"] + cmd)
+        elif shutil.which("alacritty"):
+            subprocess.Popen(["alacritty", "--hold", "-e"] + cmd)
         elif shutil.which("xterm"):
             subprocess.Popen(["xterm", "-hold", "-e"] + cmd)
         else:
-            QMessageBox.warning(self, "Terminal Not Found", "Could not find Konsole or xterm on PATH.")
+            QMessageBox.warning(
+                self,
+                "Terminal Not Found",
+                "Could not find a supported terminal emulator (konsole, ptyxis, gnome-terminal, xfce4-terminal, kitty, alacritty, or xterm) on PATH.",
+            )
 
     def _copy_to_clipboard(self, text: str, label: str) -> None:
         QApplication.clipboard().setText(text)

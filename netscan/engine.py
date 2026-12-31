@@ -101,7 +101,6 @@ from .probes_extra import (
     probe_sip,
     probe_sonos,
     probe_teamspeak,
-    probe_valve_a2s,
 )
 from .probes_wave2 import (
     audit_upnp_port_forwards,

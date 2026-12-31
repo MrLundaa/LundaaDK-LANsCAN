@@ -356,6 +356,7 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
                     self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff", f"Missing nosniff on {ep}")
                     self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN", f"Missing X-Frame-Options on {ep}")
                     self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer", f"Missing Referrer-Policy on {ep}")
+                    self.assertIn("default-src 'self'", resp.headers.get("Content-Security-Policy") or "", f"Missing CSP on {ep}")
         finally:
             httpd.shutdown()
             httpd.server_close()

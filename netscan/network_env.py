@@ -280,10 +280,9 @@ def _detect_interfaces_windows() -> list[NetworkInterfaceInfo]:
     # Fallback using local outbound socket if PowerShell is restricted
     if not results:
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
             iface_ip = ipaddress.IPv4Interface(f"{ip}/24")
             net = iface_ip.network
             hosts = list(net.hosts())

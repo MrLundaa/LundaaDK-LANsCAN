@@ -50,7 +50,7 @@ jobs:
         run: |
           python3 -m compileall -q netscan main.py scripts tests
           python3 main.py --version
-          python3 -m unittest discover -s tests -v
+          python3 -W error::ResourceWarning -m unittest discover -s tests -v
 
       - name: Verify Debian package build
         run: |
@@ -78,7 +78,7 @@ jobs:
         run: |
           python -m compileall -q netscan main.py scripts tests
           python main.py --version
-          python -m unittest discover -s tests -v
+          python -W error::ResourceWarning -m unittest discover -s tests -v
           python -c "from netscan.network_env import detect_interfaces; from netscan.engine import NetworkScanner; print('Windows adapters:', len(detect_interfaces()))"
 
   verify-android:

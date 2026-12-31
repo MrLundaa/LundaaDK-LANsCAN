@@ -10,16 +10,17 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 mkdir -p "$OUT_DIR"
 APPDIR="$WORK_DIR/LANsCAN.AppDir"
-mkdir -p "$APPDIR/usr/lib/lanscan" "$APPDIR/usr/bin" "$APPDIR/usr/share/licenses/lanscan"
+mkdir -p "$APPDIR/usr/lib/lanscan/docs" "$APPDIR/usr/bin" "$APPDIR/usr/share/licenses/lanscan"
 
 cp -r "$ROOT/netscan" "$ROOT/main.py" "$APPDIR/usr/lib/lanscan/"
+cp "$ROOT/docs/USER_MANUAL.md" "$APPDIR/usr/lib/lanscan/docs/"
 find "$APPDIR" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 chmod 755 "$APPDIR/usr/lib/lanscan/main.py" "$APPDIR/usr/lib/lanscan/netscan/priv_helper.py"
 
 cp "$ROOT/packaging/lanscan.desktop" "$APPDIR/lanscan.desktop"
 cp "$ROOT/assets/netscan.svg" "$APPDIR/lanscan.svg"
 ln -sf lanscan.svg "$APPDIR/.DirIcon"
-cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" "$APPDIR/usr/share/licenses/lanscan/"
+cp "$ROOT/LICENSE" "$ROOT/PRIVACY.md" "$ROOT/THIRD_PARTY_LICENSES.md" "$APPDIR/usr/share/licenses/lanscan/"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash

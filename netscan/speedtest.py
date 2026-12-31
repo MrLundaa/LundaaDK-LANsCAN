@@ -35,10 +35,14 @@ class LanSpeedTestServer:
     def start(self) -> int:
         self._stop.clear()
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((self.bind_host, self.port))
-        s.listen(8)
-        s.settimeout(0.5)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((self.bind_host, self.port))
+            s.listen(8)
+            s.settimeout(0.5)
+        except Exception:
+            s.close()
+            raise
         self._sock = s
         actual_port = s.getsockname()[1]
         self.port = actual_port
