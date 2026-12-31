@@ -21,17 +21,21 @@ from PySide6.QtWidgets import (
 
 
 _MANUAL_SECTIONS: list[tuple[str, str]] = [
-    ("1. Quick Start", "1. Quick Start"),
-    ("2. Scan Modes", "2. Scan Modes Explained"),
-    ("3. Editable Topology Map", "3. Interactive Editable Network Topology Map"),
-    ("4. Switch Panel (SNMP Setup)", "4. Visual Switch Front-Panel"),
-    ("5. IPAM Grid & DHCP Sync", "5. Visual `/24` IPAM Subnet Grid"),
-    ("6. Wi-Fi & 2D Heatmap Guide", "6. Wi-Fi Analyzer & 2D Wi-Fi Floorplan Signal Heatmap"),
-    ("7. Toolbox & Speed Tests", "7. Sysadmin Diagnostic Toolbox"),
-    ("8. Security, CVEs & Spy-Cam", "8. Security Auditing"),
-    ("9. Remote Actions & Backups", "9. Host Remote Actions"),
-    ("10. Web Agent, Grafana & MCP", "10. 24/7 Self-Hosted Web Dashboard"),
-    ("11. Troubleshooting & FAQ", "11. Troubleshooting & FAQ"),
+    ("1. Quick Start & Install", "1. Quick Start & Installation"),
+    ("2. Scan Modes & OT-Safe", "2. Scan Modes Explained"),
+    ("3. Categories & Theme", "3. Device Categories"),
+    ("4. Baselines & Watch Mode", "4. Per-Network Memory"),
+    ("5. Topology, Wi-Fi & Proxmox", "5. Interactive Editable Network Topology Map"),
+    ("6. Switch Panel (SNMP)", "6. Visual Switch Front-Panel"),
+    ("7. IPAM, DHCP & IP History", "7. Visual `/24` IPAM Grid"),
+    ("8. Wi-Fi & 2D Heatmap", "8. Wi-Fi Channel Congestion"),
+    ("9. Toolbox & Speed Tests", "9. Sysadmin Diagnostic Toolbox"),
+    ("10. Security, KEV & Quarantine", "10. Security Auditing"),
+    ("11. Remote & Deep Inventory", "11. Host Remote Actions"),
+    ("12. Enterprise, PCAP & MQTT", "12. Enterprise Monitor"),
+    ("13. 24/7 Hub & Android Sync", "13. 24/7 Self-Hosted LANsCAN Web Hub"),
+    ("14. Headless CLI & MCP", "14. Headless CLI"),
+    ("15. Independence & FAQ", "15. Independence, Printer Safety"),
 ]
 
 _FALLBACK_MANUAL = """# LANsCAN — Quick-Start Manual & Setup Guide

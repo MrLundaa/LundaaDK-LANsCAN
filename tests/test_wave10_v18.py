@@ -355,6 +355,24 @@ To Be Filled By O.E.M.
         assert ua_info is not None
         self.assertEqual(ua_info["type"], "OPC UA Industrial Server")
 
+    def test_pure_python_port_scan_fallback_respects_port_spec_without_nmap(self) -> None:
+        from unittest.mock import patch
+        from netscan import engine
+
+        scanner = engine.NetworkScanner()
+        captured: dict[str, object] = {}
+
+        def fake_py_scan(ips, ports, max_workers=128):
+            captured["ports"] = list(ports)
+            captured["max_workers"] = max_workers
+            return {ip: [] for ip in ips}, {ip: {"open": 0, "closed": 0, "filtered": 0} for ip in ips}
+
+        with patch.object(engine, "find_nmap_bin", return_value=""), patch.object(scanner, "_python_port_scan", side_effect=fake_py_scan):
+            scanner._run_nmap_ports(["127.0.0.1"], "22,80,502,515,4840,9100", min_rate=40)
+
+        self.assertEqual(captured["ports"], [22, 80, 502, 4840])
+        self.assertEqual(captured["max_workers"], 16)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ LABEL org.opencontainers.image.title="LANsCAN 24/7 LAN Agent & Web Dashboard" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
-        iputils-ping iproute2 nmap dnsutils ca-certificates \
+        iputils-ping iproute2 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

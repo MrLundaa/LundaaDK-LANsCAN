@@ -831,7 +831,28 @@ class NetworkScanner:
 
         nmap_bin = find_nmap_bin()
         if not nmap_bin:
-            return self._python_port_scan(ips, HOMELAB_PORTS)
+            ports_list: list[int] = []
+            for part in (port_spec or "").split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if "-" in part:
+                    a, b = part.split("-", 1)
+                    try:
+                        ports_list.extend(p for p in range(max(1, int(a)), min(65535, int(b)) + 1) if p not in RAW_PRINTER_PORTS)
+                    except ValueError:
+                        pass
+                else:
+                    try:
+                        p_i = int(part)
+                        if 1 <= p_i <= 65535 and p_i not in RAW_PRINTER_PORTS:
+                            ports_list.append(p_i)
+                    except ValueError:
+                        pass
+            if not ports_list:
+                ports_list = list(HOMELAB_PORTS)
+            max_w = 16 if min_rate <= 100 else 128
+            return self._python_port_scan(ips, ports_list, max_workers=max_w)
 
         fd, xml_path = tempfile.mkstemp(prefix="lanscan_", suffix=".xml")
         os.close(fd)
@@ -891,7 +912,9 @@ class NetworkScanner:
             except Exception:
                 pass
 
-    def _python_port_scan(self, ips: list[str], ports: list[int]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, int]]]:
+    def _python_port_scan(
+        self, ips: list[str], ports: list[int], max_workers: int = 128
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, int]]]:
         res: dict[str, list[dict[str, Any]]] = {ip: [] for ip in ips}
         states: dict[str, dict[str, int]] = {ip: {"open": 0, "closed": 0, "filtered": 0} for ip in ips}
         refused_codes = {111, 10061}
@@ -915,7 +938,7 @@ class NetworkScanner:
                 s.close()
 
         pairs = [(ip, p) for ip in ips for p in ports]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=128) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(max_workers, 128))) as ex:
             for ip, port, st in ex.map(check_one, pairs):
                 if st == "skip":
                     continue

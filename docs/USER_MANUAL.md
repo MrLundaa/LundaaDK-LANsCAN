@@ -1,191 +1,323 @@
-# LANsCAN — Complete User Manual & Setup Guide
+# LANsCAN — Complete User Manual & Setup Guide (v1.8.0)
 
-**Applies to:** Linux · Windows 11 · macOS · Android · CLI / Docker / Raspberry Pi (`--web` & `--mcp`)  
-**License:** GPL-3.0-or-later · 100% Local & Private (Zero Cloud, Zero Telemetry)
-
----
-
-## 1. Quick Start (First 60 Seconds)
-
-1. **Launch LANsCAN** on Linux, Windows 11, macOS, or Android.
-2. LANsCAN automatically detects your active network interface, subnet (e.g. `10.10.0.1-254` or `192.168.1.1-254`), gateway, and DNS servers.
-3. Click **Scan** (default **Full Smart Scan**).
-   - **Stage 1:** Passive multicast/broadcast discovery (mDNS/Bonjour, SSDP, Ubiquiti, NetBIOS, WS-Discovery, NSDP, MNDP) + active ICMP/TCP reachability sweep.
-   - **Stage 2:** Multi-resolver Reverse DNS (PTR), NetBIOS, mDNS PTR, LLMNR, SNMP `sysName`, and Google Cast naming.
-   - **Stage 3:** Port scanning (~206 curated ports — raw printer spooler ports `515` and `9100–9107` are **strictly blocked** so network printers never print garbage pages), HTTP/TLS/Banner fingerprinting, Shadow-AI checks, and Offline CVE / Security evaluation.
-4. Click any device to inspect its ports, TLS certificates, security findings, switch port, and one-click actions (Web UI, SSH, RDP, VNC, SMB, Wake-on-LAN, Ping).
+**Applies to:** Linux · Windows 11 · macOS · Android (Phone & Tablet) · Headless CLI · 24/7 Docker / Raspberry Pi Web Hub · Local MCP Server  
+**License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)  
+**Privacy & Independence:** 100% Local & Self-Contained · Zero Cloud · Zero Telemetry · Zero Required Third-Party Scanners
 
 ---
 
-## 2. Scan Modes Explained
-
-| Mode | Best For | Speed | What It Does |
-| :--- | :--- | :--- | :--- |
-| **Quick** | Fast "who is online?" check | ~5–10s | Discovery + naming + vendor/MAC lookup (no full port scan). |
-| **Full Smart** *(Default)* | Everyday homelab & office audits | ~15–35s | Discovery + naming + ~206 ports + HTTP/TLS/CVE/Shadow-AI fingerprinting. |
-| **Aggressive (Privileged)** | Deep Linux/macOS sysadmin audits | ~30–60s | Adds raw ARP sweep, SYN scan, OS fingerprinting, and UDP service discovery (prompts for elevation). |
-| **Security Audit** | Hardening & compliance checks | ~45–90s | Full Smart + optional Nmap NSE vulnerability & TLS cipher checks. |
-| **Deep (All 65,535 Ports)** | Single-host investigation | Slow | Scans every TCP port (`1–65535`, excluding printer ports `515, 9100–9107`). Best used on one host via **Deep Scan**. |
-
----
-
-## 3. Interactive Editable Network Topology Map
-
-Open via **Topology** button (Desktop) or the **Hub** icon in the top bar (Android).
-
-### How to Edit & Customize the Map (Desktop — Linux, Windows 11, macOS)
-1. **Auto-Link Managed Switches (SNMP):** Click **Auto-Link Switches (SNMP)** and enter your switch's read-only community string (default `public`). LANsCAN reads the switch's Bridge MAC table and draws physical switch-port lines automatically.
-2. **Drag-and-Drop Devices:** Drag any device card anywhere on the canvas to arrange your rooms, racks, or floors. Connected lines follow live, and custom positions are saved per network!
-3. **Right-Click Any Device to Rewire:**
-   - **Connect Upstream To…** → Pick which Gateway, Managed Switch, or Access Point the device connects to.
-   - **Connection: Wired (LAN)** → Solid green/blue line.
-   - **Connection: Wireless (Wi-Fi)** → Dashed purple line with `WiFi` badge.
-   - **Set Port / SSID Label…** → Add a custom label such as `Port 4`, `SFP+ 1`, or `Living Room AP`.
-   - **Reset This Device to Auto-Detected** → Reverts your manual override for that device.
-4. **Double-Click Any Device** to jump straight to its full Host Inspector.
-5. **Zoom / Pan / Export:** Scroll mouse wheel to zoom, drag empty canvas to pan, click **Fit to View**, or **Export PNG**.
+## Table of Contents
+1. [Quick Start & Installation](#1-quick-start--installation)
+2. [Scan Modes Explained (Including OT-Safe Mode)](#2-scan-modes-explained-including-ot-safe-mode)
+3. [Device Categories, Custom Labels, Appearance & Family Theme](#3-device-categories-custom-labels-appearance--family-theme)
+4. [Per-Network Memory, Watch Mode, Timeline & Uptime](#4-per-network-memory-watch-mode-timeline--uptime)
+5. [Interactive Editable Network Topology Map, Wi-Fi AP Auto-Link, Proxmox Nesting & Diagram Exports](#5-interactive-editable-network-topology-map-wi-fi-ap-auto-link-proxmox-nesting--diagram-exports)
+6. [Visual Switch Front-Panel (SNMPv2c & SNMPv3 AES-128 + PoE + LLDP/VLAN)](#6-visual-switch-front-panel-snmpv2c--snmpv3-aes-128--poe--lldpvlan)
+7. [Visual `/24` IPAM Grid, DHCP Pool Sync, IP-Conflict & Lease History](#7-visual-24-ipam-grid-dhcp-pool-sync-ip-conflict--lease-history)
+8. [Wi-Fi Channel Congestion, Evil-Twin Detector & 2D Floorplan Heatmap](#8-wi-fi-channel-congestion-evil-twin-detector--2d-floorplan-heatmap)
+9. [Sysadmin Diagnostic Toolbox & LAN vs. WAN Speed Tests](#9-sysadmin-diagnostic-toolbox--lan-vs-wan-speed-tests)
+10. [Security Auditing, Offline CISA KEV, Authorized Quarantine & Travel Spy-Cam / BLE Check](#10-security-auditing-offline-cisa-kev-authorized-quarantine--travel-spy-cam--ble-check)
+11. [Host Remote Actions, Deep SSH/WinRM Inventory & Config Drift Backups](#11-host-remote-actions-deep-sshwinrm-inventory--config-drift-backups)
+12. [Enterprise Monitor: SPAN/PCAP JA4 & p0f, NetFlow/sFlow, Syslog, 30s Uptime, AD/LDAP, NetBox & MQTT](#12-enterprise-monitor-spanpcap-ja4--p0f-netflowsflow-syslog-30s-uptime-adldap-netbox--mqtt)
+13. [24/7 Self-Hosted LANsCAN Web Hub & Android Live Companion Sync Guide](#13-247-self-hosted-lanscan-web-hub--android-live-companion-sync-guide)
+14. [Headless CLI, Automation Exit Codes & Local AI MCP Server](#14-headless-cli-automation-exit-codes--local-ai-mcp-server)
+15. [Independence, Printer Safety, Privacy & Troubleshooting FAQ](#15-independence-printer-safety-privacy--troubleshooting-faq)
 
 ---
 
-## 4. Visual Switch Front-Panel (SNMPv2c & SNMPv3 AES-128 + PoE + OID Explorer)
+## 1. Quick Start & Installation
+
+### Installing LANsCAN
+- **Linux:** Install the `.pkg.tar.zst` (Arch/CachyOS/Manjaro), `.deb` (Debian/Ubuntu/Mint), `.rpm` (Fedora/RHEL/openSUSE), Flatpak, AppImage, `pipx install lanscan-*.whl`, or run `./install.sh` / `./netscan.sh` from source.
+- **Windows 10 / 11:** Run `LANsCAN-Setup-<ver>-x64.exe` *(if unsigned SmartScreen appears, click **More info → Run anyway**)*.
+- **macOS (Apple Silicon & Intel):** Open `LANsCAN-<ver>-macos.dmg` and drag `LANsCAN.app` to **Applications** *(if unsigned Gatekeeper warns on first launch, right-click `LANsCAN.app` → **Open**, or run `xattr -cr /Applications/LANsCAN.app`)*.
+- **Android (8.0+ Phone & Tablet):** Install `LANsCAN-<ver>-android.apk` (FOSS build with built-in GitHub release checker) or Google Play build. Zero location or tracking permissions are required.
+
+### Your First 60-Second Scan
+1. Launch LANsCAN. It automatically detects your active network interface, subnet (e.g. `10.10.0.1-254` or `192.168.1.1-254`), default gateway, and DNS servers. *(On huge `/16` networks, click the 1-click **Local `/24`** button if you want to focus only on your immediate `/24`.)*
+2. Click **Scan** (default **Full Smart Scan**):
+   - **Stage 1 (Discovery):** Passive multicast/broadcast listeners (mDNS/Bonjour, SSDP, Ubiquiti UDP 10001, MikroTik MNDP, Netgear NSDP, WS-Discovery/ONVIF, NetBIOS, IPv6 Neighbors) + active ICMP/TCP/ARP sweep.
+   - **Stage 2 (Naming & Vendor):** Multi-resolver Reverse DNS (PTR across every configured DNS server), mDNS, NetBIOS, LLMNR, SNMP `sysName`, Google Cast, and 38,900+ offline IEEE OUI vendor lookup.
+   - **Stage 3 (Fingerprinting & Security):** Curated port scan (~206 ports — raw printer ports `515` and `9100–9107` are **strictly excluded**), HTTP/HTTPS title & favicon hashing, TLS certificate & expiry inspection, Shadow-AI checks, universal Game Server detection, and Offline CVE / CISA KEV security evaluation.
+3. Click any host row (or swipe a card on Android) to inspect open ports, TLS certificates, switch port location, security findings, and 1-click launchers (**Web UI, SSH, RDP, VNC, SMB, SFTP, Wake-on-LAN, Ping**).
+
+---
+
+## 2. Scan Modes Explained (Including OT-Safe Mode)
+
+| Mode | Platforms | Best For | Speed | What It Does |
+| :--- | :--- | :--- | :--- | :--- |
+| **Quick** | Desktop, CLI, Android | Fast "who is online?" check | ~5–10s | Host discovery, naming, MAC/OUI vendor lookup, and baseline diffing (skips full port scan). |
+| **Full Smart** *(Default)* | Desktop, CLI, Android | Everyday homelab & office audits | ~15–35s | Discovery + naming + ~206 curated ports + HTTP/TLS/SNMP/Game/Shadow-AI/CVE fingerprinting. |
+| **OT-Safe (Low-Impact)** | Desktop, CLI (`--mode ot_safe`), Android | Fragile PLCs, RTUs, medical devices, legacy IoT & sensitive printers | ~10–25s | Strictly caps concurrency & packet rate, probes only 13 conservative ports (`22, 80, 102, 161, 443, 502, 1883, 2404, 4840, 8080, 8443, 20000, 44818`), excludes printer spoolers (`515, 9100–9107`), and runs read-only **Modbus TCP (`:502` MEI 43/14)** Device Identification + **OPC UA (`:4840` HEL/ACK)** probes. |
+| **Aggressive (Privileged)** | Desktop, CLI (`--privileged`) | Deep Linux/macOS sysadmin audits | ~30–60s | Adds Layer-2 ARP sweep, TCP SYN (`-sS`), OS kernel fingerprinting, top LAN UDP services, Rogue DHCP detection, and passive LLDP/CDP switch listening (single `pkexec` elevation prompt on Linux). |
+| **Security Audit** | Desktop, CLI | Hardening & compliance checks | ~45–90s | Full Smart + optional Nmap NSE vulnerability & TLS cipher audits (if `nmap` is installed). |
+| **Deep (All 65,535 Ports)** | Desktop, CLI, Android | Investigating a single suspicious or unknown host | Slow | Scans every TCP port `1–65535` (still excluding `515` & `9100–9107`). Best triggered per-host via **Deep Scan** inside Host Details. |
+
+---
+
+## 3. Device Categories, Custom Labels, Appearance & Family Theme
+
+- **19 Built-In Categories:** Routers & Gateways, Switches & Wi-Fi APs, DNS Servers, Web Servers & Proxies, Servers/VMs, Game Servers, NAS & Storage, PCs & Laptops, Phones & Tablets, TVs & Streaming, Audio & AV Receivers, Gaming Consoles, Cameras & Security, Smart Home & Hubs, Printers, 3D Printers, VoIP & Intercoms, UPS/Solar/Sensors, and Uncategorized.
+- **Custom Categories & MAC-Keyed Overrides:** Create unlimited custom categories (e.g. *Lab Gear*, *Kids' Devices*, *Studio Audio*) with your own badge colors. Reassigning a host's category or setting a friendly **Custom Label** persists automatically by MAC/IP across all future scans.
+- **Unified Desktop & Android Family Theme:** Both Desktop and Android share the Midnight Slate + Royal Blue + Electric Sky design system, 19 matching device-category vector icons, **Dark / Light / System** theme toggle (Desktop toolbar **Theme** button & Android **Settings → Appearance**), and multiple customizable color palettes (**Classic**, **Vibrant**, **High-Contrast**, **Colorblind-Safe**) with optional subtle row tinting.
+
+---
+
+## 4. Per-Network Memory, Watch Mode, Timeline & Uptime
+
+- **Isolated Per-Network Baselines:** LANsCAN automatically keys each scanned network by `(target_range + gateway_ip)` so switching between home, office, and client VLANs never mixes baselines.
+- **Intruder & Change Diffing:** Every scan compares against the saved baseline and highlights:
+  - **NEW** (amber — possible unknown/intruder device)
+  - **CHANGED** (blue — IP/MAC swap, hostname change, `±ports`, or risk escalation)
+  - **OFFLINE** (muted — previously seen baseline device currently unreachable)
+  - Click **Accept Baseline** once you've verified legitimate changes.
+- **Scheduled Watch Mode (Desktop) & Wi-Fi Watchdog (Android):**
+  - Desktop: Enable **Watch** (`2 / 5 / 15 / 30 min`) for automatic rescans and native desktop/tray intruder notifications.
+  - Android: Configure **Settings → Wi-Fi Watchdog & Alerts** (`15m / 30m / 1h / 3h`) with optional webhook alerts (Discord, Slack, ntfy, Gotify, Telegram, Pushover, Teams).
+- **Event Timeline & Per-Host Uptime %:** Open **Tools → Network Event Timeline & Uptime** (Desktop) to inspect a chronological log of every join, departure, IP/MAC change, quarantine action, and risk escalation alongside each host's cumulative Uptime %.
+- **Subnet / VLAN Profiles (Desktop):** Save named VLAN/subnet presets and switch between them in one click.
+
+---
+
+## 5. Interactive Editable Network Topology Map, Wi-Fi AP Auto-Link, Proxmox Nesting & Diagram Exports
+
+Open via **Topology** (Desktop) or the **Hub** icon in the top bar (Android).
+
+### Auto-Mapping & Manual Customization
+1. **Auto-Link Managed Switches (SNMP):** Click **Auto-Link Switches (SNMP)** and enter your read-only SNMP community or SNMPv3 credentials. LANsCAN walks `BRIDGE-MIB`, `Q-BRIDGE-MIB` (VLAN IDs/names), and IEEE 802.1AB `LLDP-MIB` to link switches to each other and map wired hosts to exact physical ports.
+2. **Auto-Link Wi-Fi APs (UniFi & MikroTik):** Click **Auto-Link Wi-Fi APs**, choose **UniFi Controller** or **MikroTik RouterOS REST**, and enter read-only credentials (never stored on disk). Wireless clients automatically snap under their exact Access Point with `SSID · Band · RSSI dBm` dashed purple links!
+3. **Nest Proxmox VMs & LXCs:** Click **Nest Proxmox VMs** with a read-only `PVEAPIToken` (or key-only SSH for Docker/Podman) to nest virtual machines and containers cleanly under their parent hypervisor (`VM <id>` / `LXC <id>` dashed violet links).
+4. **Drag-and-Drop & Right-Click Editing (Desktop):**
+   - Drag any device card anywhere on the canvas — coordinates save per network automatically.
+   - Right-click any device to **Connect Upstream To…**, toggle **Wired (LAN)** vs **Wireless (Wi-Fi)**, set a custom **Port / SSID Label**, or **Reset to Auto-Detected**.
+   - Double-click any node to open its full Host Inspector.
+5. **Android Editable Topology:** Open Topology on Android and **long-press any device** to choose its upstream Switch/AP, Wired vs. Wi-Fi link style, and custom port/AP label.
+6. **Editable Diagram Exports (`.drawio`, `.mmd`, `.vsdx`, `.png`):** Click **Export Diagram** (or use CLI `--export-diagram` / Web `/api/topology.{drawio,mmd,vsdx}` / MCP `export_topology_mermaid`) to export your customized layout directly into **Draw.io**, **Mermaid**, **Microsoft Visio**, or **PNG**.
+
+---
+
+## 6. Visual Switch Front-Panel (SNMPv2c & SNMPv3 AES-128 + PoE + LLDP/VLAN)
 
 Open via **Tools → Visual Switch Front-Panel** (Desktop) or **Tools → Switch Panel** (Android).
 
-### First-Time Setup: Enabling Read-Only SNMP on Your Managed Switch
-Managed switches ship with SNMP turned off by default. Turn on **read-only SNMP (UDP port 161)** once:
+### Enabling Read-Only SNMP on Your Managed Switch (One-Time Setup)
+Managed switches disable SNMP by default. Enable **read-only SNMP (UDP 161)** once:
+- **Ubiquiti UniFi:** *Settings → System → Advanced → SNMP* → Enable SNMPv2c (e.g. community `public`) or SNMPv3 → Apply.
+- **TP-Link Omada / JetStream:** *Settings → Services → SNMP* (or Switch UI → *SNMP → SNMP Config*) → Enable read-only.
+- **Netgear Smart / Managed:** *System → SNMP → SNMP Configuration* → Enable + Read-Only community.
+- **Cisco / Aruba / HP:** `snmp-server community public RO` (or configure an SNMPv3 USM SHA-256 + AES-128 user).
+- **MikroTik RouterOS:** *IP → SNMP* → Enabled.
+- *Note:* Unmanaged ("dumb") desktop switches have no IP/SNMP and cannot report per-port status.
 
-- **Ubiquiti UniFi:** UniFi Network → *Settings → System → Advanced → SNMP* → Enable SNMPv1/v2c (set community e.g. `public`) or SNMPv3, then Apply.
-- **TP-Link Omada / JetStream:** *Settings → Services → SNMP* (or Switch Web UI → *SNMP → SNMP Config*) → Enable SNMPv2c/v3 read-only.
-- **Netgear Smart / Managed:** Switch Web UI → *System → SNMP → SNMP Configuration* → Enable and add a Read-Only community.
-- **Cisco / Aruba / HP:** CLI: `snmp-server community public RO` (or configure an SNMPv3 USM SHA-256 + AES-128 user).
-- **MikroTik RouterOS:** WinBox / WebFig → *IP → SNMP* → check **Enabled**.
-- *Note:* Unmanaged ("dumb") desktop switches do not have an IP address or SNMP and cannot report individual ports.
-
-### What You Get
-- **Live Rack Faceplate:** Port UP/DOWN LEDs, negotiated speed (`100M` / `1G` / `2.5G` / `10G`), `⚡` PoE active status & Watts, RX/TX counters, and which scanned device is plugged into each port.
-- **SNMPv3 `authPriv`:** Supports SHA-256/SHA-1 authentication AND RFC 3826 AES-128-CFB encryption out of the box.
-- **Hardware Health & OID Explorer:** Shows switch CPU %, Temperature °C, Fan RPM, PSU status, SFP optical power (dBm), and lets you walk any SNMP OID subtree.
+### Features Included
+- **Live Rack Faceplate:** Port UP/DOWN LEDs, speeds (`100M` / `1G` / `2.5G` / `10G`), `⚡` PoE active Watts (`POWER-ETHERNET-MIB`), RX/TX traffic counters, VLAN tags, and mapped scanned devices per port.
+- **Pure-Stdlib SNMPv3 `authPriv`:** SHA-256 / SHA-1 authentication + RFC 3826 FIPS-197 AES-128-CFB encryption (zero external SNMP libraries required).
+- **Switch Health & OID Explorer:** Displays CPU %, Temperature °C, Fan RPM, PSU status, SFP optical power (dBm), and lets you walk any SNMP OID subtree interactively.
 
 ---
 
-## 5. Visual `/24` IPAM Subnet Grid & Live DHCP Pool Sync
+## 7. Visual `/24` IPAM Grid, DHCP Pool Sync, IP-Conflict & Lease History
 
 Open via **Tools → Visual /24 IPAM Utilization Grid** (Desktop) or **Tools → IPAM Grid** (Android).
 
-- Shows every IP from `.0` to `.255` color-coded by device category, with red/amber borders on hosts with security risks and dark cells for free IPs.
-- **Next Free Static IP:** Pick a starting offset (e.g. `.10`, `.50`, `.100`, `.200`) and click **Copy Free IP** to grab an unused static address immediately.
-- **Live DHCP Pool Sync (Desktop):** Enter your local **AdGuard Home**, **Pi-hole v6**, **OPNsense**, or **UniFi** URL & read-only credentials to see live DHCP pool utilization (`"90% full — only 10 IPs left!"`) and lease hostnames right on the grid.
-- **Android Grid Size Toggle:** Defaults to finger-friendly **Large (`8×32`)** cells with host labels, or switch to **Compact (`16×16`)** with one tap.
+- **Color-Coded Utilization Heatmap:** Displays `.0`–`.255` color-coded by device category, red/amber outlines for security risks, and dark cells for free IPs. Android defaults to finger-friendly **Large (`8×32`)** cells with a 1-tap **Compact (`16×16`)** toggle.
+- **Suggest Next Free Static IP:** Pick a starting offset (`.10`, `.50`, `.100`, `.200`) and click **Copy Free IP** to reserve an unused static address instantly.
+- **Live DHCP Pool Sync (Desktop):** Query local **AdGuard Home**, **Pi-hole v6**, **OPNsense**, or **UniFi** read-only APIs to visualize pool utilization (warns at high exhaustion) and DHCP lease hostnames directly on the grid.
+- **Per-IP Lease History & Live IP-Conflict Audit:** Click any cell in the Desktop IPAM Grid (or use CLI `--ip-history <ip>` / `--ip-conflicts`, Web `/api/ip-history`, MCP `get_ip_history`) to view every historical MAC/hostname/vendor that held that IP and highlight 24-hour multi-MAC IP conflicts (`IP_CONFLICT`).
 
 ---
 
-## 6. Wi-Fi Analyzer & 2D Wi-Fi Floorplan Signal Heatmap
+## 8. Wi-Fi Channel Congestion, Evil-Twin Detector & 2D Floorplan Heatmap
 
-### Wi-Fi Channel & Evil-Twin Analyzer (Desktop)
-Open via **Tools → Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer**. Shows neighboring APs, channel congestion, recommended clearest 2.4/5 GHz channels, and flags potential **Evil-Twin** duplicate SSIDs with weaker/open security.
+### Wi-Fi 2.4 / 5 / 6 GHz Channel Congestion & Evil-Twin Analyzer (Desktop)
+Open via **Tools → Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer**. Plots neighboring APs, RF channel overlap curves, recommends the cleanest 2.4 / 5 GHz channels, and alerts on potential **Evil-Twin** duplicate SSIDs running weaker or open encryption.
 
-### How to Map Your Wi-Fi Properly (2D Floorplan Heatmap — Desktop & Android)
-Works with **any** router or AP brand (vendor-neutral, zero location permission needed on Android):
-
-1. **Optional Floorplan (Desktop):** Click **Load Floorplan Image** to import any house/office PNG or JPG (or use the built-in room grid).
-2. **Pin #1 — Stand Next to Your Router/AP:** Stand right beside your main Wi-Fi router and click/tap its location on the map to capture your strong baseline (`-35` to `-50 dBm`).
-3. **Walk Room-to-Room:** Walk to the center of each room and far corners. **Pause 3 seconds** so your Wi-Fi radio updates its RSSI reading, then click/tap your position on the map. Aim for **5–10 pins**.
-4. **Read & Export:**
-   - **Green (`≥ -60 dBm`):** Excellent / Strong
+### 2D Wi-Fi Floorplan Signal Heatmap (Desktop & Android)
+Works with **any** router/AP brand with zero Android location permission:
+1. *(Desktop Optional)* Click **Load Floorplan Image** to import a PNG/JPG floorplan, or use the built-in room grid.
+2. **Pin #1 (Router Baseline):** Stand right next to your main router/AP and click/tap its location on the map (`-35` to `-50 dBm`).
+3. **Walk Room-to-Room:** Move to the center of each room and far corners, **pause 3 seconds** for RSSI to settle, pick a room tag, and tap/click **5–10 pins**.
+4. **Interpret & Export:**
+   - **Green (`≥ -60 dBm`):** Strong / Excellent
    - **Yellow (`-65` to `-74 dBm`):** Fair
-   - **Red (`≤ -75 dBm`):** Weak / Dead Zone (consider adding a wired AP or mesh node nearby)
-   - On Desktop, click **Export PNG** to save the finished coverage map.
-   - *Desktop Ethernet Tip:* If your Desktop PC is wired over Ethernet (no Wi-Fi radio), either use a laptop / the LANsCAN Android app to walk rooms, or enter readings with the Manual dBm spinner.
+   - **Red (`≤ -75 dBm`):** Weak / Dead Zone
+   - Export finished heatmaps to PNG on Desktop. *(If your Desktop PC is Ethernet-only, walk with the Android app or enter dBm readings manually.)*
 
 ---
 
-## 7. Sysadmin Diagnostic Toolbox (LAN vs. WAN Speed, Mail, DNS, Traceroute)
+## 9. Sysadmin Diagnostic Toolbox & LAN vs. WAN Speed Tests
 
 Open via **Tools → Sysadmin Diagnostic Toolbox** (Desktop) or **Tools → Net Tools** (Android).
 
-- **DNS + Mail Inspector:** Queries A, AAAA, MX, TXT, NS, SOA, CNAME, and reverse PTR records; automatically audits **SPF**, **DMARC**, **DKIM selectors**, and live **SMTP STARTTLS / TLS 1.3** certificates.
-- **Traceroute:** Hop-by-hop path with automatic **LAN / CGNAT / Public Internet** scope labels.
-- **WHOIS & CGNAT Detector:** Pure TCP:43 WHOIS lookup + opt-in Public IP & Double-NAT/CGNAT check.
-- **IPv4/IPv6 Subnet & VLAN Calculator:** Instant network, broadcast, mask, usable host range, and VLAN splits.
-- **Latency & RFC 3550 Jitter:** 10-sample stability monitor with visual sparkline and packet-loss % indicator.
-- **Internet (WAN) Speed & Bufferbloat Test (Zero Setup!):** Opt-in 1-tap test measuring ISP download Mbps plus idle vs. loaded latency (**Bufferbloat Grade `A+` to `F`**). Makes zero external connections until you click it.
-- **Local LAN-to-LAN Wi-Fi Speed Test (2-Step Setup):**
-  1. On a Windows/Linux/macOS PC on your LAN, open LANsCAN → *Tools → Toolbox → LAN & WAN Speed* → click **Start Local SpeedTest Server (`:5209`)** (or run `lanscan --speedtest-server` in a terminal).
-  2. On your Android phone or second PC, enter **that PC's LAN IP** (not your router IP!) and click **Run Local LAN Speed Test** to measure pure Wi-Fi/LAN throughput with zero internet involvement.
+- **Multi-Record DNS & Mail Security Inspector:** Pure-stdlib RFC 1035 queries (`A`, `AAAA`, `MX`, `TXT`, `NS`, `SOA`, `CNAME`, `PTR`) plus automated **SPF**, **DMARC**, **DKIM**, and live **SMTP STARTTLS / TLS 1.3** certificate auditing.
+- **Hop-by-Hop Traceroute:** Automatically labels each hop as **LAN**, **CGNAT (`100.64.0.0/10`)**, or **Public Internet**.
+- **WHOIS & Double-NAT / CGNAT Detector:** Pure TCP:43 WHOIS + opt-in Public IP & CGNAT check.
+- **IPv4 / IPv6 Subnet & VLAN Calculator:** Instant CIDR mask, usable range, broadcast, and VLAN splitting.
+- **Latency & RFC 3550 Jitter Monitor:** 10-sample stability monitor with visual sparkline and packet-loss %.
+- **1-Tap Internet (WAN) Speed & Bufferbloat Test:** Opt-in test measuring ISP Mbps + idle vs. loaded latency (**Bufferbloat Grade `A+` to `F`**). Makes zero external traffic until clicked.
+- **Zero-Cloud Local LAN-to-LAN Wi-Fi Speed Test (`:5209`):**
+  1. On a Desktop PC or server on your LAN, open *Toolbox → LAN & WAN Speed* → click **Start Local SpeedTest Server (`:5209`)** (or run `lanscan --speedtest-server`).
+  2. On Android or another PC, enter **that server's LAN IP** (not your router IP!) and click **Run Local LAN Speed Test** to measure real Wi-Fi/Ethernet Download & Upload Mbps locally. *(Also supports optional `iperf3` on port `5201` if installed.)*
 
 ---
 
-## 8. Security Auditing, Offline CVEs, Shadow-AI & Hidden Camera Check
+## 10. Security Auditing, Offline CISA KEV, Authorized Quarantine & Travel Spy-Cam / BLE Check
 
-- **Risk Levels:** `CRITICAL` (act immediately: rogue DHCP, ARP spoofing, unauth Docker/Redis, SMBv1/EternalBlue), `HIGH` (exposed Telnet/FTP/VNC/EOL services), `MEDIUM` (unauthenticated Shadow-AI LLM APIs like Ollama/LM Studio/ComfyUI, weak/expired certs, UPnP WAN forwards), `LOW` (advisory/informational).
-- **Authorized Finding Suppression:** If a finding is intentional on your network (e.g. an internal lab service), click **Suppress / Authorize** on that finding so your Security Grade stays clean without hiding new issues.
-- **100% Offline CVE & EOL Engine:** Matches service banners (OpenSSH, Apache, nginx, Samba, Proxmox, Dropbear, routers) against known critical CVEs & End-of-Life versions locally with zero cloud lookups.
-- **Travel / Hidden Camera Check:** Useful when staying at hotels or rentals — scans for covert IP camera signatures, RTSP video streams (`:554/:8554`), and common spy-camera ports/OUIs alongside physical inspection tips.
-
----
-
-## 9. Host Remote Actions (Desktop)
-
-Select any device in the main host table to access its action buttons:
-- **SSH Inspect (Linux/macOS):** Opt-in read-only hardware, OS, kernel, memory, disk, Docker container, and reboot-needed check using your existing SSH keys (`BatchMode=yes`, zero stored passwords).
-- **WinRM / PS Inspect (Windows):** Opt-in read-only Windows build, logged-on user, CPU/RAM/disk, BitLocker, and uptime check via WinRM or OpenSSH-for-Windows.
-- **Backup Config / Drift Diff:** Pulls running configs via SSH keys from MikroTik, Cisco IOS, EdgeOS/UniFi, OPNsense/pfSense, or Linux hosts, saves timestamped local backups, and highlights line-by-line configuration drift.
-- **Remote Reboot / Shutdown:** Double-confirmed authorized power action (requires typing the exact target IP to execute).
+- **Plain-English Security Findings:** Every finding explains **What is going on**, **Why it matters**, and **What to do**, rated `CRITICAL`, `HIGH`, `MEDIUM`, or `LOW` with device-context awareness (e.g. an AV receiver's local telnet is `LOW`, while an exposed server telnet is `HIGH`; Cobalt Strike C2 / ARP spoofing / Rogue DHCP / unauth Docker/Redis / SMBv1 are `CRITICAL`).
+- **1-Click Finding Suppression:** Authorize intentional lab services inside Host Details so your Executive Security Grade (`A+` to `F`) stays meaningful without silencing new threats.
+- **Missing-PTR DNS Fix Generator:** In **Health & Security → DNS Fixes**, auto-generate copy-paste configs for **AdGuard Home YAML**, **`/etc/hosts` / Pi-hole**, and **`dnsmasq`**.
+- **100% Offline CVE Engine + 1-Click CISA KEV Pack Updater:**
+  - Scans run 100% offline using built-in CVE & EOL signatures (including offline CISA KEV coverage).
+  - Optionally click **Update Offline CISA KEV Pack** (*Enterprise Monitor → Threat Intel & Quarantine*, CLI `--update-cve-db`, or Web `POST /api/cve-pack/update`) to download and SHA-256-verify the public-domain U.S. CISA Known Exploited Vulnerabilities catalog into `~/.config/netscan/cve_pack.json`, tagging actively exploited matches with `[CISA KEV]`.
+- **Opt-In Authorized Host Quarantine (Zero ARP Spoofing):**
+  - Open *Enterprise Monitor → Threat Intel & Quarantine* to isolate or release unauthorized hosts cleanly via real infrastructure APIs: **SNMPv2c Switch Port `ifAdminStatus=down/up`**, **UniFi Controller (`block-sta`/`unblock-sta`)**, **AdGuard Home (`disallowed_clients`)**, or **OPNsense Firewall Alias**.
+  - Requires typing the exact target IP/MAC to confirm, stores zero credentials on disk, and logs `HOST_QUARANTINED` / `HOST_RELEASED` to the Event Timeline.
+- **Travel / Hotel / Airbnb Hidden Camera & BLE Tracker Check:**
+  - Open *Tools → Hidden Camera & Spy-Device Check* (Desktop) or *Tools → Spy Check* (Android) for an instant verdict (`ALL CLEAR` / `REVIEW RECOMMENDED` / `CAMERA DETECTED`), covert-camera/RTSP probing, physical room checklist, and **Nearby BLE Tracker & Covert-Camera Scanning** (detecting AirTag, Find My, SmartTag, Tile, Chipolo, Pebblebee, V380, Tuya, and ESP32-CAM BLE beacons with RSSI proximity estimates).
+- **Executive Print-Ready HTML / PDF Audit Reports:** Click **Export → Executive HTML Report** for a zero-CDN, print-to-PDF-ready management report with Security Grade, inline SVG Topology Map, category breakdown, Security & CISA KEV findings, UPnP WAN forwards, TLS expiry table, and full Host Inventory.
 
 ---
 
-## 10. 24/7 Self-Hosted Web Dashboard, Passive Sensor, Multi-Site, Grafana & MCP
+## 11. Host Remote Actions, Deep SSH/WinRM Inventory & Config Drift Backups
 
-Run LANsCAN headless on a Raspberry Pi, Linux server, or Docker container:
+- **1-Click Launchers:** Web UI (`http://`/`https://`), SSH, RDP, VNC, SMB Share Browser, SFTP, Wake-on-LAN, 5× Ping, and Deep `1–65535` Port Scan.
+- **Quick SSH / WinRM Host Inspect:** Uses existing SSH keys (`BatchMode=yes`, zero stored passwords) or Windows WinRM/PowerShell to pull OS, kernel, CPU, RAM, disk, BitLocker, uptime, and running Docker containers.
+- **Expanded Deep SSH / WinRM Asset Inventory (*Enterprise Monitor → Deep Asset & PCAP*):**
+  - Pulls hardware model/vendor/BIOS serial (automatically populates your Mini-DCIM serial field!), installed package count & sample packages (`dpkg` / `rpm` / `pacman` / Windows Uninstall Registry), pending OS updates / Windows KBs, and mounted disk + ZFS pool utilization alerts (`≥ 85%` WARNING, `≥ 95%` CRITICAL / DEGRADED).
+- **Network Device Config Backup & Drift Diff:** Pulls running configs via SSH keys from MikroTik, Cisco IOS, EdgeOS/UniFi, OPNsense/pfSense, or Linux hosts, saves local timestamped snapshots, and renders a unified drift diff whenever a config changes.
+- **Double-Confirmed Remote Reboot / Shutdown:** Requires typing the exact target IP before executing authorized remote power commands.
+- **Custom Action Scripts & IP List Import:** Define reusable safe host command templates (with `{ip}`, `{mac}`, `{name}`) and import custom `.txt`/`.csv` target IP lists.
 
+---
+
+## 12. Enterprise Monitor: SPAN/PCAP JA4 & p0f, NetFlow/sFlow, Syslog, 30s Uptime, AD/LDAP, NetBox & MQTT
+
+Open via **Tools → Enterprise Monitor** (Desktop):
+
+1. **Passive Traffic Sensor:** Watches ARP, mDNS, and SSDP silently with zero packets sent — logs only real join, MAC-change, or `IP_CONFLICT` events.
+2. **SPAN/TAP Offline `.pcap` Analyzer (*Deep Asset & PCAP* tab & CLI `--analyze-pcap`):** Pure-stdlib decoder for mirrored switch `.pcap` captures extracting **802.1Q VLAN IDs**, **p0f-style TCP SYN passive OS guesses**, and **JA4-format TLS ClientHello fingerprints + SNI hostnames**.
+3. **30-Second Critical Service Uptime Monitor:** Watches `http://`, `https://`, `tcp://host:port`, and `dns://host` endpoints every 30s (also runs inside `--web` via `/api/services` and exports to Prometheus!).
+4. **Hypervisor & Storage Health:** Read-only **Proxmox VE (`PVEAPIToken`)** & key-only SSH **Docker/Podman** discovery with automatic storage (`≥ 85% / 95%`) and RAM (`≥ 90%`) alerts across Timeline, Webhooks, and Prometheus.
+5. **Home Assistant MQTT 3.1.1 Auto-Discovery:** Pure-stdlib MQTT publisher (`--mqtt-host`) exposing every LAN host as a Home Assistant `device_tracker` (`home`/`not_home` + rich JSON attributes) plus 5 Hub sensors (`Online Hosts`, `Offline Hosts`, `Security Grade`, `Security Findings`, `Down Services`).
+6. **NetFlow v5 & sFlow v5 Top-Talkers Collector:** Ingests flow exports from routers/switches (`--netflow-port 2055`, `--sflow-port 6343`) to identify top bandwidth consumers.
+7. **Syslog & SNMPv2c Trap Receiver:** Collects router/switch/firewall Syslog (`--syslog-port 5514`) and SNMP Traps (`--trap-port 1162`) right inside LANsCAN.
+8. **Active Directory / LDAPv3 Enrichment:** Pure-stdlib LDAPv3 BER client enriching scanned hosts with AD computer descriptions, OS versions, and Organizational Units.
+9. **NetBox Sync & Mini-DCIM Printable Rack/QR Labels:** Track physical Location, Rack-U, Serial #, and Warranty dates; export NetBox-ready CSV or push directly to NetBox REST API; print a clean HTML Rack & QR Asset Sticker Sheet (`Ctrl+P`).
+10. **Maintenance Windows, Quiet Hours & Host Snooze:** Silence alerts during scheduled nightly reboots (e.g. `02:00–04:00`) or snooze individual hosts for `1h / 4h / 24h`.
+11. **Prometheus & Grafana:** Scrape `http://<hub-ip>:8765/metrics` and import `packaging/grafana/lanscan_grafana_dashboard.json`.
+
+---
+
+## 13. 24/7 Self-Hosted LANsCAN Web Hub & Android Live Companion Sync Guide
+
+### What Is the 24/7 LANsCAN Hub?
+Instead of paying a monthly subscription to send your private home or office LAN inventory to a third-party cloud, LANsCAN lets you run **your own always-on 24/7 Hub** on any Linux PC, Raspberry Pi, Proxmox LXC, NAS, or Docker container — and connect your **Android app** or any web browser directly to it over your LAN, WireGuard, or Tailscale VPN.
+
+### Step 1 — Start the 24/7 Hub on Your Server / Raspberry Pi / Docker
+
+**Option A: Linux / Raspberry Pi / Proxmox LXC (zero GUI needed):**
 ```bash
-# Basic 24/7 Web Dashboard on port 8765
-lanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MYSECRET
+# Basic 24/7 Hub on port 8765 with a secret Bearer token
+lanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MY_STRONG_SECRET
 
-# Full Enterprise Agent: Passive Sensor + ISP Monitor + Syslog/Traps + NetFlow + Weekly Reports
-lanscan --web --host 0.0.0.0 --port 8765 --interval 300 \
+# Full Enterprise Hub (Passive Sensor + Proxmox + Home Assistant MQTT + ISP Monitor + Syslog + NetFlow)
+lanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MY_STRONG_SECRET \
   --passive-sniffer --isp-monitor \
+  --proxmox-url https://10.10.0.200:8006 --proxmox-token "lanscan@pve!ro=YOUR-UUID" \
+  --mqtt-host 10.10.0.218 \
   --syslog-port 5514 --trap-port 1162 \
   --netflow-port 2055 --sflow-port 6343 \
   --report-schedule weekly
+```
 
-# Remote VLAN / Branch Sync Node pushing into a central Hub
-lanscan --web --target 10.20.0.0/24 --sync-to http://10.10.0.5:8765 \
-  --site-name "Office-VLAN20" --sync-token MYSECRET
+**Option B: Docker Container (`host` network mode so ARP/mDNS discovery sees your real LAN):**
+```bash
+docker run -d --name lanscan-hub --restart unless-stopped \
+  --network host \
+  -e LANSCAN_PORT=8765 \
+  -e LANSCAN_INTERVAL=300 \
+  -e LANSCAN_TOKEN=MY_STRONG_SECRET \
+  -v lanscan_data:/root/.config/netscan \
+  ghcr.io/mrlundaa/lanscan:latest
+```
 
-# Local Model Context Protocol (MCP) server for AI assistants
+**Option C: Multi-Site Branch / Remote VLAN Sync Node:**
+Push a secondary VLAN or remote office into one central Hub:
+```bash
+lanscan --web --target 10.20.0.0/24 \
+  --sync-to http://10.10.0.5:8765 \
+  --site-name "Office-VLAN20" \
+  --sync-token MY_STRONG_SECRET
+```
+
+### Step 2 — Connect Your Android App to the 24/7 Hub
+1. Open the **LANsCAN Android app** and go to the **Settings** tab (gear icon).
+2. Scroll to **24/7 LANsCAN Hub Companion Sync**.
+3. Enter your Hub's URL — for example:
+   - On your home/office Wi-Fi: `http://10.10.0.5:8765`
+   - Over WireGuard / Tailscale from anywhere: `http://100.x.y.z:8765` (or your local HTTPS reverse-proxy URL)
+   - Or paste a single pairing URI: `lanscan://hub?url=http%3A%2F%2F10.10.0.5%3A8765&token=MY_STRONG_SECRET`
+4. If you started the Hub with `--token`, enter the exact same value in **Optional Bearer Token**.
+5. Tap **Sync from Hub**.
+
+### Step 3 — What You Can Do Once Connected
+- **View Server-Grade Discovery on Your Phone:** Instantly loads the Hub's latest inventory including Desktop/Server SNMP Switch Port mappings, Proxmox VM/LXC parent nesting, 24/7 Event Timeline, and Security/CISA KEV findings.
+- **Trigger Remote Scans (`Remote Scan`):** Tell your always-on Hub to run a fresh scan of your home or office LAN even while you are away over VPN.
+- **Use Your Browser Too:** Open `http://<hub-ip>:8765` in any browser to view the live dashboard, export `/api/topology.drawio` / `.mmd` / `.vsdx`, check `/api/ip-conflicts`, `/api/services`, or scrape `/metrics` for Prometheus.
+
+### Security & Firewall Tips for the 24/7 Hub
+- **Never expose port `8765` directly to the public internet without HTTPS + a strong `--token`.** For remote access from outside your home, use **WireGuard**, **Tailscale**, or a TLS reverse proxy (Caddy / Nginx / Traefik).
+- If Android says connection refused or timed out, verify TCP port `8765` is allowed on the Hub host's firewall (`ufw allow 8765/tcp` or `firewall-cmd --add-port=8765/tcp`).
+
+---
+
+## 14. Headless CLI, Automation Exit Codes & Local AI MCP Server
+
+Run LANsCAN completely headless (zero Qt6 / GUI needed) in cron jobs, systemd timers, SSH sessions, or CI pipelines:
+
+```bash
+# Auto-detect subnet, JSON export, exit 2 if any NEW/CHANGED/OFFLINE devices appear
+lanscan --scan auto --diff --fail-on-changes --format json --out scan.json
+
+# OT-Safe low-impact scan for fragile industrial/IoT VLANs
+lanscan --scan 10.50.0.0/24 --mode ot_safe --format table
+
+# Fail with exit code 3 if any HIGH or CRITICAL security findings exist
+lanscan --scan 10.10.0.0/24 --fail-on-risk high
+
+# Offline PCAP SPAN/TAP analysis (802.1Q VLAN + p0f OS + JA4 TLS)
+lanscan --analyze-pcap mirror_capture.pcap --format json
+
+# Update offline CISA KEV catalog, check IP lease history & conflicts, export Draw.io/Mermaid/Visio
+lanscan --update-cve-db
+lanscan --ip-history 10.10.0.42
+lanscan --ip-conflicts
+lanscan --export-diagram topology.drawio
+
+# Wake-on-LAN & Local SpeedTest Server
+lanscan --wol AA:BB:CC:DD:EE:FF
+lanscan --speedtest-server --port 5209
+
+# Local Model Context Protocol (MCP) stdio server for local AI assistants
 lanscan --mcp
 ```
 
-- **Passive Traffic Sensor (`--passive-sniffer` or Desktop `Tools → Start Real-Time Passive Traffic Sensor`):** Watches ARP, mDNS, and SSDP silently with zero packets sent. *Note:* It only logs events when a **brand-new unseen device** joins or an existing IP **changes its MAC address** — if nothing changes on your LAN, it stays quietly silent!
-- **Prometheus & Grafana:** Point Prometheus to `http://<agent-ip>:8765/metrics` and import `packaging/grafana/lanscan_grafana_dashboard.json` into Grafana.
-- **Maintenance Windows & Quiet Hours:** Configure in Desktop *Tools → Enterprise Monitor → Maintenance & Quiet Hours* (or Android Watchdog settings) to silence alerts during scheduled nightly reboots (e.g. `02:00–04:00`) or snooze individual hosts for 1h / 4h / 24h.
+**Automation Exit Codes:** `0` = Clean · `1` = Error · `2` = Changes/Intruders detected (`--fail-on-changes`) · `3` = Risk threshold met (`--fail-on-risk`).
 
 ---
 
-## 11. Troubleshooting & FAQ
+## 15. Independence, Printer Safety, Privacy & Troubleshooting FAQ
 
-- **Why are a few devices unnamed?** Some IoT devices, phones with Private/Randomized Wi-Fi MACs, and firewalled PCs disable mDNS, NetBIOS, SNMP, and reverse DNS. You can assign a permanent friendly **Custom Label & Category** in Host Details (saved by MAC/IP across all future scans) or add PTR records to your local DNS (use **Security → DNS Fixes** to auto-generate AdGuard/dnsmasq/hosts entries!).
-- **Why did Switch Front-Panel say "No SNMP response"?** Enable read-only SNMPv2c or SNMPv3 on your managed switch (Section 4) and ensure UDP port 161 is allowed from your scanning subnet.
-- **Why did Local LAN Speed Test fail?** Make sure you started the SpeedTest Server on a LANsCAN Desktop PC (`:5209`) and entered **that PC's IP** (not your router IP). For quick internet speed with zero setup, use the **1-Tap Internet (WAN) Speed Test** above it.
+### Is LANsCAN Independent of Third-Party Scanners?
+**Yes — 100%.** LANsCAN's discovery, TCP/UDP port scanning, OT-Safe mode, RFC 1035 DNS, NetBIOS, SSDP, SNMPv2c/v3 (with FIPS-197 AES-128), Switch Port Mapper, IPAM, Security & CISA KEV engine, Proxmox/UniFi/MikroTik connectors, MQTT 3.1.1, PCAP/JA4/p0f decoder, Web Hub, Android app, and MCP server are all **100% original clean-room Python/Kotlin standard-library implementations** using open public standards. Optional OS utilities (`nmap`, `arp-scan`, `avahi`, `dig`, `smbclient`, `openssl`, `iperf3`, `ssh`) are never required and never bundled — if absent, LANsCAN falls back cleanly to its own native engine.
 
----
+### Printer Safety Guarantee
+Raw printer spooler ports (`515`, `9100–9107`) are **strictly excluded** from every scan mode (Quick, Full, OT-Safe, Aggressive, Audit, and Deep `1–65535`) on both Desktop and Android, so LAN printers never spit out garbage paper. Printers are identified safely via IPP (`:631`), mDNS, HTTP, and SNMP.
 
-## 12. Advanced v1.5.0 Tools: LLDP/VLAN Uplinks, 30s Service Monitor, NetBox & Rack/QR Labels
-
-- **Automatic Switch-to-Switch Uplinks & VLAN Tags:** Clicking **Auto-Link Switches (SNMP)** inside the Topology Map queries `BRIDGE-MIB`, `Q-BRIDGE-MIB` (VLAN IDs & names), and IEEE 802.1AB `LLDP-MIB` neighbors to automatically link switches/APs together and label VLAN tags on each port.
-- **Android Editable Topology:** Open the Topology Map (Hub icon) and **long-press any device** to choose its upstream Switch/AP, Wired (LAN) vs. Wireless (Wi-Fi), and custom port/AP label.
-- **30-Second Critical Service Uptime Monitor:** Open Desktop *Tools → Enterprise Monitor → Service Uptime (30s)* to watch critical `http://`, `https://`, `tcp://host:port`, or `dns://host` endpoints every 30s (also auto-monitored in `--web` via `/api/services` and exported to Prometheus `/metrics`!).
-- **NetBox 1-Click CSV & REST Sync + Printable Rack/QR Asset Labels:** Open *Tools → Enterprise Monitor → NetBox & Rack/QR DCIM* to assign physical Location, Rack-U, Serial #, and Warranty dates, export NetBox-ready IPAM CSV, sync directly to NetBox's REST API, or generate a printable HTML Rack & QR Asset Sticker Sheet (`Ctrl+P`).
-- **Proxmox VE Hypervisor Auto-Topology & Storage/OOM Alerts (v1.6.0):** Connect read-only via `PVEAPIToken` (Desktop *Tools → Enterprise Monitor → Hypervisor & Storage*, Topology *Nest Proxmox VMs*, or `--web --proxmox-url https://10.10.0.200:8006 --proxmox-token user@pam!id=uuid`) to auto-nest QEMU VMs & LXC containers under their parent Proxmox host and fire Timeline / Webhook / Prometheus alerts whenever any storage pool crosses 85% / 95% or node RAM crosses 90%.
-- **Home Assistant MQTT Auto-Discovery (v1.6.0):** Pure-stdlib OASIS MQTT 3.1.1 publisher (*Enterprise Monitor → Home Assistant MQTT* or `--web --mqtt-host 10.10.0.218`) exposing every LAN device as a Home Assistant `device_tracker` (`home`/`not_home`) plus 5 Hub sensors (Online Hosts, Offline Hosts, Security Grade, Security Findings, Down Services), alongside Telegram, Pushover, and Microsoft Teams webhook support.
-- **Editable Topology Diagram Exports (v1.6.0):** Export your customized Topology Map (preserving drag-and-drop positions, wired/wireless links, SNMP ports, and nested VMs) to **Draw.io (`.drawio`)**, **Mermaid (`.mmd`)**, or **Microsoft Visio (`.vsdx`)** from Topology *Export Diagram*, CLI `--export-diagram`, Web Hub `/api/topology.*`, or MCP.
-- **Zero-Cloud Android ↔ `--web` Hub Live Companion Sync (v1.6.0):** Open Android *Settings → 24/7 LANsCAN Hub Companion Sync*, enter your self-hosted LANsCAN `--web` URL (or `lanscan://hub?url=...&token=...`) + optional Bearer token over LAN, WireGuard, or Tailscale to view Desktop/Docker SNMP, Proxmox VM nesting, and Event Timelines remotely and trigger scans with zero third-party cloud.
-- **Offline CISA KEV & Vulnerability Pack Updater (v1.7.0):** LANsCAN scans 100% offline by default, with an opt-in 1-click **Update Offline CISA KEV Pack** button (*Enterprise Monitor → Threat Intel & Quarantine*, CLI `--update-cve-db`, Web `POST /api/cve-pack/update`) that caches the public CISA Known Exploited Vulnerabilities catalog locally and tags actively exploited CVEs with `[CISA KEV]` across Desktop & Android.
-- **Opt-In Authorized Host Quarantine (Zero ARP Spoofing — v1.7.0):** Isolate or release unauthorized hosts cleanly through real infrastructure APIs (*Enterprise Monitor → Threat Intel & Quarantine*): SNMPv2c Switch Port `ifAdminStatus=down/up`, UniFi Controller `block-sta`/`unblock-sta`, AdGuard Home client pause, or OPNsense firewall alias — every action requires exact target IP/MAC confirmation and logs to the Event Timeline.
-- **Live IP-Conflict Detection & Per-IP Lease History Audit (v1.7.0):** Tracks historical MAC/hostname holders for every IP address across scans and detects real-time MAC flapping (`IP_CONFLICT`). Click any cell in the **Visual `/24` IPAM Grid** (or call CLI `--ip-history` / `--ip-conflicts`, Web `/api/ip-history`, MCP `get_ip_history`) to inspect past lease holders and active conflicts.
-- **Nearby BLE Tracker & Covert-Camera Scanner (v1.7.0):** Inside *Tools → Hidden Camera & Spy-Device Check*, click **Scan Nearby BLE Trackers & Cams** (Linux BlueZ + Android classifier) to flag nearby AirTag, Find My, Samsung SmartTag, Tile, Chipolo, Pebblebee, V380, Tuya, and ESP32-CAM BLE beacons with RSSI proximity estimates.
-- **Expanded Opt-In Deep SSH / WinRM Inventory (v1.8.0):** Open *Tools → Enterprise Monitor → Deep Asset & PCAP* to pull installed software packages, pending updates/hotfixes, hardware/BIOS serial numbers (auto-saved directly into Mini-DCIM), and mounted disk / ZFS pool health alerts (`≥ 85%` warning, `≥ 95%` critical) via key-only SSH (Linux) or opt-in WinRM/PowerShell (Windows) with zero stored credentials.
-- **UniFi / MikroTik Wi-Fi Client → Access Point Auto-Topology (v1.8.0):** Inside the Topology Map, click **Auto-Link Wi-Fi APs** and enter your read-only UniFi Controller or MikroTik REST API credentials (never persisted) to map wireless clients to their exact Access Point IP with `SSID · Band · RSSI dBm` dashed links.
-- **SPAN/TAP Passive Packet Decoder & Offline `.pcap` Analyzer (v1.8.0):** Analyze mirrored switch SPAN/TAP captures offline via *Enterprise Monitor → Deep Asset & PCAP* or CLI (`lanscan --analyze-pcap capture.pcap --format json`) with pure-stdlib 802.1Q VLAN tag decoding, p0f-style TCP SYN passive OS fingerprinting, and JA4-format TLS ClientHello fingerprinting.
-- **Explicit `OT-Safe (Low-Impact)` Scan Mode + Read-Only Industrial Probes (v1.8.0):** Select **OT-Safe (Low-Impact)** on Desktop, Android, or CLI (`--mode ot_safe`) when scanning fragile PLCs, RTUs, medical devices, or legacy IoT. Concurrency and packet rate are strictly capped, raw printer spooler ports (`515, 9100–9107`) are excluded, and read-only **Modbus TCP (`:502` MEI 43/14)** Device Identification and **OPC UA (`:4840` HEL/ACK)** probing identify industrial controllers safely.
+### Frequently Asked Questions
+- **Why are a few devices unnamed?** Phones with Private/Randomized MACs and firewalled IoT devices often disable mDNS, NetBIOS, SNMP, and reverse DNS. Tap/click the device to assign a permanent **Custom Label & Category**, or use **Health & Security → DNS Fixes** to generate local PTR entries for AdGuard Home / Pi-hole / dnsmasq.
+- **Why did Switch Front-Panel say "No SNMP response"?** Enable read-only SNMPv2c or SNMPv3 on your managed switch (Section 6) and ensure UDP port `161` is reachable from your scanning subnet.
+- **Why did Local LAN Speed Test fail?** Start the SpeedTest Server (`:5209`) on a LANsCAN Desktop PC or server first, then enter **that server's IP** (not your router IP). For instant internet speed with zero setup, use the **1-Tap WAN Speed & Bufferbloat Test**.
+- **Why is the Passive Traffic Sensor quiet?** It intentionally logs only **new unseen devices**, **MAC address swaps**, and **live IP conflicts** — silence means your LAN is stable!
+- **Why did Windows SmartScreen or macOS Gatekeeper show a warning?** Open-source releases are currently unsigned while code signing is being arranged (see `CODE_SIGNING_POLICY.md`). Always verify `SHA256SUMS.txt` from the official GitHub Releases page.

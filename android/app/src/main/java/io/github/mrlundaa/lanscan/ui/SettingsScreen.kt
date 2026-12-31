@@ -91,12 +91,14 @@ internal fun SettingsAndSupportScreen(
                 if (showManual) {
                     HorizontalDivider()
                     val guideItems = listOf(
-                        "1. Scanning & Unnamed Devices" to "Full Smart Scan checks ~206 ports (excluding raw printer ports 515 & 9100–9107) and automatically retries sleeping Wi-Fi devices. Some phones/IoT devices block mDNS/NetBIOS/rDNS — tap any device to save a permanent Custom Label & Category.",
-                        "2. Visual Switch Front-Panel (SNMP)" to "Enable read-only SNMP (UDP 161) on your managed switch first: UniFi (Settings → System → Advanced → SNMP), TP-Link Omada (Settings → Services → SNMP), Netgear (System → SNMP), Cisco ('snmp-server community public RO'), MikroTik (IP → SNMP → Enabled). Supports SNMPv2c and SNMPv3 SHA-256 + AES-128.",
-                        "3. 2D Wi-Fi Floorplan Heatmap" to "Open Tools → Net Tools → Wi-Fi & Heatmap. Stand beside your router first and tap its spot on the grid. Walk room-to-room, wait 3 seconds for dBm to settle, select a room tag, and tap 5–8 pins. Green = Strong, Yellow = Fair, Red = Dead Zone.",
-                        "4. Internet (WAN) vs Local LAN Speed Test" to "Internet (WAN) Speed & Bufferbloat works with 1 tap and zero setup. Local LAN Speed Test measures pure Wi-Fi speed to a PC: start the SpeedTest Server (:5209) on your LANsCAN Desktop PC first, then enter that PC's IP (not your router IP) on Android.",
-                        "5. Security Findings & Suppression" to "Tap any Security finding to read What is going on, Why it matters, and What to do. If a finding is intentional on your lab, suppress/authorize it inside Host Details.",
-                        "6. IPAM Grid & Topology" to "IPAM defaults to finger-friendly Large (8×32) cells with a 1-tap Compact (16×16) toggle. Tap colored cells to inspect hosts or dark cells to copy free IPs. On Desktop, you can also drag-and-drop and right-click Topology nodes to assign Switches & Wired/Wi-Fi links."
+                        "1. Scanning, OT-Safe Mode & Unnamed Devices" to "Full Smart Scan checks ~206 ports (strictly excluding raw printer ports 515 & 9100–9107) and automatically retries sleeping Wi-Fi devices. Use OT-Safe (Low-Impact) mode when scanning fragile PLCs, medical gear, or legacy IoT. For unnamed phones/IoT devices that block mDNS/NetBIOS/rDNS, tap any host to save a permanent Custom Label & Category.",
+                        "2. 24/7 LANsCAN Hub Companion Guide" to "Want 24/7 monitoring & Desktop-grade SNMP/Proxmox visibility on your phone with ZERO cloud or subscription? Run LANsCAN headless on any Linux PC, Raspberry Pi, Proxmox LXC, or Docker container:\n• Linux/Pi: lanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MYSECRET\n• Docker: docker run -d --network host -e LANSCAN_TOKEN=MYSECRET ghcr.io/mrlundaa/lanscan:latest\nThen scroll down to '24/7 LANsCAN Hub Companion Sync' below, enter http://<hub-ip>:8765 (works on LAN, WireGuard, or Tailscale) + your token (or paste a lanscan://hub?... pairing URI), and tap Sync from Hub. You can also tap Remote Scan to trigger a fresh scan from anywhere over VPN!",
+                        "3. Visual Switch Front-Panel (SNMPv2c & v3)" to "Enable read-only SNMP (UDP 161) on your managed switch first: UniFi (Settings → System → Advanced → SNMP), TP-Link Omada (Settings → Services → SNMP), Netgear (System → SNMP), Cisco ('snmp-server community public RO'), MikroTik (IP → SNMP → Enabled). Supports SNMPv2c and pure-Kotlin SNMPv3 SHA-256 + AES-128.",
+                        "4. 2D Wi-Fi Floorplan Heatmap" to "Open Tools → Net Tools → Wi-Fi & Heatmap. Stand beside your router first and tap its spot on the grid. Walk room-to-room, wait 3 seconds for dBm to settle, select a room tag, and tap 5–8 pins. Green = Strong, Yellow = Fair, Red = Dead Zone.",
+                        "5. Internet (WAN) vs Local LAN Speed Test" to "Internet (WAN) Speed & Bufferbloat works with 1 tap and zero setup. Local LAN Speed Test measures pure Wi-Fi speed to a PC: start the SpeedTest Server (:5209) on your LANsCAN Desktop PC first, then enter that PC's IP (not your router IP) on Android.",
+                        "6. Security, Offline CISA KEV & Hidden Camera / BLE Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to scan for covert cameras and nearby BLE trackers (AirTag, SmartTag, Tile, V380/ESP32-CAM).",
+                        "7. Editable Topology & IPAM Grid" to "IPAM defaults to finger-friendly Large (8×32) cells with a 1-tap Compact (16×16) toggle — tap colored cells to inspect hosts or dark cells to copy free static IPs. In Topology (Hub icon), long-press any device to assign its upstream Switch/AP, Wired vs. Wi-Fi link, and custom port/SSID label.",
+                        "8. Wi-Fi Watchdog & 100% Independence" to "Enable Wi-Fi Watchdog below for automatic background scans & webhook alerts (Discord, Slack, ntfy, Gotify). LANsCAN Android is 100% self-contained clean-room Kotlin — zero location permission, zero cloud, zero ads, and zero third-party scanner dependencies."
                     )
                     guideItems.forEach { (heading, body) ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -106,7 +108,7 @@ internal fun SettingsAndSupportScreen(
                     }
                 } else {
                     Text(
-                        "Step-by-step setup guides for Managed Switches (SNMP), Wi-Fi Floorplan Heatmap, LAN vs WAN Speed Tests, Security, and Topology.",
+                        "Complete offline guides for Scanning & OT-Safe Mode, 24/7 LANsCAN Hub Setup, Managed Switches (SNMP), Wi-Fi Heatmap, Speed Tests, Security/BLE Check, and Editable Topology.",
                         fontSize = 12.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -318,6 +320,7 @@ internal fun SettingsAndSupportScreen(
         ) {
             var hubUrlIn by remember(state.hubUrl) { mutableStateOf(state.hubUrl) }
             var hubTokIn by remember(state.hubToken) { mutableStateOf(state.hubToken) }
+            var showHubGuide by remember { mutableStateOf(false) }
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("24/7 LANsCAN Hub Companion Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
@@ -325,6 +328,31 @@ internal fun SettingsAndSupportScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                OutlinedButton(
+                    onClick = { showHubGuide = !showHubGuide },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (showHubGuide) "Hide 24/7 Hub Setup Guide" else "How to Set Up & Use the 24/7 Hub")
+                }
+                if (showHubGuide) {
+                    HorizontalDivider()
+                    val hubSteps = listOf(
+                        "What is the 24/7 Hub?" to "An always-on LANsCAN instance running on your own Linux PC, Raspberry Pi, Proxmox LXC, or Docker container. It scans on a schedule, watches passive traffic, tracks 30s service uptime, and stores your history locally — zero third-party cloud or monthly fee.",
+                        "Step 1 — Start the Hub on your server" to "Run on Linux / Raspberry Pi:\nlanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MYSECRET\n\nOr with Docker (host networking so ARP/mDNS sees your real LAN):\ndocker run -d --name lanscan-hub --restart unless-stopped --network host -e LANSCAN_TOKEN=MYSECRET ghcr.io/mrlundaa/lanscan:latest",
+                        "Step 2 — Connect from Android" to "Enter your Hub's address below (e.g. http://10.10.0.5:8765 on LAN, or your WireGuard/Tailscale IP like http://100.x.y.z:8765 when away from home) and enter the matching Bearer Token. You can also paste a single pairing URI: lanscan://hub?url=http%3A%2F%2F10.10.0.5%3A8765&token=MYSECRET.",
+                        "Step 3 — Sync & Trigger Remote Scans" to "• Tap 'Sync from Hub' to pull the Hub's latest hosts, Desktop/Server SNMP Switch Port mappings, Proxmox VM/LXC nesting, and Security/CISA KEV alerts directly into your phone.\n• Tap 'Remote Scan' to instruct your Hub to run a live scan right now — even while you are miles away over VPN.",
+                        "Firewall & Security Tips" to "Allow TCP port 8765 on the Hub's local firewall (e.g. 'ufw allow 8765/tcp'). Never expose port 8765 directly to the public internet — always use WireGuard, Tailscale, or an HTTPS reverse proxy plus a strong --token."
+                    )
+                    hubSteps.forEach { (stepTitle, stepBody) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(stepTitle, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                            Text(stepBody, fontSize = 12.5.sp, lineHeight = 17.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider()
+                }
                 if (state.hubConnectedLabel.isNotBlank()) {
                     Text(
                         state.hubConnectedLabel,

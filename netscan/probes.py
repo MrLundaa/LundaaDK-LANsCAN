@@ -540,7 +540,7 @@ def probe_netbios_udp(ip: str, timeout: float = 0.9) -> list[str]:
 
 
 def probe_ptr_dnspython(ip: str, server_ip: str | None = None, timeout: float = 1.2) -> list[str]:
-    """Cross-platform reverse DNS (PTR) lookup via dnspython (when installed)."""
+    """Cross-platform reverse DNS (PTR) lookup via pure-stdlib RFC 1035 wire client (or dnspython if present)."""
     try:
         import dns.resolver
         import dns.reversename
@@ -553,7 +553,21 @@ def probe_ptr_dnspython(ip: str, server_ip: str | None = None, timeout: float = 
         ans = res.resolve(rev, "PTR")
         return [str(r).rstrip(".") for r in ans if str(r).strip()]
     except Exception:
-        return []
+        pass
+    # 100% independent pure-stdlib RFC 1035 UDP:53 PTR fallback (requires zero external tools or libraries)
+    if server_ip:
+        try:
+            from .net_tools import dns_lookup
+            parts = ip.strip().split(".")
+            if len(parts) == 4:
+                arpa = ".".join(reversed(parts)) + ".in-addr.arpa"
+                res_d = dns_lookup(arpa, record_types=["PTR"], server=server_ip, timeout=timeout)
+                vals = [str(r.get("value") or "").rstrip(".") for r in (res_d.get("records") or []) if r.get("value")]
+                if vals:
+                    return list(dict.fromkeys(vals))
+        except Exception:
+            pass
+    return []
 
 
 def discover_mdns_zeroconf(target_set: set[str], duration: float = 2.6) -> dict[str, dict[str, Any]]:
