@@ -2440,7 +2440,8 @@ class MainWindow(QMainWindow):
                 subprocess.Popen(["cmd", "/k"] + cmd, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010))
             return
         if sys.platform == "darwin":
-            cmd_str = " ".join(cmd).replace('"', '\\"')
+            import shlex
+            cmd_str = shlex.join(cmd).replace("\\", "\\\\").replace('"', '\\"')
             subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{cmd_str}"'])
             return
         if shutil.which("konsole"):

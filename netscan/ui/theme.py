@@ -103,6 +103,13 @@ QLabel#topFieldLabel {
     font-size: 12px;
     font-weight: 700;
 }
+QLabel#infoBanner, QFrame#infoBanner {
+    background-color: #0f172a;
+    color: #e2e8f0;
+    border: 1px solid #1e293b;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
 QPushButton#supportBtn {
     background-color: #111c32;
     color: #f472b6;
@@ -333,6 +340,13 @@ QLabel#topFieldLabel {
     color: #475569;
     font-size: 12px;
     font-weight: 700;
+}
+QLabel#infoBanner, QFrame#infoBanner {
+    background-color: #f1f5f9;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 10px;
 }
 QPushButton#supportBtn {
     background-color: #ffffff;

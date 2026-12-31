@@ -156,7 +156,7 @@ class SwitchPanelDialog(QDialog):
 
         # Collapsible Switch SNMP Setup Guide (auto-hides once a switch responds!)
         self.guide_frame = QFrame()
-        self.guide_frame.setStyleSheet("QFrame { background: #0f172a; border: 1px solid #1e3a5f; border-radius: 8px; }")
+        self.guide_frame.setObjectName("infoBanner")
         gf_lay = QVBoxLayout(self.guide_frame)
         gf_lay.setContentsMargins(12, 8, 12, 8)
         guide_lbl = QLabel(
@@ -173,7 +173,7 @@ class SwitchPanelDialog(QDialog):
         layout.addWidget(self.guide_frame)
 
         self.summary_lbl = QLabel("Select a managed switch and click <b>Query Switch</b> to render live physical port LEDs, speeds, PoE status, hardware sensors, and connected devices.")
-        self.summary_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        self.summary_lbl.setObjectName("infoBanner")
         layout.addWidget(self.summary_lbl)
 
         tabs = QTabWidget()
@@ -208,7 +208,7 @@ class SwitchPanelDialog(QDialog):
         hw_tab = QWidget()
         hw_lay = QVBoxLayout(hw_tab)
         self.hw_summary_lbl = QLabel("Hardware Health (CPU %, Temp °C, Fans, PSU, SFP Optical dBm) populates automatically when you query a switch.")
-        self.hw_summary_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        self.hw_summary_lbl.setObjectName("infoBanner")
         hw_lay.addWidget(self.hw_summary_lbl)
 
         self.sensor_table = QTableWidget(0, 4)

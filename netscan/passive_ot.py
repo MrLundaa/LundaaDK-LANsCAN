@@ -381,6 +381,8 @@ class LiveSpanMonitor:
     so captured Ethernet frames can be fed programmatically or unit-tested on any platform.
     """
 
+    MAX_HOSTS = 4096
+
     def __init__(
         self,
         interface: str,
@@ -424,7 +426,7 @@ class LiveSpanMonitor:
             rec["last_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
             vid = dec.get("vlan_id")
             if vid is not None:
-                if vid not in rec["vlans"]:
+                if vid not in rec["vlans"] and len(rec["vlans"]) < 32:
                     rec["vlans"].append(vid)
                 if vid not in self.known_vlans:
                     self.known_vlans.add(vid)
@@ -442,11 +444,14 @@ class LiveSpanMonitor:
                 rec["os_guess"] = dec["p0f"]["os_guess"]
             if dec.get("ja4"):
                 jf = dec["ja4"]["ja4"]
-                if jf not in rec["ja4"]:
+                if jf not in rec["ja4"] and len(rec["ja4"]) < 32:
                     rec["ja4"].append(jf)
                 sni = dec["ja4"].get("sni")
-                if sni and sni not in rec["snis"]:
+                if sni and sni not in rec["snis"] and len(rec["snis"]) < 64:
                     rec["snis"].append(sni)
+            if len(self.hosts) > self.MAX_HOSTS:
+                keep = sorted(self.hosts.items(), key=lambda kv: kv[1]["packets"], reverse=True)[: self.MAX_HOSTS // 2]
+                self.hosts = dict(keep)
         if new_vlan_alert and callable(self.on_event):
             try:
                 self.on_event(new_vlan_alert)

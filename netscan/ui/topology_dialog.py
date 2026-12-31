@@ -285,7 +285,7 @@ class TopologyDialog(QDialog):
             "<span style='color:#f97316;'>╌╌ WAN Forward / Shadow NAT</span>"
         )
         tip_lbl.setWordWrap(True)
-        tip_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 11.5px;")
+        tip_lbl.setObjectName("infoBanner")
         layout.addWidget(tip_lbl)
 
         self.scene = QGraphicsScene(self)

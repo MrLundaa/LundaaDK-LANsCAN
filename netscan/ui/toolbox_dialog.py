@@ -229,7 +229,7 @@ class ToolboxDialog(QDialog):
         self.mail_result_lbl = QLabel("")
         self.mail_result_lbl.setWordWrap(True)
         self.mail_result_lbl.setVisible(False)
-        self.mail_result_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 6px;")
+        self.mail_result_lbl.setObjectName("infoBanner")
         lay.addWidget(self.mail_result_lbl)
 
         self.dns_table = QTableWidget(0, 4)
@@ -542,7 +542,7 @@ class ToolboxDialog(QDialog):
 
         self.st_result_lbl = QLabel("Zero-cloud local LAN throughput benchmark (supports LANsCAN TCP stream on :5209 or iperf3 on :5201).")
         self.st_result_lbl.setWordWrap(True)
-        self.st_result_lbl.setStyleSheet("padding: 12px; background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; font-size: 13px;")
+        self.st_result_lbl.setObjectName("infoBanner")
         lay.addWidget(self.st_result_lbl)
 
         # Opt-In WAN Speed Test & Bufferbloat Grader

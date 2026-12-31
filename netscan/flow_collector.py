@@ -119,6 +119,9 @@ def parse_sflow_v5(data: bytes) -> list[dict[str, Any]]:
 class FlowTopTalkersCollector:
     """Aggregates NetFlow v5 and sFlow v5 packets into live Top Bandwidth Talkers."""
 
+    MAX_HOSTS = 4096
+    MAX_CONVERSATIONS = 8192
+
     def __init__(
         self,
         netflow_port: int = 2055,
@@ -161,6 +164,17 @@ class FlowTopTalkersCollector:
                 if src and dst:
                     key = (src, dst, dp, proto)
                     self._conversations[key] = self._conversations.get(key, 0) + b
+            # Bound in-memory maps for 24/7 operation on low-RAM hosts (e.g., Raspberry Pi)
+            if len(self._host_bytes) > self.MAX_HOSTS:
+                keep_h = sorted(
+                    self._host_bytes.items(),
+                    key=lambda kv: kv[1]["tx_bytes"] + kv[1]["rx_bytes"],
+                    reverse=True,
+                )[: self.MAX_HOSTS // 2]
+                self._host_bytes = dict(keep_h)
+            if len(self._conversations) > self.MAX_CONVERSATIONS:
+                keep_c = sorted(self._conversations.items(), key=lambda kv: kv[1], reverse=True)[: self.MAX_CONVERSATIONS // 2]
+                self._conversations = dict(keep_c)
 
     def get_top_talkers(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:

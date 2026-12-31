@@ -26,6 +26,7 @@ import io.github.mrlundaa.lanscan.model.RememberedNetwork
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -529,6 +530,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         toastMessage = "Deep scan complete: ${withAnn.services.size} open port(s)"
                     )
                 }
+            } catch (ce: CancellationException) {
+                _state.update { it.copy(deepScanningIp = null) }
+                throw ce
             } catch (e: Exception) {
                 _state.update { it.copy(deepScanningIp = null, errorMessage = e.message) }
             }

@@ -312,6 +312,26 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
         self.assertIsNotNone(rbac_chk.verify_session_cookie(cookie, max_age_sec=3600))
         self.assertIsNone(rbac_chk.verify_session_cookie(cookie, max_age_sec=-1))
 
+        # 4b) 24/7 Collector memory bounds (NetFlow/sFlow & Live SPAN never leak RAM unboundedly)
+        from netscan.flow_collector import FlowTopTalkersCollector
+        from netscan.passive_ot import LiveSpanMonitor
+
+        fc = FlowTopTalkersCollector(netflow_port=0, sflow_port=0)
+        fc.MAX_HOSTS = 20
+        fc.MAX_CONVERSATIONS = 20
+        fc.ingest_flows([
+            {"src_ip": f"10.0.{i // 250}.{i % 250 + 1}", "dst_ip": "1.1.1.1", "dst_port": 443, "proto": "TCP", "bytes": (i + 1) * 100, "packets": 1}
+            for i in range(45)
+        ])
+        self.assertLessEqual(len(fc._host_bytes), fc.MAX_HOSTS)
+        self.assertLessEqual(len(fc._conversations), fc.MAX_CONVERSATIONS)
+        # Highest-traffic host must be preserved after pruning
+        top = fc.get_top_talkers(1)
+        self.assertEqual(top[0]["ip"], "1.1.1.1")
+
+        span = LiveSpanMonitor(interface="")
+        self.assertEqual(span.MAX_HOSTS, 4096)
+
         # Web Hub 2.0 emits hardening HTTP response headers on HTML, JSON, and Prometheus /metrics
         agent = WebAgentState(storage=st, target_range="10.10.0.0/24", interval_sec=0)
         agent.hosts = [h_ok]

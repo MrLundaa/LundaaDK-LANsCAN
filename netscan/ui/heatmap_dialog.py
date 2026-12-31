@@ -164,12 +164,12 @@ class WifiHeatmapDialog(QDialog):
             "<small style='color:#94a3b8;'>Tip: On a desktop PC wired over Ethernet (no Wi-Fi), use the 'Fallback Manual dBm' spinner or map from a laptop / the LANsCAN Android app!</small>"
         )
         self.guide_lbl.setWordWrap(True)
-        self.guide_lbl.setStyleSheet("padding: 8px 12px; background: #0f172a; border: 1px solid #1e3a5f; border-radius: 8px;")
+        self.guide_lbl.setObjectName("infoBanner")
         layout.addWidget(self.guide_lbl)
 
         self.summary_lbl = QLabel("Click anywhere on the floorplan to drop your first Wi-Fi signal pin (works with any router or AP brand).")
         self.summary_lbl.setWordWrap(True)
-        self.summary_lbl.setStyleSheet("padding: 7px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        self.summary_lbl.setObjectName("infoBanner")
         layout.addWidget(self.summary_lbl)
 
         self.canvas = _HeatmapCanvas(self._on_canvas_click)

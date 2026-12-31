@@ -265,7 +265,7 @@ class LanScanner(private val context: Context) {
 
             // Harvest any sleeping Wi-Fi devices whose late ARP reply resolved right after Stage 1
             if (isActive && !isLargeSubnet) {
-                try { kotlinx.coroutines.delay(220L) } catch (_: Exception) {}
+                kotlinx.coroutines.delay(220L)
                 val midArp = OuiLookup.readArpTable()
                 var arpAdded = false
                 for ((aip, amac) in midArp) {
@@ -420,12 +420,12 @@ class LanScanner(private val context: Context) {
             // Let Android's Wi-Fi TX queue drain after Stage 1/1b, then run a fast post-wake multicast
             // mDNS reverse-PTR batch for hosts woken during Stage 1 that slept through Stage 0!
             val postWakeMdnsPtr: Map<String, String> = if (isActive && !isLargeSubnet) {
-                try { kotlinx.coroutines.delay(180L) } catch (_: Exception) {}
+                kotlinx.coroutines.delay(180L)
                 val needWakeMdns = allHostIps.filter { ip ->
                     ip != localIp && passiveResults.mdns[ip]?.hostnames.isNullOrEmpty()
                 }
                 if (needWakeMdns.isNotEmpty()) {
-                    try { ProtocolProbes.batchMdnsReversePtr(needWakeMdns, localIp, windowMs = 950L) } catch (_: Throwable) { emptyMap() }
+                    try { ProtocolProbes.batchMdnsReversePtr(needWakeMdns, localIp, windowMs = 950L) } catch (ce: CancellationException) { throw ce } catch (_: Throwable) { emptyMap() }
                 } else emptyMap()
             } else emptyMap()
 
@@ -471,7 +471,7 @@ class LanScanner(private val context: Context) {
 
                                 // 2nd-chance naming retry after a 200ms DTIM wake pause for sleeping Wi-Fi devices
                                 if (ptrs.isEmpty() && nbNames.isEmpty() && mdnsPtr.isBlank() && llmnrName.isBlank() && md?.hostnames.isNullOrEmpty() && ip != localIp) {
-                                    try { kotlinx.coroutines.delay(200L) } catch (_: Exception) {}
+                                    kotlinx.coroutines.delay(200L)
                                     for ((lbl, srv) in resolvers) {
                                         val res2 = ProtocolProbes.probePtrUdp(ip, srv)
                                         if (res2.isNotEmpty()) { ptrs[lbl] = res2; break }
@@ -680,9 +680,11 @@ class LanScanner(private val context: Context) {
                 }.map { it.ip }
                 if (stillUnnamed.isNotEmpty()) {
                     onProgress(97, "Resolving ${stillUnnamed.size} remaining unnamed host(s)...")
-                    try { kotlinx.coroutines.delay(150L) } catch (_: Exception) {}
+                    kotlinx.coroutines.delay(150L)
                     val rescueMdns = try {
                         ProtocolProbes.batchMdnsReversePtr(stillUnnamed, localIp, windowMs = 800L)
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (_: Throwable) { emptyMap() }
                     val lateArp = OuiLookup.readArpTable()
                     val rescueSem = Semaphore(4)

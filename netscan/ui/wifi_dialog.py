@@ -159,7 +159,7 @@ class WifiAnalyzerDialog(QDialog):
 
         self.summary_lbl = QLabel("Scanning nearby Wi-Fi networks...")
         self.summary_lbl.setWordWrap(True)
-        self.summary_lbl.setStyleSheet("padding: 7px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        self.summary_lbl.setObjectName("infoBanner")
         layout.addWidget(self.summary_lbl)
 
         self.alert_lbl = QLabel("")

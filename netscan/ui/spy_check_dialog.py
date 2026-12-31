@@ -126,12 +126,12 @@ class SpyCheckDialog(QDialog):
         self.ble_lbl = QLabel("")
         self.ble_lbl.setWordWrap(True)
         self.ble_lbl.setVisible(False)
-        self.ble_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; font-size: 12px;")
+        self.ble_lbl.setObjectName("infoBanner")
         layout.addWidget(self.ble_lbl)
 
         self.tips_lbl = QLabel("")
         self.tips_lbl.setWordWrap(True)
-        self.tips_lbl.setStyleSheet("padding: 8px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 12px;")
+        self.tips_lbl.setObjectName("infoBanner")
         layout.addWidget(self.tips_lbl)
 
         self._refresh()
@@ -187,7 +187,8 @@ class SpyCheckDialog(QDialog):
             gateway_ip=self._gateway_ip,
         )
         col = res["verdict_color"]
-        self.verdict_card.setStyleSheet(f"QFrame {{ background: #0f172a; border: 2px solid {col}; border-radius: 10px; padding: 6px; }}")
+        self.verdict_card.setStyleSheet(f"QFrame {{ background: #0f172a; color: #f1f5f9; border: 2px solid {col}; border-radius: 10px; padding: 6px; }}")
+        self.summary_lbl.setStyleSheet("background: transparent; color: #e2e8f0;")
         self.verdict_lbl.setText(f"<span style='font-size:18px;font-weight:800;color:{col};'>{res['verdict']}</span>")
         self.summary_lbl.setText(res["summary"])
 

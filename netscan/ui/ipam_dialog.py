@@ -140,7 +140,7 @@ class IpamDialog(QDialog):
 
         # KPI strip
         self.kpi_lbl = QLabel("")
-        self.kpi_lbl.setStyleSheet("padding: 6px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px;")
+        self.kpi_lbl.setObjectName("infoBanner")
         layout.addWidget(self.kpi_lbl)
 
         # Opt-in Live DHCP Pool Utilization Sync Strip
@@ -169,7 +169,7 @@ class IpamDialog(QDialog):
 
         self.dhcp_status_lbl = QLabel("")
         self.dhcp_status_lbl.setVisible(False)
-        self.dhcp_status_lbl.setStyleSheet("padding: 5px 10px; background: #0f172a; border: 1px solid #334155; border-radius: 6px;")
+        self.dhcp_status_lbl.setObjectName("infoBanner")
         layout.addWidget(self.dhcp_status_lbl)
 
         # Legend
@@ -198,7 +198,7 @@ class IpamDialog(QDialog):
             "<b>Per-IP Lease History & Conflict Audit:</b> Click any IP cell above to see who held that IP over time."
         )
         self.history_lbl.setWordWrap(True)
-        self.history_lbl.setStyleSheet("padding: 7px 10px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; font-size: 12px;")
+        self.history_lbl.setObjectName("infoBanner")
         hist_row.addWidget(self.history_lbl, 1)
         self.open_host_btn = QPushButton("Inspect Selected Host")
         self.open_host_btn.setVisible(False)

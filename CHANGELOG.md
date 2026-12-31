@@ -7,6 +7,20 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.9] - 2026-12-31
+
+### Final Deep-Dive Stability, Light-Mode UI, Memory-Bound & Cancellation Pass
+- **Fixed Light-Mode Invisible Banner Text Across 7 Desktop Dialogs (`netscan/ui/theme.py`, `heatmap_dialog.py`, `ipam_dialog.py`, `spy_check_dialog.py`, `switch_panel_dialog.py`, `toolbox_dialog.py`, `topology_dialog.py`, `wifi_dialog.py`):**
+  - Replaced hardcoded dark `#0f172a` banner backgrounds (which caused dark-on-dark unreadable text in Light Mode) with theme-aware `#infoBanner` QSS rules in both Dark and Light themes (plus explicit light text on the dark `SpyCheckDialog` verdict card).
+- **24/7 Collector Memory Bounds (`netscan/flow_collector.py`, `netscan/passive_ot.py`):**
+  - Added automatic top-talker / top-packet pruning bounds (`MAX_HOSTS = 4096`, `MAX_CONVERSATIONS = 8192`, per-host VLAN/JA4/SNI caps) so 24/7 NetFlow/sFlow and live SPAN monitors never grow unboundedly in RAM on long-running servers or Raspberry Pis.
+- **macOS Terminal Quoting Hardening (`netscan/ui/main_window.py`):**
+  - Switched `_run_in_terminal()` on macOS to `shlex.join(cmd)` with backslash + quote escaping for safe AppleScript Terminal invocation.
+- **Responsive Android Scan Cancellation (`LanScanner.kt`, `MainViewModel.kt`):**
+  - Stopped swallowing `kotlinx.coroutines.CancellationException` around coroutine `delay()` and `batchMdnsReversePtr()` blocks so tapping **Stop** cancels scans immediately.
+- **CI Modernization (`.github/workflows/ci.yml`, `release.yml`):**
+  - Upgraded `actions/setup-java@v4` → `actions/setup-java@v5`.
+
 ## [2.0.8] - 2026-12-31
 
 ### Packaging Fix
