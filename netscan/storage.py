@@ -94,6 +94,24 @@ def _ensure_dirs() -> None:
     os.makedirs(HISTORY_DIR, exist_ok=True)
 
 
+def _atomic_write_json(path: str, data: Any, ensure_ascii: bool = False) -> None:
+    """Crash-safe atomic JSON write via sibling temp file + os.replace()."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=ensure_ascii)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def _merge_colors(saved: dict[str, Any] | None, custom_categories: list[dict[str, str]] | None = None) -> dict[str, dict[str, str]]:
     merged = copy.deepcopy(DEFAULT_COLORS)
     if isinstance(saved, dict):
@@ -172,8 +190,7 @@ class StorageManager:
 
     def save_settings(self) -> None:
         _ensure_dirs()
-        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-            json.dump(self.settings, f, indent=2)
+        _atomic_write_json(SETTINGS_PATH, self.settings, ensure_ascii=True)
 
     def get_colors(self) -> dict[str, dict[str, str]]:
         return self.settings["colors"]
@@ -379,8 +396,7 @@ class StorageManager:
 
     def save_annotations(self) -> None:
         _ensure_dirs()
-        with open(ANNOTATIONS_PATH, "w", encoding="utf-8") as f:
-            json.dump(self.annotations, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(ANNOTATIONS_PATH, self.annotations)
 
     @staticmethod
     def _host_keys(host: HostRecord) -> list[str]:
@@ -466,8 +482,7 @@ class StorageManager:
 
     def save_networks(self) -> None:
         _ensure_dirs()
-        with open(NETWORKS_PATH, "w", encoding="utf-8") as f:
-            json.dump(self.networks, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(NETWORKS_PATH, self.networks)
 
     def get_network_baseline(self, target_range: str, gateway_ip: str = "") -> tuple[dict[str, Any], list[HostRecord]] | None:
         """Find a remembered network baseline matching target_range (+ gateway if present)."""
@@ -559,8 +574,7 @@ class StorageManager:
             "dns_servers": dns_servers,
             "hosts": active,
         }
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(path, payload)
 
         # Prune old snapshots beyond max_history
         self._prune_history()
@@ -721,8 +735,7 @@ class StorageManager:
 
     def _save_timeline(self, events: list[dict[str, Any]]) -> None:
         _ensure_dirs()
-        with open(TIMELINE_PATH, "w", encoding="utf-8") as f:
-            json.dump(events[:1000], f, indent=2, ensure_ascii=False)
+        _atomic_write_json(TIMELINE_PATH, events[:1000])
 
     def get_timeline_events(self, limit: int = 200, host_filter: str = "", event_type: str = "") -> list[dict[str, Any]]:
         events = self._load_timeline()
@@ -802,8 +815,7 @@ class StorageManager:
         }
         sites[clean_name] = rec
         _ensure_dirs()
-        with open(SITES_PATH, "w", encoding="utf-8") as f:
-            json.dump(sites, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(SITES_PATH, sites)
         return rec
 
     def list_remote_sites(self) -> list[dict[str, Any]]:
@@ -893,8 +905,7 @@ class StorageManager:
             entry["ip"] = h.ip
             entry["name"] = h.display_name()
         _ensure_dirs()
-        with open(UPTIME_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(UPTIME_PATH, data)
 
     def get_host_uptime_map(self, target_range: str) -> dict[str, float]:
         """Return {host_id_lower: uptime_pct} for the given target network."""
@@ -1095,9 +1106,7 @@ class StorageManager:
 
     def _save_ip_history(self, data: dict[str, list[dict[str, Any]]]) -> None:
         _ensure_dirs()
-        os.makedirs(os.path.dirname(os.path.abspath(IP_HISTORY_PATH)), exist_ok=True)
-        with open(IP_HISTORY_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(IP_HISTORY_PATH, data)
 
     def record_ip_history(self, hosts: list[HostRecord]) -> list[dict[str, Any]]:
         """Update per-IP lease/holder history for all online hosts and return any detected IP conflicts."""

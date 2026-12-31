@@ -147,6 +147,7 @@ class TestWave4TelemetryAndAgent(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2.0)
             self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
 
             # Authorized with ?token=
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status?token=secret123", timeout=2.0) as r:

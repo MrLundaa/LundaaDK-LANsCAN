@@ -1005,4 +1005,31 @@ class LanScanUnitTests {
         assertEquals("A", okRes.grade)
         assertTrue(okRes.findings.isEmpty())
     }
+
+    @Test
+    fun hardening_eolFalsePositiveImmunity_andCveEolTlsDeduplication() {
+        // 1) Friendly hostnames containing distro codenames must NEVER trigger false-positive EOL alerts
+        for (friendly in listOf("buster-iphone", "focal-speaker", "stretch-band")) {
+            val res = EolEngine.evaluateHost(HostRecord(ip = "10.10.0.20", bestName = friendly), todayIso = "2026-12-31")
+            assertEquals("A", res.grade)
+            assertTrue(res.findings.isEmpty())
+        }
+
+        // 2) Real Debian 10 SSH banner + TLSv1.0 produces specific EOL and deduplicates overlapping CveEngine findings
+        val legacyHost = HostRecord(
+            ip = "10.10.0.22",
+            bestName = "old-debian",
+            services = listOf(
+                ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_7.9p1 Debian-10+deb10u2"),
+                ServiceInfo(port = 443, tls = TlsCertInfo(tlsVersion = "TLSv1.0", daysLeft = 90, selfSigned = false))
+            )
+        )
+        val enriched = HostClassifier.enrich(legacyHost, gatewayIp = "10.10.0.1")
+        assertTrue(enriched.securityFindings.any { "Debian 10 (Buster)" in it.title })
+        assertFalse(enriched.securityFindings.any { it.title == "End-of-Life Linux distribution banner detected via SSH" })
+        val tlsWeakFindings = enriched.securityFindings.filter {
+            "deprecated" in it.title.lowercase() && "tls" in it.title.lowercase()
+        }
+        assertEquals(1, tlsWeakFindings.size)
+    }
 }

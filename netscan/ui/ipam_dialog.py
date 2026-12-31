@@ -28,6 +28,23 @@ from ..models import DEFAULT_COLORS, HostRecord
 from ..storage import StorageManager
 
 
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def _cleanup_qthread(worker: QThread | None) -> None:
+    if worker is not None and worker.isRunning():
+        try:
+            worker.done.disconnect()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        worker.quit()
+        if not worker.wait(300):
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(
+                lambda w=worker: (_DETACHED_WORKERS.remove(w) if w in _DETACHED_WORKERS else None, w.deleteLater())
+            )
+
+
 class _DhcpWorker(QThread):
     done = Signal(dict)
 
@@ -201,6 +218,8 @@ class IpamDialog(QDialog):
             item = self.grid_layout.takeAt(0)
             w = item.widget()
             if w:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
         prefix = self._current_prefix()
@@ -380,3 +399,7 @@ class IpamDialog(QDialog):
         if self._on_select:
             self._on_select(ip)
         self.accept()
+
+    def done(self, result: int) -> None:
+        _cleanup_qthread(self._dhcp_worker)
+        super().done(result)

@@ -199,7 +199,12 @@ def fetch_dhcp_pool_status(
             raw = resp.read().decode("utf-8", errors="ignore")
         data = json.loads(raw)
     except urllib.error.HTTPError as e:
-        return {"error": f"HTTP {e.code} from {url} (verify credentials / API key).", "leases": []}
+        code = e.code
+        try:
+            e.close()
+        except Exception:
+            pass
+        return {"error": f"HTTP {code} from {url} (verify credentials / API key).", "leases": []}
     except Exception as e:
         return {"error": f"Could not reach {url}: {e}", "leases": []}
 

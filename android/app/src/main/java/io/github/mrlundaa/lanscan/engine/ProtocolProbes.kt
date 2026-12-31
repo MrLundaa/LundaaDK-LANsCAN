@@ -1748,9 +1748,12 @@ object ProtocolProbes {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/ipp")
                 }
-                conn.outputStream.use { it.write(bo.toByteArray()) }
-                val raw = conn.inputStream.use { it.readBytes() }
-                conn.disconnect()
+                val raw = try {
+                    conn.outputStream.use { it.write(bo.toByteArray()) }
+                    conn.inputStream.use { it.readBytes() }
+                } finally {
+                    conn.disconnect()
+                }
                 val text = String(raw, Charsets.UTF_8)
                 val idx = text.indexOf("printer-make-and-model")
                 if (idx >= 0 && idx + 24 < raw.size) {
@@ -1767,11 +1770,13 @@ object ProtocolProbes {
     }
 
     fun probeTlsDetailed(ip: String, port: Int): TlsCertInfo? {
+        var raw: Socket? = null
         var sock: SSLSocket? = null
         try {
-            val raw = Socket()
+            raw = Socket()
             raw.connect(InetSocketAddress(ip, port), 1300)
             sock = insecureSslContext.socketFactory.createSocket(raw, ip, port, true) as SSLSocket
+            raw = null
             sock.soTimeout = 1500
             sock.startHandshake()
             val ver = sock.session.protocol.orEmpty()
@@ -1805,6 +1810,7 @@ object ProtocolProbes {
             return null
         } finally {
             try { sock?.close() } catch (_: Exception) {}
+            try { raw?.close() } catch (_: Exception) {}
         }
     }
 
@@ -1822,16 +1828,25 @@ object ProtocolProbes {
                     setHostnameVerifier { _, _ -> true }
                 }
             }
-            val code = conn.responseCode
-            val server = conn.getHeaderField("Server").orEmpty()
-            val powered = conn.getHeaderField("X-Powered-By").orEmpty()
-            val loc = conn.getHeaderField("Location").orEmpty()
-            val authH = conn.getHeaderField("WWW-Authenticate").orEmpty()
-            var body = try {
-                val stream = if (code < 400) conn.inputStream else conn.errorStream
-                stream?.bufferedReader()?.readText()?.take(24000).orEmpty()
-            } catch (_: Exception) { "" }
-            conn.disconnect()
+            var code: Int
+            var server: String
+            var powered: String
+            var loc: String
+            var authH: String
+            var body: String
+            try {
+                code = conn.responseCode
+                server = conn.getHeaderField("Server").orEmpty()
+                powered = conn.getHeaderField("X-Powered-By").orEmpty()
+                loc = conn.getHeaderField("Location").orEmpty()
+                authH = conn.getHeaderField("WWW-Authenticate").orEmpty()
+                body = try {
+                    val stream = if (code < 400) conn.inputStream else conn.errorStream
+                    stream?.bufferedReader()?.use { it.readText() }?.take(24000).orEmpty()
+                } catch (_: Exception) { "" }
+            } finally {
+                conn.disconnect()
+            }
 
             var title = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                 .find(body)?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")?.trim()?.take(100).orEmpty()
@@ -2086,10 +2101,13 @@ object ProtocolProbes {
         val conn = (URL("http://$ip:$port/ping").openConnection() as HttpURLConnection).apply {
             connectTimeout = 1100; readTimeout = 1100
         }
-        val code = conn.responseCode
-        val ver = conn.getHeaderField("X-Influxdb-Version").orEmpty()
-        conn.disconnect()
-        if (ver.isNotBlank() || code == 204) "InfluxDB $ver".trim() else ""
+        try {
+            val code = conn.responseCode
+            val ver = conn.getHeaderField("X-Influxdb-Version").orEmpty()
+            if (ver.isNotBlank() || code == 204) "InfluxDB $ver".trim() else ""
+        } finally {
+            conn.disconnect()
+        }
     } catch (_: Exception) { "" }
 
     fun probeMemcached(ip: String, port: Int = 11211): String = try {
@@ -2495,12 +2513,15 @@ object ProtocolProbes {
             sslSocketFactory = insecureSslContext.socketFactory
             setHostnameVerifier { _, _ -> true }
         }
-        conn.outputStream.use { it.write("""{"function":"HealthCheck","data":{"clientCustomData":""}}""".toByteArray()) }
         val body = try {
-            val stream = if (conn.responseCode < 400) conn.inputStream else conn.errorStream
-            stream?.bufferedReader()?.readText()?.take(4096).orEmpty()
-        } catch (_: Exception) { "" }
-        conn.disconnect()
+            conn.outputStream.use { it.write("""{"function":"HealthCheck","data":{"clientCustomData":""}}""".toByteArray()) }
+            try {
+                val stream = if (conn.responseCode < 400) conn.inputStream else conn.errorStream
+                stream?.bufferedReader()?.use { it.readText() }?.take(4096).orEmpty()
+            } catch (_: Exception) { "" }
+        } finally {
+            conn.disconnect()
+        }
         if ("\"health\"" in body) "Satisfactory (:$port)" else ""
     } catch (_: Exception) { "" }
 
@@ -2825,11 +2846,13 @@ object ProtocolProbes {
                     setHostnameVerifier { _, _ -> true }
                 }
             }
-            val code = conn.responseCode
-            val stream = if (code < 400) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.readText()?.take(24000)
-            conn.disconnect()
-            text
+            try {
+                val code = conn.responseCode
+                val stream = if (code < 400) conn.inputStream else conn.errorStream
+                stream?.bufferedReader()?.use { it.readText() }?.take(24000)
+            } finally {
+                conn.disconnect()
+            }
         } catch (_: Exception) {
             null
         }

@@ -935,9 +935,28 @@ object HostClassifier {
             )
         }
 
-        // 100% Offline CVE & Outdated / EOL Service Banner Checks
-        findings.addAll(CveEngine.evaluateOfflineCves(h))
-        findings.addAll(EolEngine.evaluateHost(h).findings)
+        // 100% Offline CVE & Outdated / EOL Service Banner Checks (deduplicated against TLS & CVE overlaps)
+        val tlsWeakPorts = findings
+            .filter { it.category == "Weak Crypto" && "deprecated tls" in it.title.lowercase() }
+            .mapNotNull { it.port }
+            .toSet()
+        for (cf in CveEngine.evaluateOfflineCves(h)) {
+            if ("deprecated / insecure tls protocol" in cf.title.lowercase() && cf.port in tlsWeakPorts) {
+                continue
+            }
+            findings.add(cf)
+        }
+        val hasRouterOsCve = findings.any { "mikrotik routeros" in it.title.lowercase() }
+        var eolLinuxAdded = false
+        for (ef in EolEngine.evaluateHost(h).findings) {
+            val tl = ef.title.lowercase()
+            if (hasRouterOsCve && "mikrotik routeros" in tl) continue
+            if ("ubuntu " in tl || "debian " in tl) eolLinuxAdded = true
+            findings.add(ef)
+        }
+        if (eolLinuxAdded) {
+            findings.removeAll { it.title.equals("End-of-Life Linux distribution banner detected via SSH", ignoreCase = true) }
+        }
 
         val sortedAll = findings.distinctBy { it.title to it.port }.sortedByDescending { it.severity.order }
         val hostIds = setOfNotNull(h.mac.lowercase().takeIf { it.isNotBlank() }, h.ip.takeIf { it.isNotBlank() })

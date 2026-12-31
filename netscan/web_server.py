@@ -611,9 +611,15 @@ def create_web_server(
                 return rbac.has_role(user, required_role)
             return not bool(state.auth_token)
 
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Referrer-Policy", "no-referrer")
+
         def _send_json(self, obj: Any, code: int = 200) -> None:
             raw = json.dumps(obj, indent=2, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
+            self._send_security_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -627,6 +633,7 @@ def create_web_server(
             if path in ("/", "/index.html"):
                 body = build_web_dashboard_html(state).encode("utf-8")
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -667,6 +674,7 @@ def create_web_server(
                 ov = state.storage.get_topology_overrides(f"{tgt}@{gw}".strip("@"))
                 body = export_topology_drawio(hosts, gateway_ip=gw, overrides=ov).encode("utf-8")
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", "application/xml; charset=utf-8")
                 self.send_header("Content-Disposition", 'attachment; filename="lanscan-topology.drawio"')
                 self.send_header("Content-Length", str(len(body)))
@@ -680,6 +688,7 @@ def create_web_server(
                 ov = state.storage.get_topology_overrides(f"{tgt}@{gw}".strip("@"))
                 body = export_topology_mermaid(hosts, gateway_ip=gw, overrides=ov).encode("utf-8")
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Disposition", 'attachment; filename="lanscan-topology.mmd"')
                 self.send_header("Content-Length", str(len(body)))
@@ -693,6 +702,7 @@ def create_web_server(
                 ov = state.storage.get_topology_overrides(f"{tgt}@{gw}".strip("@"))
                 body = build_topology_vsdx_bytes(hosts, gateway_ip=gw, overrides=ov)
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", "application/vnd.ms-visio.drawing")
                 self.send_header("Content-Disposition", 'attachment; filename="lanscan-topology.vsdx"')
                 self.send_header("Content-Length", str(len(body)))
@@ -740,6 +750,7 @@ def create_web_server(
                     hypervisor_status=state.hypervisor_snapshot or None,
                 ).encode("utf-8")
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
                 self.send_header("Content-Length", str(len(prom_text)))
                 self.end_headers()
@@ -773,6 +784,7 @@ def create_web_server(
             elif path == "/sw.js":
                 sw_js = b"self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('fetch',()=>{});"
                 self.send_response(200)
+                self._send_security_headers()
                 self.send_header("Content-Type", "application/javascript; charset=utf-8")
                 self.send_header("Content-Length", str(len(sw_js)))
                 self.end_headers()

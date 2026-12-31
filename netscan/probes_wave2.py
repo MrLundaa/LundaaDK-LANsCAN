@@ -764,7 +764,11 @@ def audit_upnp_port_forwards(gateway_ip: str = "", timeout: float = 1.8) -> list
                 if key not in seen_keys:
                     seen_keys.add(key)
                     forwards.append(parsed)
-            except urllib.error.HTTPError:
+            except urllib.error.HTTPError as e:
+                try:
+                    e.close()
+                except Exception:
+                    pass
                 break
             except Exception:
                 break

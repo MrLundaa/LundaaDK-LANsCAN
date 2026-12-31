@@ -44,6 +44,23 @@ from ..storage import StorageManager
 from ..wifi_controller import apply_wifi_associations_to_hosts, fetch_mikrotik_wifi_associations, fetch_unifi_wifi_associations
 
 
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def _cleanup_qthread(worker: QThread | None) -> None:
+    if worker is not None and worker.isRunning():
+        try:
+            worker.done.disconnect()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        worker.quit()
+        if not worker.wait(300):
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(
+                lambda w=worker: (_DETACHED_WORKERS.remove(w) if w in _DETACHED_WORKERS else None, w.deleteLater())
+            )
+
+
 class _SnmpLinkWorker(QThread):
     done = Signal(int, str)
 
@@ -277,6 +294,10 @@ class TopologyDialog(QDialog):
 
         self._build_graph()
         self._fit_view()
+
+    def done(self, result: int) -> None:
+        _cleanup_qthread(self._snmp_worker)
+        super().done(result)
 
     def _save_overrides(self) -> None:
         if self._storage:

@@ -1307,6 +1307,8 @@ class MainWindow(QMainWindow):
             item = self.chips_flow.takeAt(0)
             w = item.widget()
             if w:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         self._cat_buttons.clear()
 
@@ -2522,11 +2524,18 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._watch_timer.stop()
         self._update_periodic_timer.stop()
+        if getattr(self, "_passive_sensor", None):
+            try:
+                self._passive_sensor.stop()
+            except Exception:
+                pass
         if self._tray_icon:
             self._tray_icon.hide()
-        for w in (self._scan_worker, self._deep_worker, self._audit_worker, self._ping_worker):
+        for w in (self._scan_worker, self._deep_worker, self._audit_worker, self._ping_worker, self._update_worker):
             if w and w.isRunning():
                 if hasattr(w, "cancel"):
                     w.cancel()
+                else:
+                    w.quit()
                 w.wait(2000)
         super().closeEvent(event)

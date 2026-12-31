@@ -972,31 +972,64 @@ def evaluate_host_security(
             ),
         )
 
-    # 6b) 100% Offline CVE & Outdated/EOL Service Banner Checks
+    # 6b) 100% Offline CVE & Outdated/EOL Service Banner Checks (deduplicated against port-level TLS/SMB checks)
+    tls_weak_ports = {
+        f.get("port")
+        for f in findings
+        if f.get("category") == "Weak Crypto" and "deprecated tls" in str(f.get("title", "")).lower()
+    }
     for cf in evaluate_offline_cves(host):
+        cf_title_l = str(cf.get("title") or "").lower()
+        cf_port = cf.get("port")
+        # Avoid double-penalizing deprecated TLS already evaluated with IoT/server context above
+        if "deprecated / insecure tls protocol" in cf_title_l and cf_port in tls_weak_ports:
+            continue
+        # Upgrade generic SMBv1 finding to the richer CISA-KEV / CVE-2017-0144 finding without double-counting
+        if "smbv1" in cf_title_l and cf_port == 445:
+            findings[:] = [
+                f for f in findings
+                if not (f.get("port") == 445 and str(f.get("title", "")).lower() == "smbv1 file sharing enabled")
+            ]
+            seen_keys.discard(("SMBv1 file sharing enabled", 445))
         add(
             cf.get("severity", "medium"),
             cf.get("category", "CVE / Outdated Software"),
             cf.get("title", "Outdated service"),
             cf.get("detail", ""),
-            cf.get("port"),
+            cf_port,
             explanation=cf.get("explanation", ""),
             impact=cf.get("impact", ""),
             recommendation=cf.get("recommendation", ""),
         )
 
-    # 6c) 100% Offline OS / Software End-of-Life (EOL) Lifecycle Checks
+    # 6c) 100% Offline OS / Software End-of-Life (EOL) Lifecycle Checks (deduplicated against CveEngine)
+    has_php_cve = any("end-of-life php" in str(f.get("title", "")).lower() for f in findings)
+    has_routeros_cve = any("mikrotik routeros" in str(f.get("title", "")).lower() for f in findings)
+    eol_linux_added = False
     for ef in (evaluate_host_lifecycle(host).get("findings") or []):
+        ef_title = str(ef.get("title") or "End-of-Life software detected")
+        ef_title_l = ef_title.lower()
+        if has_php_cve and "php " in ef_title_l:
+            continue
+        if has_routeros_cve and "mikrotik routeros" in ef_title_l:
+            continue
+        if any(d in ef_title_l for d in ("ubuntu ", "debian ")):
+            eol_linux_added = True
         add(
             ef.get("severity", "high"),
             ef.get("category", "OS / Software Lifecycle (EOL)"),
-            ef.get("title", "End-of-Life software detected"),
+            ef_title,
             ef.get("detail", ""),
             None,
             explanation=ef.get("explanation", ""),
             impact=ef.get("impact", ""),
             recommendation=ef.get("recommendation", ""),
         )
+    if eol_linux_added:
+        findings[:] = [
+            f for f in findings
+            if str(f.get("title", "")).lower() != "end-of-life linux distribution banner detected via ssh"
+        ]
 
     # 7) Reverse DNS mismatch warning (informational)
     if host.dns_mismatch:

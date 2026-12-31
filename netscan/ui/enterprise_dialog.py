@@ -443,6 +443,9 @@ class EnterpriseMonitorDialog(QDialog):
 
     def closeEvent(self, event) -> None:
         self._poll_timer.stop()
+        if self._ldap_worker and self._ldap_worker.isRunning():
+            self._ldap_worker.quit()
+            self._ldap_worker.wait(1500)
         if self._trap_rx:
             self._trap_rx.stop()
         if self._flow_rx:

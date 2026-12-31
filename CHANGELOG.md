@@ -7,6 +7,25 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.4] - 2026-12-31
+
+### Cross-Platform Hardening, Accuracy & Reliability Pass
+- **EOL & Security Risk Accuracy Overhaul (Desktop & Android — `netscan/eol_engine.py`, `netscan/security.py`, `EolEngine.kt`, `HostClassifier.kt`):**
+  - Fixed a live bug in `evaluate_host_lifecycle()` that skipped `ServiceInfo` dataclass instances when checking SSH/HTTP banners for EOL software, and added support for both camelCase `sysDescr` and snake_case `sys_descr` SNMP metadata.
+  - Eliminated false-positive EOL matches on friendly device hostnames (e.g., `buster-iphone`, `focal-speaker`) by excluding user-assigned `best_name` and tightening distro codename regexes to require OS context.
+  - Updated Android `EolEngine.evaluateHost()` to use the live system date instead of a static default date.
+  - Deduplicated overlapping risk findings across `security.py` / `HostClassifier.kt`, `CveEngine`, and `EolEngine` (Deprecated TLS, SMBv1/EternalBlue, EOL SSH distro banners, PHP & MikroTik RouterOS) so hosts are never double-penalized for the same weakness.
+- **Crash-Safe Atomic JSON Persistence (`netscan/storage.py`):**
+  - Migrated all 8 JSON write paths (settings, annotations, baselines, snapshots, timeline, remote sites, uptime, IP history) to atomic write-temp-and-replace (`os.replace`) so sudden power loss or crash can never corrupt user data.
+- **Qt6 UI Rendering & Clean Thread Teardown (`netscan/ui/*.py`):**
+  - Fixed the Qt ghost-widget defect across all 5 dynamic layouts (`main_window.py`, `host_detail.py`, `colors_dialog.py`, `ipam_dialog.py`, `switch_panel_dialog.py`) by hiding and unparenting widgets prior to `deleteLater()` — eliminating stretched ghost outlines behind rebuilt category chips.
+  - Hardened `QThread` & background sensor shutdown across `MainWindow`, `EnterpriseMonitorDialog`, `TopologyDialog`, `IpamDialog`, `SpyCheckDialog`, `SwitchPanelDialog`, and `WifiAnalyzerDialog` so closing any window mid-probe never crashes Qt or leaks background threads.
+- **Socket, HTTP Connection & Web Hub 2.0 Security Hardening (`netscan/web_server.py`, `netscan/engine.py`, `probes_wave2.py`, `dhcp_monitor.py`, `service_monitor.py`, `netbox_dcim.py`, `hypervisor_sync.py`, Android `ProtocolProbes.kt`):**
+  - Added standard HTTP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`) to all Web Hub 2.0 HTML, JSON, Prometheus `/metrics`, service-worker, and diagram export responses.
+  - Closed every caught `urllib.error.HTTPError` response across Python probes/connectors (zero `ResourceWarning`s under `python3 -W error::ResourceWarning`) and wrapped all Android `HttpURLConnection` / `SSLSocket` probes in guaranteed `finally { disconnect()/close() }` + `.use {}` stream closures.
+- **Permanent Hardening Regression Tests (`tests/test_ui_smoke.py`, `LanScanUnitTests.kt`):**
+  - Added automated coverage for atomic storage hygiene, EOL false-positive immunity, CVE/EOL/TLS/SMB deduplication, Web Hub 2.0 security headers, and zero orphaned Qt ghost buttons.
+
 ## [2.0.3] - 2026-12-31
 
 ### Desktop UI Polish

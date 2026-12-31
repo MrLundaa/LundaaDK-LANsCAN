@@ -977,12 +977,17 @@ class NetworkScanner:
                 headers = {k.lower(): v for k, v in resp.headers.items()}
                 body = resp.read(32768).decode("utf-8", errors="ignore")
         except urllib.error.HTTPError as e:
-            status = e.code
-            headers = {k.lower(): v for k, v in e.headers.items()}
             try:
+                status = e.code
+                headers = {k.lower(): v for k, v in e.headers.items()}
                 body = e.read(16384).decode("utf-8", errors="ignore")
             except Exception:
                 pass
+            finally:
+                try:
+                    e.close()
+                except Exception:
+                    pass
         except Exception:
             return None
 
@@ -1019,6 +1024,11 @@ class NetworkScanner:
                     body = body + "\n" + b2
                 except Exception:
                     pass
+                finally:
+                    try:
+                        e2.close()
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
@@ -1102,6 +1112,11 @@ class NetworkScanner:
                         break
                 except Exception:
                     pass
+                finally:
+                    try:
+                        e.close()
+                    except Exception:
+                        pass
             except Exception:
                 pass
         return res if (res.get("hostname") or res.get("cert_cn")) else None

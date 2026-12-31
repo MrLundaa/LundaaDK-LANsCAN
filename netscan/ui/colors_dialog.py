@@ -446,6 +446,8 @@ class ColorsDialog(QDialog):
             item = self.custom_list_lay.takeAt(0)
             w = item.widget()
             if w:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
         if not self.custom_categories:

@@ -644,6 +644,8 @@ class HostDetailPanel(QWidget):
             item = self.pills_flow.takeAt(0)
             w = item.widget()
             if w:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
         tags = host.discovery_tags or ["arp_only"]

@@ -40,11 +40,17 @@ def probe_service_target(target: str, timeout: float = 4.0) -> dict[str, Any]:
             ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return {"up": 200 <= code < 500, "latency_ms": ms, "status": f"HTTP {code}", "error": ""}
         except urllib.error.HTTPError as e:
+            code = e.code
+            err_s = str(e)
+            try:
+                e.close()
+            except Exception:
+                pass
             ms = round((time.perf_counter() - t0) * 1000.0, 2)
             # 401/403 means the web app IS alive and protecting itself with auth!
-            if e.code in (401, 403):
-                return {"up": True, "latency_ms": ms, "status": f"HTTP {e.code} (Auth)", "error": ""}
-            return {"up": False, "latency_ms": ms, "status": f"HTTP {e.code}", "error": str(e)}
+            if code in (401, 403):
+                return {"up": True, "latency_ms": ms, "status": f"HTTP {code} (Auth)", "error": ""}
+            return {"up": False, "latency_ms": ms, "status": f"HTTP {code}", "error": err_s}
         except Exception as e:
             return {"up": False, "latency_ms": None, "status": "DOWN", "error": str(e)}
 

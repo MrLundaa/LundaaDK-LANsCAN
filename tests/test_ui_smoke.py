@@ -13,8 +13,9 @@ import tempfile
 import unittest
 
 from netscan import storage
+from netscan.eol_engine import evaluate_host_lifecycle
 from netscan.mcp_server import handle_mcp_request
-from netscan.models import HostRecord
+from netscan.models import HostRecord, ServiceInfo
 from netscan.security import evaluate_host_security
 
 
@@ -241,6 +242,105 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
                 _walk_scope(tree, set())
 
         self.assertEqual(undefined_hits, [], f"Undefined names found in netscan/: {undefined_hits}")
+
+    def test_hardening_atomic_storage_eol_dedup_headers_and_zero_ghost_chips(self) -> None:
+        import datetime
+        import threading
+        import urllib.request
+        from netscan.web_server import WebAgentState, create_web_server
+
+        # 1) Atomic JSON persistence leaves zero stray .tmp.* files
+        st = storage.StorageManager()
+        st.settings["theme"] = "dark"
+        st.save_settings()
+        h_ok = HostRecord(ip="10.10.0.5", best_name="nas", mac="00:11:32:aa:bb:cc")
+        st.save_network_baseline("10.10.0.0/24", "10.10.0.1", [h_ok])
+        st.set_host_annotation(h_ok, "Home NAS", "Trusted", category_override="storage")
+        st.record_uptime_sample("10.10.0.0/24", [h_ok])
+        st.record_ip_history([h_ok])
+        st.save_scan_snapshot("10.10.0.0/24", "full", 1.2, [h_ok], ["10.10.0.1"])
+        stray_tmps = [
+            os.path.join(r, fn)
+            for r, _, fs in os.walk(self._tmp.name)
+            for fn in fs
+            if ".tmp." in fn
+        ]
+        self.assertEqual(stray_tmps, [], f"Stray atomic temp files left behind: {stray_tmps}")
+
+        # 2) EOL false-positive immunity on friendly device names (buster-iphone, focal-speaker)
+        ref = datetime.date(2026, 12, 31)
+        for friendly in ("buster-iphone", "focal-speaker", "stretch-band", "jammy-jam"):
+            h_fp = HostRecord(ip="10.10.0.20", best_name=friendly)
+            res = evaluate_host_lifecycle(h_fp, today=ref)
+            self.assertEqual(res["grade"], "A", f"False-positive EOL on hostname '{friendly}': {res}")
+            self.assertEqual(res["findings"], [])
+
+        # 3) Live ServiceInfo banner EOL detection + CVE/EOL/TLS/SMB deduplication (no double penalties)
+        h_deb10 = HostRecord(
+            ip="10.10.0.22",
+            best_name="old-debian",
+            services=[
+                ServiceInfo(port=22, banner="SSH-2.0-OpenSSH_7.9p1 Debian-10+deb10u2"),
+                ServiceInfo(port=443, tls={"tls_version": "TLSv1.0", "days_left": 90, "self_signed": False}),
+            ],
+            smb={"smbv1": True, "dialect": "NT LM 0.12"},
+        )
+        evaluate_host_security(h_deb10, gateway_ip="10.10.0.1")
+        titles = [f["title"] for f in h_deb10.security_findings]
+        # Debian 10 specific EOL present; generic SSH EOL banner deduplicated
+        self.assertTrue(any("Debian 10 (Buster)" in t for t in titles), f"Expected Debian 10 EOL from ServiceInfo: {titles}")
+        self.assertFalse(any("End-of-Life Linux distribution banner detected via SSH" in t for t in titles), f"Duplicate SSH EOL not deduplicated: {titles}")
+        # Deprecated TLS counted once on port 443
+        tls_hits = [f for f in h_deb10.security_findings if "tls" in f["title"].lower() and "deprecated" in f["title"].lower()]
+        self.assertEqual(len(tls_hits), 1, f"Duplicate deprecated TLS findings: {tls_hits}")
+        # SMBv1 counted once (upgraded to CISA KEV)
+        smb_hits = [f for f in h_deb10.security_findings if "smbv1" in f["title"].lower()]
+        self.assertEqual(len(smb_hits), 1, f"Duplicate SMBv1 findings: {smb_hits}")
+        self.assertEqual(smb_hits[0]["severity"], "critical")
+
+        # 4) Web Hub 2.0 emits hardening HTTP response headers on HTML, JSON, and Prometheus /metrics
+        agent = WebAgentState(storage=st, target_range="10.10.0.0/24", interval_sec=0)
+        agent.hosts = [h_ok]
+        httpd = create_web_server(agent, host="127.0.0.1", port=0)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            for ep in ("/", "/api/status", "/metrics"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}", timeout=3) as resp:
+                    _ = resp.read()
+                    self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff", f"Missing nosniff on {ep}")
+                    self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN", f"Missing X-Frame-Options on {ep}")
+                    self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer", f"Missing Referrer-Policy on {ep}")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 5) MainWindow category chip rebuild leaves ZERO orphaned ghost QPushButtons
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication, QPushButton
+            from netscan.ui.main_window import MainWindow
+        except ImportError:
+            return
+        app = QApplication.instance() or QApplication([])
+        win = MainWindow()
+        try:
+            win._rebuild_category_chips()
+            win._rebuild_category_chips()
+            app.processEvents()
+            layout_widgets = {
+                win.chips_flow.itemAt(i).widget()
+                for i in range(win.chips_flow.count())
+                if win.chips_flow.itemAt(i).widget() is not None
+            }
+            child_buttons = win.chips_container.findChildren(QPushButton)
+            orphans = [b for b in child_buttons if b not in layout_widgets]
+            self.assertEqual(orphans, [], f"Orphaned ghost QPushButtons in chips_container: {orphans}")
+        finally:
+            win.close()
+            win.deleteLater()
+            app.processEvents()
 
 
 if __name__ == "__main__":

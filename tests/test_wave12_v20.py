@@ -191,6 +191,7 @@ class TestWave12V20(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as ctx:
                     urllib.request.urlopen(f"http://127.0.0.1:{port_w}/api/eol", timeout=3)
                 self.assertEqual(ctx.exception.code, 401)
+                ctx.exception.close()
 
                 # Viewer can GET /manifest.json, /api/eol, and / (with PWA + IPAM)
                 alice_auth = "Basic " + base64.b64encode(b"alice:viewpass").decode("ascii")
@@ -212,6 +213,7 @@ class TestWave12V20(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as ctx2:
                     urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port_w}/api/scan", data=b"", headers={"Authorization": alice_auth}, method="POST"), timeout=3)
                 self.assertEqual(ctx2.exception.code, 401)
+                ctx2.exception.close()
 
                 # Admin CAN GET /api/audit-log
                 bob_auth = "Basic " + base64.b64encode(b"bob:adminpass").decode("ascii")

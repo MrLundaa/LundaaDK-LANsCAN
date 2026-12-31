@@ -21,6 +21,23 @@ from ..models import HostRecord
 from ..spy_check import SPYCAM_PORTS, analyze_hidden_cameras, probe_spycam_ports, scan_nearby_ble_devices
 
 
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def _cleanup_qthread(worker: QThread | None) -> None:
+    if worker is not None and worker.isRunning():
+        try:
+            worker.done.disconnect()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        worker.quit()
+        if not worker.wait(300):
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(
+                lambda w=worker: (_DETACHED_WORKERS.remove(w) if w in _DETACHED_WORKERS else None, w.deleteLater())
+            )
+
+
 class _SpyProbeWorker(QThread):
     done = Signal(dict)
 
@@ -195,3 +212,8 @@ class SpyCheckDialog(QDialog):
             if ip:
                 self._on_select(str(ip))
                 self.accept()
+
+    def done(self, result: int) -> None:
+        _cleanup_qthread(self._worker)
+        _cleanup_qthread(self._ble_worker)
+        super().done(result)

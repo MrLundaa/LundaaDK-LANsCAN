@@ -265,7 +265,12 @@ def query_proxmox_cluster(
         if not isinstance(resources, list):
             return {"error": "Unexpected Proxmox API response (check PVEAuditor permissions).", "nodes": [], "storages": [], "guests": [], "alerts": []}
     except urllib.error.HTTPError as e:
-        return {"error": f"Proxmox API HTTP {e.code}: {e.reason}", "nodes": [], "storages": [], "guests": [], "alerts": []}
+        code, reason = e.code, e.reason
+        try:
+            e.close()
+        except Exception:
+            pass
+        return {"error": f"Proxmox API HTTP {code}: {reason}", "nodes": [], "storages": [], "guests": [], "alerts": []}
     except Exception as e:
         return {"error": f"Could not reach Proxmox API: {e}", "nodes": [], "storages": [], "guests": [], "alerts": []}
 

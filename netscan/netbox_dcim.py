@@ -100,12 +100,17 @@ def sync_hosts_to_netbox(
                 else:
                     failed += 1
         except urllib.error.HTTPError as e:
+            code = e.code
+            try:
+                e.close()
+            except Exception:
+                pass
             # 400 "already exists" still means NetBox API is reachable; count separately
-            if e.code == 400:
+            if code == 400:
                 synced += 1
             else:
                 failed += 1
-                last_err = f"HTTP {e.code}"
+                last_err = f"HTTP {code}"
         except Exception as e:
             failed += 1
             last_err = str(e)

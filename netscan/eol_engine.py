@@ -20,12 +20,12 @@ BUILTIN_EOL_RULES: list[dict[str, str]] = [
     {"product": "Windows 10 (Home/Pro)", "pattern": r"\bwindows\s*10\b|build\s*1904[1-5]", "eol": "2025-10-14", "upgrade": "Upgrade to Windows 11 or enroll in Extended Security Updates (ESU)."},
     {"product": "Windows Server 2012 / R2", "pattern": r"server\s*2012", "eol": "2023-10-10", "upgrade": "Migrate workloads to Windows Server 2022/2025."},
     {"product": "Windows Server 2016", "pattern": r"server\s*2016", "eol": "2027-01-12", "upgrade": "Plan migration to Windows Server 2022/2025."},
-    {"product": "Ubuntu 18.04 LTS", "pattern": r"ubuntu[\s/-]*18\.04|bionic", "eol": "2023-05-31", "upgrade": "Upgrade to Ubuntu 24.04 LTS."},
-    {"product": "Ubuntu 20.04 LTS", "pattern": r"ubuntu[\s/-]*20\.04|focal", "eol": "2025-05-31", "upgrade": "Upgrade to Ubuntu 24.04 LTS."},
-    {"product": "Ubuntu 22.04 LTS", "pattern": r"ubuntu[\s/-]*22\.04|jammy", "eol": "2027-04-01", "upgrade": "Plan upgrade to Ubuntu 24.04 LTS."},
-    {"product": "Debian 9 (Stretch)", "pattern": r"debian[\s/-]*9\b|stretch", "eol": "2022-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
-    {"product": "Debian 10 (Buster)", "pattern": r"debian[\s/-]*10\b|buster", "eol": "2024-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
-    {"product": "Debian 11 (Bullseye)", "pattern": r"debian[\s/-]*11\b|bullseye", "eol": "2026-08-31", "upgrade": "Upgrade to Debian 12/13."},
+    {"product": "Ubuntu 18.04 LTS", "pattern": r"ubuntu[\s/-]*(?:18\.04|bionic\b)|\bbionic\s+beaver\b", "eol": "2023-05-31", "upgrade": "Upgrade to Ubuntu 24.04 LTS."},
+    {"product": "Ubuntu 20.04 LTS", "pattern": r"ubuntu[\s/-]*(?:20\.04|focal\b)|\bfocal\s+fossa\b", "eol": "2025-05-31", "upgrade": "Upgrade to Ubuntu 24.04 LTS."},
+    {"product": "Ubuntu 22.04 LTS", "pattern": r"ubuntu[\s/-]*(?:22\.04|jammy\b)|\bjammy\s+jellyfish\b", "eol": "2027-04-01", "upgrade": "Plan upgrade to Ubuntu 24.04 LTS."},
+    {"product": "Debian 9 (Stretch)", "pattern": r"debian[\s/-]*(?:9\b|stretch\b)|deb9u", "eol": "2022-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
+    {"product": "Debian 10 (Buster)", "pattern": r"debian[\s/-]*(?:10\b|buster\b)|deb10u", "eol": "2024-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
+    {"product": "Debian 11 (Bullseye)", "pattern": r"debian[\s/-]*(?:11\b|bullseye\b)|deb11u", "eol": "2026-08-31", "upgrade": "Upgrade to Debian 12/13."},
     {"product": "CentOS 7", "pattern": r"centos[\s/-]*7\b", "eol": "2024-06-30", "upgrade": "Migrate to Rocky Linux 9, AlmaLinux 9, or Debian 12."},
     {"product": "CentOS 8", "pattern": r"centos[\s/-]*8\b", "eol": "2021-12-31", "upgrade": "Migrate to Rocky Linux 9 or AlmaLinux 9."},
     {"product": "Proxmox VE 6", "pattern": r"proxmox.*?\b6\.\d|pve-manager[/\s=]+6\.", "eol": "2022-07-31", "upgrade": "Upgrade to Proxmox VE 8.x."},
@@ -141,21 +141,28 @@ def evaluate_eol_and_packages(
 
 
 def evaluate_host_lifecycle(host: HostRecord, today: datetime.date | None = None) -> dict[str, Any]:
-    """Run offline EOL evaluation across a HostRecord's OS guess, SNMP sysDescr, HTTP headers & banners."""
+    """Run offline EOL evaluation across a HostRecord's OS guess, SNMP sysDescr, HTTP headers & banners.
+
+    Intentionally excludes user-assigned hostnames (`best_name`) so friendly names like
+    'buster-iphone' or 'focal-speaker' never trigger false-positive OS EOL alerts.
+    """
+    snmp = host.snmp or {}
     bits = [
         host.os_guess or "",
-        str((host.snmp or {}).get("sys_descr") or ""),
+        str(snmp.get("sysDescr") or snmp.get("sys_descr") or ""),
         host.summary or "",
-        host.best_name or "",
     ]
     for s in host.services or []:
-        if not isinstance(s, dict):
-            continue
-        bits.append(str(s.get("banner") or ""))
-        http = s.get("http")
+        if isinstance(s, dict):
+            bits.append(str(s.get("banner") or ""))
+            http = s.get("http")
+        else:
+            bits.append(str(getattr(s, "banner", "") or ""))
+            http = getattr(s, "http", None)
         if isinstance(http, dict):
             bits.append(str(http.get("server") or ""))
             bits.append(str(http.get("title") or ""))
+            bits.append(str(http.get("powered_by") or ""))
     res = evaluate_eol_and_packages(" ".join(bits), today=today)
     res["ip"] = host.ip
     res["name"] = host.display_name()

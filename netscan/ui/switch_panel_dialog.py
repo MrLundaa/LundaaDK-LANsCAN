@@ -33,6 +33,23 @@ from ..snmp_telemetry import (
 )
 
 
+_DETACHED_WORKERS: list[QThread] = []
+
+
+def _cleanup_qthread(worker: QThread | None) -> None:
+    if worker is not None and worker.isRunning():
+        try:
+            worker.done.disconnect()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        worker.quit()
+        if not worker.wait(300):
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(
+                lambda w=worker: (_DETACHED_WORKERS.remove(w) if w in _DETACHED_WORKERS else None, w.deleteLater())
+            )
+
+
 class _SwitchQueryWorker(QThread):
     done = Signal(dict)
 
@@ -233,6 +250,11 @@ class SwitchPanelDialog(QDialog):
         foot.addWidget(close_btn)
         layout.addLayout(foot)
 
+    def done(self, result: int) -> None:
+        _cleanup_qthread(self._worker)
+        _cleanup_qthread(self._oid_worker)
+        super().done(result)
+
     def _toggle_guide(self, checked: bool) -> None:
         self.guide_frame.setVisible(checked)
         self.guide_btn.setText("Setup Guide ▾" if checked else "Setup Guide ▸")
@@ -316,7 +338,10 @@ class SwitchPanelDialog(QDialog):
         while self.port_grid.count():
             it = self.port_grid.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                w = it.widget()
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         mono = QFont("Monospace", 8)
         mono.setBold(True)
