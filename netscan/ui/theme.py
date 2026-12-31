@@ -50,8 +50,64 @@ QPushButton, QToolButton {
     color: #e2e8f0;
     border: 1px solid #243249;
     border-radius: 7px;
-    padding: 4px 10px;
+    padding: 0px 10px;
     font-weight: 600;
+}
+QToolButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QFrame#topHeaderCard {
+    background-color: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 10px;
+}
+QFrame#topRowDivider {
+    background-color: #1e293b;
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+QFrame#topVDivider {
+    background-color: #243249;
+    border: none;
+    max-width: 1px;
+    min-width: 1px;
+}
+QLabel#brandTitle {
+    background: transparent;
+    color: #f8fafc;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+}
+QLabel#brandVersionPill {
+    background-color: #111c32;
+    color: #38bdf8;
+    border: 1px solid #243249;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel#topFieldLabel {
+    background: transparent;
+    color: #94a3b8;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#supportBtn {
+    background-color: #111c32;
+    color: #f472b6;
+    border: 1px solid rgba(236, 72, 153, 140);
+    border-radius: 7px;
+    padding: 0px 11px;
+    font-weight: 700;
+}
+QPushButton#supportBtn:hover {
+    background-color: rgba(236, 72, 153, 38);
+    border-color: #ec4899;
+    color: #fbcfe8;
 }
 QPushButton:hover, QToolButton:hover {
     background-color: #1a2944;
@@ -161,8 +217,23 @@ QGroupBox::title {
     padding: 0 4px;
 }
 QCheckBox {
+    background: transparent;
     spacing: 6px;
     color: #cbd5e1;
+}
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid #3b4f6e;
+    background-color: #111c32;
+}
+QCheckBox::indicator:hover {
+    border-color: #38bdf8;
+}
+QCheckBox::indicator:checked {
+    background-color: #2563eb;
+    border-color: #3b82f6;
 }
 """
 
@@ -203,8 +274,64 @@ QPushButton, QToolButton {
     color: #0f172a;
     border: 1px solid #cbd5e1;
     border-radius: 7px;
-    padding: 4px 10px;
+    padding: 0px 10px;
     font-weight: 600;
+}
+QToolButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QFrame#topHeaderCard {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+}
+QFrame#topRowDivider {
+    background-color: #e2e8f0;
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+QFrame#topVDivider {
+    background-color: #cbd5e1;
+    border: none;
+    max-width: 1px;
+    min-width: 1px;
+}
+QLabel#brandTitle {
+    background: transparent;
+    color: #0f172a;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+}
+QLabel#brandVersionPill {
+    background-color: #eff6ff;
+    color: #2563eb;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel#topFieldLabel {
+    background: transparent;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#supportBtn {
+    background-color: #ffffff;
+    color: #db2777;
+    border: 1px solid rgba(219, 39, 119, 140);
+    border-radius: 7px;
+    padding: 0px 11px;
+    font-weight: 700;
+}
+QPushButton#supportBtn:hover {
+    background-color: #fdf2f8;
+    border-color: #db2777;
+    color: #be185d;
 }
 QPushButton:hover, QToolButton:hover {
     background-color: #eff6ff;
@@ -267,6 +394,25 @@ QSplitter::handle {
     background-color: #cbd5e1;
     width: 2px;
     height: 2px;
+}
+QCheckBox {
+    background: transparent;
+    spacing: 6px;
+    color: #0f172a;
+}
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid #94a3b8;
+    background-color: #ffffff;
+}
+QCheckBox::indicator:hover {
+    border-color: #2563eb;
+}
+QCheckBox::indicator:checked {
+    background-color: #2563eb;
+    border-color: #2563eb;
 }
 """
 

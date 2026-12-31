@@ -7,6 +7,15 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.3] - 2026-12-31
+
+### Desktop UI Polish
+- **Redesigned Desktop Top Command Header (`netscan/ui/main_window.py`, `netscan/ui/theme.py`):**
+  - Replaced the crowded single-row toolbar with a crisp, framed **2-row Command Header Card**:
+    - **Row 1 (Navigation & App Bar):** Brand emblem + `LANsCAN` title + version badge on the left; uniformly sized (`32px` height, `94px` min-width) logically grouped buttons on the right: `Topology · Tools · History · Export` | `Colors · Theme` | `Manual · Updates · About · Support`.
+    - **Row 2 (Scan Controls):** `Interface · Target · Profiles · Mode · Root (pkexec) · Scan Network · Watch`, all locked to exact `32px` height with zero double dropdown arrows (`QToolButton::menu-indicator` cleaned).
+  - Updated `_apply_ui_theme()` to automatically adapt all top-bar icon tints and checkbox indicators cleanly across Dark, Light, and System themes.
+
 ## [2.0.2] - 2026-12-31
 
 ### Bugfix

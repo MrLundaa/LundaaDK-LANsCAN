@@ -11,7 +11,7 @@ import sys
 import threading
 from typing import Any
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QSortFilterProxyModel, Qt, QTimer, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -364,106 +364,72 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(10, 8, 10, 6)
         root.setSpacing(8)
 
-        # ---- Row 1: Top Command Bar ----
-        top_bar = QHBoxLayout()
-        top_bar.setSpacing(6)
+        # ---- Unified 2-Row Top Command Header Card (Uniform 32px controls & logical grouping) ----
+        CTRL_H = 32
+        ICO_SZ = QSize(15, 15)
 
-        # Signature LANsCAN Brand Emblem (matching Android TopAppBar)
-        brand_lbl = QLabel()
-        brand_lbl.setPixmap(get_action_icon("radar", "#38bdf8", 22).pixmap(22, 22))
-        brand_lbl.setToolTip(f"{__app_name__} v{__version__}")
-        top_bar.addWidget(brand_lbl)
+        def _make_vdiv() -> QFrame:
+            div = QFrame()
+            div.setObjectName("topVDivider")
+            div.setFixedSize(1, 20)
+            return div
 
-        top_bar.addWidget(QLabel("<b>Interface:</b>"))
-        self.iface_combo = QComboBox()
-        self.iface_combo.setMinimumWidth(145)
-        self.iface_combo.currentIndexChanged.connect(self._on_iface_changed)
-        top_bar.addWidget(self.iface_combo)
+        def _style_top_btn(btn: QPushButton | QToolButton, min_w: int = 0) -> None:
+            btn.setFixedHeight(CTRL_H)
+            btn.setIconSize(ICO_SZ)
+            if min_w > 0:
+                btn.setMinimumWidth(min_w)
 
-        top_bar.addWidget(QLabel("<b>Target:</b>"))
-        self.target_edit = QLineEdit()
-        self.target_edit.setPlaceholderText("192.168.1.1-192.168.1.254 or 192.168.1.0/24 (supports up to /16)")
-        self.target_edit.setMinimumWidth(190)
-        self.target_edit.returnPressed.connect(self._on_scan_clicked)
-        self.target_edit.textChanged.connect(self._update_large_subnet_banner)
-        top_bar.addWidget(self.target_edit, 1)
+        header_card = QFrame()
+        header_card.setObjectName("topHeaderCard")
+        header_lay = QVBoxLayout(header_card)
+        header_lay.setContentsMargins(12, 8, 12, 8)
+        header_lay.setSpacing(8)
 
-        self.profiles_btn = QToolButton()
-        self.profiles_btn.setText("Profiles ▾")
-        self.profiles_btn.setToolTip("Save or switch between Subnet / VLAN scan profiles")
-        self.profiles_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.profiles_btn.setMinimumHeight(28)
-        self._profiles_menu = QMenu(self.profiles_btn)
-        self.profiles_btn.setMenu(self._profiles_menu)
-        self._rebuild_profiles_menu()
-        top_bar.addWidget(self.profiles_btn)
+        # ---- Header Row 1: Brand Identity | Workspace & Tools | Appearance | Help & App ----
+        nav_bar = QHBoxLayout()
+        nav_bar.setContentsMargins(0, 0, 0, 0)
+        nav_bar.setSpacing(6)
 
-        top_bar.addWidget(QLabel("<b>Mode:</b>"))
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItem("Full Smart Scan", "full")
-        self.mode_combo.addItem("Quick Discovery (Fast)", "quick")
-        self.mode_combo.addItem("OT-Safe (Low-Impact / Fragile PLCs & IoT)", "ot_safe")
-        self.mode_combo.addItem("Aggressive (Root: ARP+SYN+OS+UDP+DHCP/LLDP)", "aggressive")
-        self.mode_combo.addItem("Security Audit (NSE + Risk)", "audit")
-        self.mode_combo.addItem("Deep Scan (All 1–65535)", "deep")
-        saved_mode = self.storage.settings.get("last_scan_mode", "full")
-        mi = self.mode_combo.findData(saved_mode)
-        if mi >= 0:
-            self.mode_combo.setCurrentIndex(mi)
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        top_bar.addWidget(self.mode_combo)
+        self.brand_emblem = QLabel()
+        self.brand_emblem.setStyleSheet("background: transparent;")
+        self.brand_emblem.setPixmap(get_action_icon("radar", "#38bdf8", 22).pixmap(22, 22))
+        self.brand_emblem.setToolTip(f"{__app_name__} v{__version__}")
+        nav_bar.addWidget(self.brand_emblem)
 
-        self.priv_chk = QCheckBox("Root (pkexec)")
-        self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP")
-        self.priv_chk.setChecked(saved_mode == "aggressive")
-        if sys.platform == "win32":
-            self.priv_chk.setVisible(False)
-        top_bar.addWidget(self.priv_chk)
+        brand_title = QLabel(__app_name__)
+        brand_title.setObjectName("brandTitle")
+        nav_bar.addWidget(brand_title)
 
-        self.scan_btn = QPushButton(" Scan Network ")
-        self.scan_btn.setIcon(get_action_icon("radar", "#ffffff", 16))
-        self.scan_btn.setMinimumHeight(32)
-        self.scan_btn.setStyleSheet(
-            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
-            "border: 1px solid #3b82f6; border-radius: 7px; padding: 4px 14px; }"
-            "QPushButton:hover { background-color: #1d4ed8; border-color: #38bdf8; }"
-        )
-        self.scan_btn.clicked.connect(self._on_scan_clicked)
-        top_bar.addWidget(self.scan_btn)
+        ver_badge = QLabel(f"v{__version__}")
+        ver_badge.setObjectName("brandVersionPill")
+        nav_bar.addWidget(ver_badge)
 
-        self.watch_btn = QToolButton()
-        self.watch_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.watch_btn.setIcon(get_action_icon("watch", "#38bdf8", 15))
-        self.watch_btn.setText("Watch: Off ▾")
-        self.watch_btn.setToolTip("Auto-rescan on a schedule and send desktop notifications when new or changed devices appear")
-        self.watch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.watch_btn.setMinimumHeight(30)
-        watch_menu = QMenu(self.watch_btn)
-        for mins, lbl in ((0, "Off"), (2, "Every 2 min"), (5, "Every 5 min"), (15, "Every 15 min"), (30, "Every 30 min")):
-            watch_menu.addAction(lbl, lambda _=False, m=mins: self._set_watch_interval(m))
-        watch_menu.addSeparator()
-        watch_menu.addAction("Configure Webhook Alerts (Discord / Slack / ntfy)...", self._on_configure_webhook)
-        self.watch_btn.setMenu(watch_menu)
-        top_bar.addWidget(self.watch_btn)
+        from ..storage import is_portable_mode
+        if is_portable_mode():
+            port_badge = QLabel("Portable USB")
+            port_badge.setStyleSheet(
+                "background-color: rgba(34, 197, 94, 30); color: #22c55e; "
+                "border: 1px solid rgba(34, 197, 94, 110); border-radius: 6px; "
+                "padding: 2px 7px; font-size: 11px; font-weight: 700;"
+            )
+            nav_bar.addWidget(port_badge)
 
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.VLine)
-        sep.setFrameShadow(QFrame.Shadow.Sunken)
-        top_bar.addWidget(sep)
+        nav_bar.addStretch(1)
 
+        # Group 1: Network Views, Tools & Data (Topology · Tools · History · Export)
         self.topo_btn = QPushButton("Topology")
-        self.topo_btn.setIcon(get_action_icon("topology", "#38bdf8", 15))
         self.topo_btn.setToolTip("Open interactive visual LAN topology map (Gateway -> Switches/APs & Shadow Routers -> Clients)")
         self.topo_btn.clicked.connect(self._on_open_topology)
-        top_bar.addWidget(self.topo_btn)
+        _style_top_btn(self.topo_btn, min_w=94)
+        nav_bar.addWidget(self.topo_btn)
 
         self.tools_btn = QToolButton()
         self.tools_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.tools_btn.setIcon(get_action_icon("tools", "#38bdf8", 15))
         self.tools_btn.setText("Tools ▾")
-        self.tools_btn.setToolTip("Visual /24 IPAM Grid, Sysadmin Toolbox (DNS/Traceroute/WHOIS/Subnet/Jitter), and Hidden Camera Check")
+        self.tools_btn.setToolTip("IPAM Grid, Switch Front-Panel, Wi-Fi Analyzer & Heatmap, Enterprise Monitor, Toolbox & Spy Check")
         self.tools_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.tools_btn.setMinimumHeight(30)
+        _style_top_btn(self.tools_btn, min_w=94)
         tools_menu = QMenu(self.tools_btn)
         tools_menu.addAction("Visual /24 IPAM Utilization Grid...", self._on_open_ipam)
         tools_menu.addAction("Visual Switch Front-Panel (SNMPv2c/v3 & PoE)...", lambda: self._on_open_switch_panel(""))
@@ -481,37 +447,20 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("Import Target IPs from File (.txt / .csv)...", self._on_import_ip_list)
         tools_menu.addAction("User Manual & Setup Guides...", self._on_open_manual)
         self.tools_btn.setMenu(tools_menu)
-        top_bar.addWidget(self.tools_btn)
-
-        self.manual_btn = QPushButton("Manual")
-        self.manual_btn.setIcon(get_action_icon("manual", "#38bdf8", 15))
-        self.manual_btn.setToolTip("Open offline LANsCAN User Manual & Setup Guides (Topology, Switch SNMP, Wi-Fi Heatmap, Speed Tests, Web Agent)")
-        self.manual_btn.clicked.connect(self._on_open_manual)
-        top_bar.addWidget(self.manual_btn)
-
-        self.colors_btn = QPushButton("Colors")
-        self.colors_btn.setIcon(get_action_icon("palette", "#38bdf8", 15))
-        self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
-        self.colors_btn.clicked.connect(self._on_open_colors)
-        top_bar.addWidget(self.colors_btn)
-
-        self.theme_btn = QPushButton("")
-        self.theme_btn.setFixedWidth(34)
-        self.theme_btn.setToolTip("Switch LANsCAN Theme: Dark (Signature) / Light / System")
-        self.theme_btn.clicked.connect(self._on_cycle_theme)
-        top_bar.addWidget(self.theme_btn)
+        nav_bar.addWidget(self.tools_btn)
 
         self.history_btn = QPushButton("History")
-        self.history_btn.setIcon(get_action_icon("history", "#38bdf8", 15))
+        self.history_btn.setToolTip("Browse saved scan snapshots and compare network changes over time")
         self.history_btn.clicked.connect(self._on_open_history)
-        top_bar.addWidget(self.history_btn)
+        _style_top_btn(self.history_btn, min_w=94)
+        nav_bar.addWidget(self.history_btn)
 
         self.export_btn = QToolButton()
         self.export_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.export_btn.setIcon(get_action_icon("export", "#38bdf8", 15))
         self.export_btn.setText("Export ▾")
+        self.export_btn.setToolTip("Export scan results as Executive HTML/PDF, Markdown, CSV, or JSON")
         self.export_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.export_btn.setMinimumHeight(30)
+        _style_top_btn(self.export_btn, min_w=94)
         exp_menu = QMenu(self.export_btn)
         exp_menu.addAction("Export Executive HTML / PDF Audit Report (.html)", lambda: self._on_export("html"))
         exp_menu.addSeparator()
@@ -519,31 +468,157 @@ class MainWindow(QMainWindow):
         exp_menu.addAction("Export CSV Spreadsheet (.csv)", lambda: self._on_export("csv"))
         exp_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
         self.export_btn.setMenu(exp_menu)
-        top_bar.addWidget(self.export_btn)
+        nav_bar.addWidget(self.export_btn)
 
-        self.support_btn = QPushButton("Support")
-        self.support_btn.setIcon(get_action_icon("heart", "#ec4899", 14))
-        self.support_btn.setToolTip("Support LANsCAN development via GitHub Sponsors (100% optional — all features are always free)")
-        self.support_btn.setStyleSheet(
-            "QPushButton { color: #ec4899; border-color: rgba(236,72,153,130); font-weight: 600; padding: 4px 10px; }"
-            "QPushButton:hover { background-color: rgba(236,72,153,35); border-color: #ec4899; }"
-        )
-        self.support_btn.clicked.connect(self._on_support)
-        top_bar.addWidget(self.support_btn)
+        nav_bar.addSpacing(2)
+        nav_bar.addWidget(_make_vdiv())
+        nav_bar.addSpacing(2)
+
+        # Group 2: Appearance (Colors · Theme)
+        self.colors_btn = QPushButton("Colors")
+        self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
+        self.colors_btn.clicked.connect(self._on_open_colors)
+        _style_top_btn(self.colors_btn, min_w=94)
+        nav_bar.addWidget(self.colors_btn)
+
+        self.theme_btn = QPushButton("")
+        self.theme_btn.setFixedSize(CTRL_H, CTRL_H)
+        self.theme_btn.setIconSize(QSize(16, 16))
+        self.theme_btn.setToolTip("Switch LANsCAN Theme: Dark (Signature) / Light / System")
+        self.theme_btn.clicked.connect(self._on_cycle_theme)
+        nav_bar.addWidget(self.theme_btn)
+
+        nav_bar.addSpacing(2)
+        nav_bar.addWidget(_make_vdiv())
+        nav_bar.addSpacing(2)
+
+        # Group 3: Help, Updates & App Info (Manual · Updates · About · Support)
+        self.manual_btn = QPushButton("Manual")
+        self.manual_btn.setToolTip("Open offline LANsCAN User Manual & Setup Guides")
+        self.manual_btn.clicked.connect(self._on_open_manual)
+        _style_top_btn(self.manual_btn, min_w=94)
+        nav_bar.addWidget(self.manual_btn)
 
         self.update_btn = QPushButton("Updates")
-        self.update_btn.setIcon(get_action_icon("update", "#38bdf8", 15))
         self.update_btn.setToolTip("Check GitHub Releases for a newer version of LANsCAN")
         self.update_btn.clicked.connect(lambda: self._start_update_check(manual=True))
-        top_bar.addWidget(self.update_btn)
+        _style_top_btn(self.update_btn, min_w=94)
+        nav_bar.addWidget(self.update_btn)
 
         self.about_btn = QPushButton("About")
-        self.about_btn.setIcon(get_action_icon("shield", "#38bdf8", 15))
         self.about_btn.setToolTip(f"About {__app_name__} v{__version__}, License & Legal Notices")
         self.about_btn.clicked.connect(self._on_about)
-        top_bar.addWidget(self.about_btn)
+        _style_top_btn(self.about_btn, min_w=94)
+        nav_bar.addWidget(self.about_btn)
 
-        root.addLayout(top_bar)
+        self.support_btn = QPushButton("Support")
+        self.support_btn.setObjectName("supportBtn")
+        self.support_btn.setIcon(get_action_icon("heart", "#ec4899", 14))
+        self.support_btn.setToolTip("Support LANsCAN development via GitHub Sponsors (100% optional — all features are always free)")
+        self.support_btn.clicked.connect(self._on_support)
+        _style_top_btn(self.support_btn, min_w=94)
+        nav_bar.addWidget(self.support_btn)
+
+        header_lay.addLayout(nav_bar)
+
+        row_div = QFrame()
+        row_div.setObjectName("topRowDivider")
+        header_lay.addWidget(row_div)
+
+        # ---- Header Row 2: Scan Controls (Interface · Target · Profiles · Mode · Root · Scan · Watch) ----
+        scan_bar = QHBoxLayout()
+        scan_bar.setContentsMargins(0, 0, 0, 0)
+        scan_bar.setSpacing(6)
+
+        lbl_iface = QLabel("Interface")
+        lbl_iface.setObjectName("topFieldLabel")
+        scan_bar.addWidget(lbl_iface)
+
+        self.iface_combo = QComboBox()
+        self.iface_combo.setMinimumWidth(190)
+        self.iface_combo.setFixedHeight(CTRL_H)
+        self.iface_combo.currentIndexChanged.connect(self._on_iface_changed)
+        scan_bar.addWidget(self.iface_combo)
+
+        lbl_target = QLabel("Target")
+        lbl_target.setObjectName("topFieldLabel")
+        scan_bar.addWidget(lbl_target)
+
+        self.target_edit = QLineEdit()
+        self.target_edit.setPlaceholderText("192.168.1.1-192.168.1.254 or 192.168.1.0/24 (supports up to /16)")
+        self.target_edit.setMinimumWidth(220)
+        self.target_edit.setFixedHeight(CTRL_H)
+        self.target_edit.returnPressed.connect(self._on_scan_clicked)
+        self.target_edit.textChanged.connect(self._update_large_subnet_banner)
+        scan_bar.addWidget(self.target_edit, 1)
+
+        self.profiles_btn = QToolButton()
+        self.profiles_btn.setText("Profiles ▾")
+        self.profiles_btn.setToolTip("Save or switch between Subnet / VLAN scan profiles")
+        self.profiles_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        _style_top_btn(self.profiles_btn, min_w=86)
+        self._profiles_menu = QMenu(self.profiles_btn)
+        self.profiles_btn.setMenu(self._profiles_menu)
+        self._rebuild_profiles_menu()
+        scan_bar.addWidget(self.profiles_btn)
+
+        lbl_mode = QLabel("Mode")
+        lbl_mode.setObjectName("topFieldLabel")
+        scan_bar.addWidget(lbl_mode)
+
+        self.mode_combo = QComboBox()
+        self.mode_combo.setFixedHeight(CTRL_H)
+        self.mode_combo.setMinimumWidth(220)
+        self.mode_combo.addItem("Full Smart Scan", "full")
+        self.mode_combo.addItem("Quick Discovery (Fast)", "quick")
+        self.mode_combo.addItem("OT-Safe (Low-Impact / Fragile PLCs & IoT)", "ot_safe")
+        self.mode_combo.addItem("Aggressive (Root: ARP+SYN+OS+UDP+DHCP/LLDP)", "aggressive")
+        self.mode_combo.addItem("Security Audit (NSE + Risk)", "audit")
+        self.mode_combo.addItem("Deep Scan (All 1–65535)", "deep")
+        saved_mode = self.storage.settings.get("last_scan_mode", "full")
+        mi = self.mode_combo.findData(saved_mode)
+        if mi >= 0:
+            self.mode_combo.setCurrentIndex(mi)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        scan_bar.addWidget(self.mode_combo)
+
+        self.priv_chk = QCheckBox("Root (pkexec)")
+        self.priv_chk.setFixedHeight(CTRL_H)
+        self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP")
+        self.priv_chk.setChecked(saved_mode == "aggressive")
+        if sys.platform == "win32":
+            self.priv_chk.setVisible(False)
+        scan_bar.addWidget(self.priv_chk)
+
+        scan_bar.addSpacing(2)
+
+        self.scan_btn = QPushButton("Scan Network")
+        self.scan_btn.setIcon(get_action_icon("radar", "#ffffff", 15))
+        _style_top_btn(self.scan_btn, min_w=132)
+        self.scan_btn.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
+            "border: 1px solid #3b82f6; border-radius: 7px; padding: 0px 14px; }"
+            "QPushButton:hover { background-color: #1d4ed8; border-color: #38bdf8; }"
+        )
+        self.scan_btn.clicked.connect(self._on_scan_clicked)
+        scan_bar.addWidget(self.scan_btn)
+
+        self.watch_btn = QToolButton()
+        self.watch_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.watch_btn.setText("Watch: Off ▾")
+        self.watch_btn.setToolTip("Auto-rescan on a schedule and send desktop notifications when new or changed devices appear")
+        self.watch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        _style_top_btn(self.watch_btn, min_w=114)
+        watch_menu = QMenu(self.watch_btn)
+        for mins, lbl in ((0, "Off"), (2, "Every 2 min"), (5, "Every 5 min"), (15, "Every 15 min"), (30, "Every 30 min")):
+            watch_menu.addAction(lbl, lambda _=False, m=mins: self._set_watch_interval(m))
+        watch_menu.addSeparator()
+        watch_menu.addAction("Configure Webhook Alerts (Discord / Slack / ntfy)...", self._on_configure_webhook)
+        self.watch_btn.setMenu(watch_menu)
+        scan_bar.addWidget(self.watch_btn)
+
+        header_lay.addLayout(scan_bar)
+        root.addWidget(header_card)
 
         # ---- Update Available Notification Banner (hidden until a newer GitHub Release is found) ----
         self.update_banner = QFrame()
@@ -1010,11 +1085,11 @@ class MainWindow(QMainWindow):
         self.progress_frame.setVisible(True)
         self.progress_bar.setValue(2)
         self.progress_label.setText("Starting network scan...")
-        self.scan_btn.setText("  Stop Scan  ")
+        self.scan_btn.setText("Stop Scan")
         self.scan_btn.setStyleSheet(
             "QPushButton { background-color: #dc2626; color: #ffffff; font-weight: 700; "
-            "border-radius: 6px; padding: 4px 14px; }"
-            "QPushButton:hover { background-color: #b91c1c; }"
+            "border: 1px solid #ef4444; border-radius: 7px; padding: 0px 14px; }"
+            "QPushButton:hover { background-color: #b91c1c; border-color: #f87171; }"
         )
 
         self._scan_worker = FullScanWorker(cfg, self)
@@ -1025,11 +1100,11 @@ class MainWindow(QMainWindow):
         self._scan_worker.start()
 
     def _reset_scan_button(self) -> None:
-        self.scan_btn.setText("  Scan Network  ")
+        self.scan_btn.setText("Scan Network")
         self.scan_btn.setStyleSheet(
             "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
-            "border-radius: 6px; padding: 4px 14px; }"
-            "QPushButton:hover { background-color: #1d4ed8; }"
+            "border: 1px solid #3b82f6; border-radius: 7px; padding: 0px 14px; }"
+            "QPushButton:hover { background-color: #1d4ed8; border-color: #38bdf8; }"
         )
 
     def _on_scan_progress(self, pct: int, msg: str) -> None:
@@ -1181,6 +1256,22 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(get_theme_stylesheet(mode))
         ico_col = "#2563eb" if mode == "light" else "#38bdf8"
+        if hasattr(self, "brand_emblem"):
+            self.brand_emblem.setPixmap(get_action_icon("radar", ico_col, 22).pixmap(22, 22))
+        for attr, icon_name in (
+            ("topo_btn", "topology"),
+            ("tools_btn", "tools"),
+            ("history_btn", "history"),
+            ("export_btn", "export"),
+            ("colors_btn", "palette"),
+            ("manual_btn", "manual"),
+            ("update_btn", "update"),
+            ("about_btn", "shield"),
+            ("watch_btn", "watch"),
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setIcon(get_action_icon(icon_name, ico_col, 15))
         if hasattr(self, "theme_btn"):
             if mode == "dark":
                 self.theme_btn.setIcon(get_action_icon("theme_dark", "#38bdf8", 16))
@@ -1861,7 +1952,7 @@ class MainWindow(QMainWindow):
             self.watch_btn.setText(f"● Watch: {self._watch_interval_min}m ▾")
             self.watch_btn.setStyleSheet(
                 "QToolButton { background-color: rgba(34, 197, 94, 42); border: 1px solid #22c55e; "
-                "font-weight: 700; border-radius: 5px; padding: 3px 8px; }"
+                "font-weight: 700; border-radius: 7px; padding: 0px 10px; }"
             )
             if self._tray_icon:
                 self._tray_icon.show()
