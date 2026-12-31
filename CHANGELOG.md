@@ -7,6 +7,26 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.10] - 2026-12-31
+
+### Hardening, Qt6 Shutdown Stability, Web Hub Security & Test Suite Isolation
+- **Qt6 Shutdown Crash Fixes (`netscan/ui/main_window.py`, `workers.py`, 5 worker dialogs):**
+  - Eliminated all uncancelable `QTimer.singleShot` callbacks in `MainWindow` (converting startup disclaimer, update check, and retry timers to owned `QTimer(self)` members stopped in `closeEvent()`), preventing `RuntimeError: Internal C++ object already deleted` on rapid close.
+  - Centralized `cleanup_qthread()` and `atexit`-registered `wait_detached_workers()` in `netscan/ui/workers.py` across all 5 worker dialogs and `MainWindow.closeEvent()`, eliminating `QThread: Destroyed while thread is still running` (`SIGABRT`) crashes on exit.
+- **Web Hub 2.0 Security Hardening (`netscan/web_server.py`):**
+  - Switched Bearer and `?token=` authentication checks to constant-time `hmac.compare_digest()`.
+  - Clamped `Content-Length` on `POST /api/nodes/sync` (`max(0, min(..., 4_000_000))`) to block negative-length unbounded reads.
+  - Added a strict `Content-Security-Policy` header alongside `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy`.
+- **Desktop & Core Resource Hardening (`main_window.py`, `tools.py`, `network_env.py`, `priv_helper.py`, `speedtest.py`):**
+  - Expanded Linux terminal launcher to support `konsole`, `ptyxis`, `gnome-terminal`, `xfce4-terminal`, `kitty`, `alacritty`, and `xterm`.
+  - Hardened macOS AppleScript notification escaping and closed sockets deterministically via context managers / error guards across all error paths.
+  - Removed all remaining unused imports across the entire 88-file Python codebase.
+- **Android Coroutine Cancellation Hardening (`LanScanner.kt`):**
+  - Replaced all 11 passive-discovery `catch (_: Throwable)` wrappers with a `CancellationException`-safe `runPassiveProbe()` helper.
+- **103-Test Python Suite Isolation & CI Guardrails (`tests/`, `.github/workflows/ci.yml`, packaging):**
+  - Added `tests.isolated_storage()` and wrapped all 8 tests that previously touched `~/.config/netscan`; verified 103/103 pass under a read-only (`chmod 555`) `HOME`, reverse order, and shuffled order with `-W error::ResourceWarning` (now enforced in CI).
+  - Bundled `PRIVACY.md` (and AppImage `USER_MANUAL.md`) across AppImage, Windows Inno Setup, and macOS release builds.
+
 ## [2.0.9] - 2026-12-31
 
 ### Final Deep-Dive Stability, Light-Mode UI, Memory-Bound & Cancellation Pass
