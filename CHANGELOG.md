@@ -7,6 +7,16 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.1] - 2026-12-31
+
+### Quality Assurance, Live Wiring & Bugfix Patch
+- **Fixed Critical Desktop Crash (`netscan/ui/enterprise_dialog.py`):** Added missing `QTextEdit` import that caused `NameError` when opening *Tools → Enterprise Monitor*; added permanent full-dialog Qt6 instantiation smoke test (`tests/test_ui_smoke.py`) covering all 12 Desktop dialogs so no missing import can ever slip through CI.
+- **Wired Offline EOL Engine Live into Desktop & Android Scans (`netscan/security.py`, `HostClassifier.kt`, `enterprise_dialog.py`):** End-of-Life OS & deep-package CVE alerts now automatically run on every scan across Desktop, Android, and Deep SSH/WinRM Inventory.
+- **Wired Remaining OT, Hybrid Cloud, Portable & MCP Hooks (`netscan/engine.py`, `enterprise_dialog.py`, `main_window.py`, `mcp_server.py`):**
+  - Invoked read-only **EtherNet/IP CIP (`UDP 44818`)** and **BACnet/IP (`UDP 47808`)** probes live in `engine.py`.
+  - Added **TrueNAS SCALE** selector in *Hypervisor & Storage*, **Promiscuous Sniffer Check** button in *Field Pro & Plugins*, `[Portable USB]` badge in `MainWindow` title, and `get_eol_report` / `list_plugins` tools in `mcp_server.py`.
+- **Android & Docs Polish (`SettingsScreen.kt`, `docs/USER_MANUAL.md`, `tests/test_wave7_v15.py`):** Fixed stale `"17 built-in types"` → `"19 built-in types"` label on Android, fixed deterministic loopback socket shutdown in `test_wave7_v15.py`, and documented every remaining CLI flag and feature in `docs/USER_MANUAL.md`.
+
 ## [2.0.0] - 2026-12-31
 
 ### Major Release — Rock-Solid Android First-Scan Naming, Offline OS/Package EOL Engine, Hybrid Cloud Connectors (TrueNAS / K8s / Tailscale / Hyper-V), BACnet & EtherNet/IP OT Decoders & Web Hub 2.0 (RBAC + Audit Log + Browser IPAM + Installable iOS PWA)

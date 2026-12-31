@@ -30,18 +30,21 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from ..cve_engine import get_cve_pack_status, update_offline_cve_pack
+from ..eol_engine import evaluate_eol_and_packages
 from ..flow_collector import FlowTopTalkersCollector
 from ..ha_mqtt import publish_home_assistant_discovery
-from ..hypervisor_sync import apply_hypervisor_to_hosts, query_proxmox_cluster
+from ..hypervisor_sync import apply_hypervisor_to_hosts, fetch_truenas_snapshot, query_proxmox_cluster
 from ..ldap_enrich import enrich_hosts_with_ad, query_ad_computers
 from ..models import HostRecord
 from ..netbox_dcim import build_printable_asset_sheet_html, export_netbox_csv, sync_hosts_to_netbox
-from ..passive_ot import analyze_pcap_bytes
+from ..network_env import detect_interfaces
+from ..passive_ot import analyze_pcap_bytes, detect_promiscuous_hosts
 from ..quarantine import execute_quarantine_action
 from ..ssh_inspector import inspect_host_deep_inventory_ssh, inspect_host_deep_inventory_windows
 from ..service_monitor import CriticalServiceMonitor
@@ -630,15 +633,18 @@ class EnterpriseMonitorDialog(QDialog):
         lay = QVBoxLayout(tab)
         hv_cfg = self._storage.get_hypervisor_config()
         r1 = QHBoxLayout()
-        r1.addWidget(QLabel("<b>Proxmox VE URL:</b>"))
+        self.hv_provider = QComboBox()
+        self.hv_provider.addItem("Proxmox VE", "proxmox")
+        self.hv_provider.addItem("TrueNAS SCALE", "truenas")
+        r1.addWidget(self.hv_provider)
         self.hv_url = QLineEdit(hv_cfg.get("proxmox_url", ""))
-        self.hv_url.setPlaceholderText("https://10.10.0.200:8006")
+        self.hv_url.setPlaceholderText("https://10.10.0.200:8006 (Proxmox) or https://10.10.0.20 (TrueNAS)")
         r1.addWidget(self.hv_url, 2)
         self.hv_token = QLineEdit()
-        self.hv_token.setPlaceholderText("Read-only PVEAPIToken (user@pam!id=uuid — never stored)")
+        self.hv_token.setPlaceholderText("Read-only API Token (never stored on disk)")
         self.hv_token.setEchoMode(QLineEdit.Password)
         r1.addWidget(self.hv_token, 2)
-        poll_btn = QPushButton("Poll Proxmox & Nest VMs")
+        poll_btn = QPushButton("Poll & Nest VMs")
         poll_btn.clicked.connect(self._poll_proxmox_hypervisor)
         r1.addWidget(poll_btn)
         lay.addLayout(r1)
@@ -667,9 +673,10 @@ class EnterpriseMonitorDialog(QDialog):
     def _poll_proxmox_hypervisor(self) -> None:
         url = self.hv_url.text().strip()
         tok = self.hv_token.text().strip()
-        snap = query_proxmox_cluster(url, tok)
+        prov = str(self.hv_provider.currentData() or "proxmox")
+        snap = fetch_truenas_snapshot(url, tok) if prov == "truenas" else query_proxmox_cluster(url, tok)
         if snap.get("error"):
-            self.hv_status_lbl.setText(f"<span style='color:#ef4444;'>Proxmox error: {snap['error']}</span>")
+            self.hv_status_lbl.setText(f"<span style='color:#ef4444;'>{prov.title()} error: {snap['error']}</span>")
             return
         self._storage.save_hypervisor_config({"proxmox_url": url})
         res = apply_hypervisor_to_hosts(self._hosts, snap)
@@ -951,13 +958,21 @@ class EnterpriseMonitorDialog(QDialog):
             if not cur.get("serial"):
                 cur["serial"] = res["serial_number"]
                 self._storage.save_host_asset_metadata(key, cur)
+        eol_res = evaluate_eol_and_packages(
+            f"{res.get('hardware_model') or ''} {res.get('hardware_vendor') or ''}",
+            packages=res.get("sample_packages") or [],
+            pending_update_count=int(res.get("pending_update_count", 0)),
+        )
         alerts = res.get("disk_alerts") or []
         alert_html = ("<br><span style='color:#f97316;'><b>Disk Alerts:</b> " + " | ".join(alerts[:4]) + "</span>") if alerts else ""
+        pkg_cves = eol_res.get("package_cves") or []
+        cve_html = ("<br><span style='color:#ef4444;'><b>Package CVEs:</b> " + ", ".join(c["cve"] for c in pkg_cves[:4]) + "</span>") if pkg_cves else ""
         self.inv_result_lbl.setText(
             f"<span style='color:#4ade80;'><b>{ip}</b></span> — "
             f"HW: <b>{res.get('hardware_model') or '—'}</b> (SN: <code>{res.get('serial_number') or '—'}</code>) · "
             f"Packages: <b>{res.get('package_count', 0)}</b> · Pending Updates: <b>{res.get('pending_update_count', 0)}</b> · "
-            f"Disks: <b>{len(res.get('disks') or [])}</b> · ZFS Pools: <b>{len(res.get('zfs_pools') or [])}</b>{alert_html}"
+            f"Lifecycle Grade: <b>{eol_res['grade']}</b> · "
+            f"Disks: <b>{len(res.get('disks') or [])}</b> · ZFS Pools: <b>{len(res.get('zfs_pools') or [])}</b>{alert_html}{cve_html}"
         )
 
     def _analyze_pcap_file(self) -> None:
@@ -1000,11 +1015,14 @@ class EnterpriseMonitorDialog(QDialog):
         btn_prt.clicked.connect(self._run_printer_supplies)
         btn_smb = QPushButton("Audit SMB2 Signing")
         btn_smb.clicked.connect(self._run_smb_posture)
+        btn_prom = QPushButton("Promiscuous Sniffer Check")
+        btn_prom.clicked.connect(self._run_promiscuous_check)
         r1.addWidget(self.pro_target_ip, 2)
         r1.addWidget(self.pro_snmp_comm)
         r1.addWidget(btn_arp)
         r1.addWidget(btn_prt)
         r1.addWidget(btn_smb)
+        r1.addWidget(btn_prom)
         lay.addLayout(r1)
 
         # Row 2: Declarative JSON Plugin Manager
@@ -1088,6 +1106,26 @@ class EnterpriseMonitorDialog(QDialog):
         else:
             lines.append("\nNo high-risk SMB share or signing issues detected.")
         self.pro_output.setPlainText("\n".join(lines))
+
+    def _run_promiscuous_check(self) -> None:
+        ifaces = detect_interfaces()
+        if not ifaces:
+            self.pro_output.setPlainText("No active network interface detected.")
+            return
+        iface = ifaces[0]
+        ips = [h.ip for h in self._hosts if h.diff_status != "offline" and h.ip != iface.ip]
+        res = detect_promiscuous_hosts(iface.name, iface.ip, ips, timeout=2.0)
+        if not res.get("ok"):
+            self.pro_output.setPlainText(f"Promiscuous Sniffer Check: {res.get('error')}")
+            return
+        suspects = res.get("suspects") or []
+        if not suspects:
+            self.pro_output.setPlainText(f"ALL CLEAR: Tested {res.get('tested_count', 0)} host(s) on {iface.name} — no promiscuous packet sniffers detected.")
+        else:
+            lines = [f"WARNING: {len(suspects)} host(s) responded to non-broadcast promiscuous ARP probe on {iface.name}:"]
+            for s in suspects:
+                lines.append(f"  ! {s['ip']} ({s['mac']}) — {s['reason']}")
+            self.pro_output.setPlainText("\n".join(lines))
 
     def _refresh_plugins_list(self) -> None:
         from ..plugin_sdk import get_plugins_dir, load_plugins

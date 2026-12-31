@@ -61,7 +61,13 @@ def find_nmap_bin() -> str:
             if os.path.exists(candidate):
                 return candidate
     return ""
-from .passive_ot import OT_SAFE_PORTS, probe_modbus_device_id, probe_opcua_endpoint
+from .passive_ot import (
+    OT_SAFE_PORTS,
+    probe_bacnet_whois,
+    probe_enip_list_identity,
+    probe_modbus_device_id,
+    probe_opcua_endpoint,
+)
 from .probes_extra import (
     describe_irobot_sku,
     discover_gaming_consoles,
@@ -1388,7 +1394,7 @@ class NetworkScanner:
                 if ipmi_res:
                     host.smart_device = ipmi_res
 
-        # Industrial OT read-only identity probes (Modbus TCP :502 MEI 43/14 & OPC UA :4840 HEL/ACK)
+        # Industrial & Building OT read-only identity probes (Modbus :502, OPC UA :4840, EtherNet/IP :44818, BACnet :47808)
         if not self.cancelled and not host.smart_device:
             if 502 in open_set:
                 mb = probe_modbus_device_id(host.ip, 502)
@@ -1398,6 +1404,14 @@ class NetworkScanner:
                 opc = probe_opcua_endpoint(host.ip, 4840)
                 if opc:
                     host.smart_device = opc
+            if not host.smart_device and (44818 in open_set or cfg.mode == "ot_safe"):
+                enip = probe_enip_list_identity(host.ip, 44818, timeout=0.8)
+                if enip:
+                    host.smart_device = enip
+            if not host.smart_device and cfg.mode == "ot_safe":
+                bac = probe_bacnet_whois(host.ip, 47808, timeout=0.8)
+                if bac:
+                    host.smart_device = bac
 
         # Unauthenticated high-risk & threat service checks (Redis, Docker, VNC, MQTT, FTP, ADB, SOCKS5, Tor, Stratum, MongoDB, Smart Install)
         extra_findings = check_unauth_services(host.ip, open_set) if not self.cancelled else []

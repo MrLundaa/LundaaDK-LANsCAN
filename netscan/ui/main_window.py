@@ -308,7 +308,9 @@ class HostFilterProxy(QSortFilterProxyModel):
 class MainWindow(QMainWindow):
     def __init__(self, icon_path: str = "") -> None:
         super().__init__()
-        self.setWindowTitle(f"{__app_name__} v{__version__} — Smart Network Scanner & Security Auditor")
+        from ..storage import is_portable_mode
+        portable_tag = " [Portable USB]" if is_portable_mode() else ""
+        self.setWindowTitle(f"{__app_name__} v{__version__}{portable_tag} — Smart Network Scanner & Security Auditor")
         self.resize(1480, 860)
         if icon_path and os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))

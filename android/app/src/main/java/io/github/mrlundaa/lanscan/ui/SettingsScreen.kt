@@ -96,7 +96,7 @@ internal fun SettingsAndSupportScreen(
                         "3. Visual Switch Front-Panel (SNMPv2c & v3)" to "Enable read-only SNMP (UDP 161) on your managed switch first: UniFi (Settings → System → Advanced → SNMP), TP-Link Omada (Settings → Services → SNMP), Netgear (System → SNMP), Cisco ('snmp-server community public RO'), MikroTik (IP → SNMP → Enabled). Supports SNMPv2c and pure-Kotlin SNMPv3 SHA-256 + AES-128.",
                         "4. 2D Wi-Fi Floorplan Heatmap" to "Open Tools → Net Tools → Wi-Fi & Heatmap. Stand beside your router first and tap its spot on the grid. Walk room-to-room, wait 3 seconds for dBm to settle, select a room tag, and tap 5–8 pins. Green = Strong, Yellow = Fair, Red = Dead Zone.",
                         "5. Internet (WAN) vs Local LAN Speed Test" to "Internet (WAN) Speed & Bufferbloat works with 1 tap and zero setup. Local LAN Speed Test measures pure Wi-Fi speed to a PC: start the SpeedTest Server (:5209) on your LANsCAN Desktop PC first, then enter that PC's IP (not your router IP) on Android.",
-                        "6. Security, Offline CISA KEV & Hidden Camera / BLE Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to scan for covert cameras and nearby BLE trackers (AirTag, SmartTag, Tile, V380/ESP32-CAM).",
+                        "6. Security, Offline CISA KEV, EOL & Hidden Camera / BLE Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges and OS End-of-Life (EOL) alerts. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to scan for covert cameras and nearby BLE trackers (AirTag, SmartTag, Tile, V380/ESP32-CAM).",
                         "7. Editable Topology & IPAM Grid" to "IPAM defaults to finger-friendly Large (8×32) cells with a 1-tap Compact (16×16) toggle — tap colored cells to inspect hosts or dark cells to copy free static IPs. In Topology (Hub icon), long-press any device to assign its upstream Switch/AP, Wired vs. Wi-Fi link, and custom port/SSID label.",
                         "8. Wi-Fi Watchdog & 100% Independence" to "Enable Wi-Fi Watchdog below for automatic background scans & webhook alerts (Discord, Slack, ntfy, Gotify). LANsCAN Android is 100% self-contained clean-room Kotlin — zero location permission, zero cloud, zero ads, and zero third-party scanner dependencies."
                     )
@@ -165,7 +165,7 @@ internal fun SettingsAndSupportScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Custom Device Categories", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            "Create your own categories in addition to the 17 built-in types.",
+                            "Create your own categories in addition to the 19 built-in types.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

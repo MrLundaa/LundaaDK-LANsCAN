@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable
 
 from .cve_engine import evaluate_offline_cves
+from .eol_engine import evaluate_host_lifecycle
 from .models import HostRecord, RISK_ORDER
 
 
@@ -982,6 +983,19 @@ def evaluate_host_security(
             explanation=cf.get("explanation", ""),
             impact=cf.get("impact", ""),
             recommendation=cf.get("recommendation", ""),
+        )
+
+    # 6c) 100% Offline OS / Software End-of-Life (EOL) Lifecycle Checks
+    for ef in (evaluate_host_lifecycle(host).get("findings") or []):
+        add(
+            ef.get("severity", "high"),
+            ef.get("category", "OS / Software Lifecycle (EOL)"),
+            ef.get("title", "End-of-Life software detected"),
+            ef.get("detail", ""),
+            None,
+            explanation=ef.get("explanation", ""),
+            impact=ef.get("impact", ""),
+            recommendation=ef.get("recommendation", ""),
         )
 
     # 7) Reverse DNS mismatch warning (informational)

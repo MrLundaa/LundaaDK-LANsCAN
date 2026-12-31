@@ -49,7 +49,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Quick** | Desktop, CLI, Android | Fast "who is online?" check | ~5–10s | Host discovery, naming, MAC/OUI vendor lookup, and baseline diffing (skips full port scan). |
 | **Full Smart** *(Default)* | Desktop, CLI, Android | Everyday homelab & office audits | ~15–35s | Discovery + naming + ~206 curated ports + HTTP/TLS/SNMP/Game/Shadow-AI/CVE fingerprinting. |
-| **OT-Safe (Low-Impact)** | Desktop, CLI (`--mode ot_safe`), Android | Fragile PLCs, RTUs, medical devices, legacy IoT & sensitive printers | ~10–25s | Strictly caps concurrency & packet rate, probes only 13 conservative ports (`22, 80, 102, 161, 443, 502, 1883, 2404, 4840, 8080, 8443, 20000, 44818`), excludes printer spoolers (`515, 9100–9107`), and runs read-only **Modbus TCP (`:502` MEI 43/14)** Device Identification + **OPC UA (`:4840` HEL/ACK)** probes. |
+| **OT-Safe (Low-Impact)** | Desktop, CLI (`--mode ot_safe`), Android | Fragile PLCs, RTUs, medical devices, legacy IoT & sensitive printers | ~10–25s | Strictly caps concurrency & packet rate, probes only 13 conservative ports (`22, 80, 102, 161, 443, 502, 1883, 2404, 4840, 8080, 8443, 20000, 44818`), excludes printer spoolers (`515, 9100–9107`), and runs strictly read-only **Modbus TCP (`:502` MEI 43/14)**, **OPC UA (`:4840` HEL/ACK)**, **EtherNet/IP CIP (`UDP 44818` ListIdentity)**, and **BACnet/IP (`UDP 47808` Who-Is/I-Am)** probes. |
 | **Aggressive (Privileged)** | Desktop, CLI (`--privileged`) | Deep Linux/macOS sysadmin audits | ~30–60s | Adds Layer-2 ARP sweep, TCP SYN (`-sS`), OS kernel fingerprinting, top LAN UDP services, Rogue DHCP detection, and passive LLDP/CDP switch listening (single `pkexec` elevation prompt on Linux). |
 | **Security Audit** | Desktop, CLI | Hardening & compliance checks | ~45–90s | Full Smart + optional Nmap NSE vulnerability & TLS cipher audits (if `nmap` is installed). |
 | **Deep (All 65,535 Ports)** | Desktop, CLI, Android | Investigating a single suspicious or unknown host | Slow | Scans every TCP port `1–65535` (still excluding `515` & `9100–9107`). Best triggered per-host via **Deep Scan** inside Host Details. |
@@ -167,8 +167,8 @@ Open via **Tools → Sysadmin Diagnostic Toolbox** (Desktop) or **Tools → Net 
 - **Plain-English Security Findings:** Every finding explains **What is going on**, **Why it matters**, and **What to do**, rated `CRITICAL`, `HIGH`, `MEDIUM`, or `LOW` with device-context awareness (e.g. an AV receiver's local telnet is `LOW`, while an exposed server telnet is `HIGH`; Cobalt Strike C2 / ARP spoofing / Rogue DHCP / unauth Docker/Redis / SMBv1 are `CRITICAL`).
 - **1-Click Finding Suppression:** Authorize intentional lab services inside Host Details so your Executive Security Grade (`A+` to `F`) stays meaningful without silencing new threats.
 - **Missing-PTR DNS Fix Generator:** In **Health & Security → DNS Fixes**, auto-generate copy-paste configs for **AdGuard Home YAML**, **`/etc/hosts` / Pi-hole**, and **`dnsmasq`**.
-- **100% Offline CVE Engine + 1-Click CISA KEV Pack Updater:**
-  - Scans run 100% offline using built-in CVE & EOL signatures (including offline CISA KEV coverage).
+- **100% Offline CVE & End-of-Life (EOL) Engine + 1-Click CISA KEV Pack Updater:**
+  - Scans run 100% offline using built-in CVE & OS/Software End-of-Life (EOL) signatures (flagging Windows 7/8/10, Server 2012, Ubuntu 18/20.04, Debian 9/10, CentOS 7/8, Proxmox 6/7, ESXi 6.5/7.0, RouterOS v6, OpenSSL 1.1.1, and PHP 7/8.0 automatically across Desktop, Android, CLI `--eol-report`, Web `/api/eol`, and MCP `get_eol_report`).
   - Optionally click **Update Offline CISA KEV Pack** (*Enterprise Monitor → Threat Intel & Quarantine*, CLI `--update-cve-db`, or Web `POST /api/cve-pack/update`) to download and SHA-256-verify the public-domain U.S. CISA Known Exploited Vulnerabilities catalog into `~/.config/netscan/cve_pack.json`, tagging actively exploited matches with `[CISA KEV]`.
 - **Opt-In Authorized Host Quarantine (Zero ARP Spoofing):**
   - Open *Enterprise Monitor → Threat Intel & Quarantine* to isolate or release unauthorized hosts cleanly via real infrastructure APIs: **SNMPv2c Switch Port `ifAdminStatus=down/up`**, **UniFi Controller (`block-sta`/`unblock-sta`)**, **AdGuard Home (`disallowed_clients`)**, or **OPNsense Firewall Alias**.
@@ -203,7 +203,7 @@ Open via **Tools → Enterprise Monitor** (Desktop):
    - **SMB2 Signing & Writable Share Audit:** Checks SMB2/3 dialect & whether message signing is required, flagging unsigned SMB and anonymous writable shares as ransomware/lateral-movement risks.
    - **Declarative Zero-Code-Execution JSON Plugins (`~/.config/netscan/plugins/*.json`, `--list-plugins`, `--create-sample-plugin`):** Drop safe JSON match/apply rule files to customize device classification, summary tags, and security advisories with zero arbitrary code execution risk.
 4. **30-Second Critical Service Uptime Monitor:** Watches `http://`, `https://`, `tcp://host:port`, and `dns://host` endpoints every 30s (also runs inside `--web` via `/api/services` and exports to Prometheus!).
-4. **Hypervisor & Storage Health:** Read-only **Proxmox VE (`PVEAPIToken`)** & key-only SSH **Docker/Podman** discovery with automatic storage (`≥ 85% / 95%`) and RAM (`≥ 90%`) alerts across Timeline, Webhooks, and Prometheus.
+5. **Hypervisor & Hybrid Infrastructure Health (*Hypervisor & Storage* tab):** Read-only **Proxmox VE (`PVEAPIToken`)** & **TrueNAS SCALE** REST connectors (plus key-only SSH **Docker/Podman**, **Kubernetes/k3s**, **Tailscale/Headscale**, and **Hyper-V** parsers) with automatic storage (`≥ 85% / 95%`) and RAM (`≥ 90%`) alerts across Timeline, Webhooks, and Prometheus.
 5. **Home Assistant MQTT 3.1.1 Auto-Discovery:** Pure-stdlib MQTT publisher (`--mqtt-host`) exposing every LAN host as a Home Assistant `device_tracker` (`home`/`not_home` + rich JSON attributes) plus 5 Hub sensors (`Online Hosts`, `Offline Hosts`, `Security Grade`, `Security Findings`, `Down Services`).
 6. **NetFlow v5 & sFlow v5 Top-Talkers Collector:** Ingests flow exports from routers/switches (`--netflow-port 2055`, `--sflow-port 6343`) to identify top bandwidth consumers.
 7. **Syslog & SNMPv2c Trap Receiver:** Collects router/switch/firewall Syslog (`--syslog-port 5514`) and SNMP Traps (`--trap-port 1162`) right inside LANsCAN.
@@ -292,8 +292,20 @@ lanscan --scan 10.50.0.0/24 --mode ot_safe --format table
 # Fail with exit code 3 if any HIGH or CRITICAL security findings exist
 lanscan --scan 10.10.0.0/24 --fail-on-risk high
 
-# Offline PCAP SPAN/TAP analysis (802.1Q VLAN + p0f OS + JA4 TLS)
+# Offline PCAP SPAN/TAP analysis (802.1Q VLAN + p0f OS + JA4 TLS) & Field Pro Tools
 lanscan --analyze-pcap mirror_capture.pcap --format json
+lanscan --router-arp-snmp 10.10.0.1 --snmp-community public
+lanscan --printer-supplies 10.10.0.45 --snmp-community public
+lanscan --list-plugins
+lanscan --create-sample-plugin
+lanscan --eol-report
+
+# Zero-Install Portable USB Mode (stores all data in ./lanscan_data/)
+lanscan --portable
+
+# Web Hub 2.0 RBAC user management & Live SPAN streaming
+lanscan --web-add-user alice:viewer:STRONG_PASS
+lanscan --web --host 0.0.0.0 --port 8765 --span-iface eth1 --token MY_SECRET
 
 # Update offline CISA KEV catalog, check IP lease history & conflicts, export Draw.io/Mermaid/Visio
 lanscan --update-cve-db

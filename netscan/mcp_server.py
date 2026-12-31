@@ -110,6 +110,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": "Return status and count of the loaded offline CISA KEV & CVE vulnerability pack.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "get_eol_report",
+        "description": "Run offline OS/software End-of-Life (EOL) lifecycle audit across remembered hosts.",
+        "inputSchema": {"type": "object", "properties": {"target_range": {"type": "string"}}},
+    },
+    {
+        "name": "list_plugins",
+        "description": "List active declarative JSON discovery plugins loaded from the LANsCAN plugins directory.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -231,6 +241,18 @@ def handle_mcp_request(req: dict[str, Any], storage: StorageManager | None = Non
             elif name == "get_cve_pack_status":
                 from .cve_engine import get_cve_pack_status
                 payload = get_cve_pack_status()
+            elif name == "get_eol_report":
+                from .eol_engine import evaluate_host_lifecycle
+                hosts = _load_latest_hosts(st, str(args.get("target_range") or ""))
+                payload = [evaluate_host_lifecycle(h) for h in hosts if h.diff_status != "offline"]
+            elif name == "list_plugins":
+                from .plugin_sdk import get_plugins_dir, load_plugins
+                plugs = load_plugins()
+                payload = {
+                    "plugins_dir": get_plugins_dir(),
+                    "count": len(plugs),
+                    "plugins": [{"id": p.get("id"), "name": p.get("name"), "version": p.get("version", ""), "rules": len(p.get("rules") or [])} for p in plugs],
+                }
             else:
                 return {
                     "jsonrpc": "2.0",

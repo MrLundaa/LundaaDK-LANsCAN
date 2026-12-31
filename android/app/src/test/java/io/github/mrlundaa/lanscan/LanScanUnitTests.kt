@@ -995,6 +995,11 @@ class LanScanUnitTests {
         assertEquals("D", res.grade)
         assertTrue(res.findings.any { "Windows 10" in it.title && it.severity == RiskLevel.HIGH })
 
+        // Verify HostClassifier.enrich() wires EolEngine live during real Android scans!
+        val enrichedLegacy = HostClassifier.enrich(legacy, gatewayIp = "10.10.0.1")
+        assertTrue(enrichedLegacy.securityFindings.any { "End-of-Life software detected" in it.title })
+        assertEquals(RiskLevel.HIGH, enrichedLegacy.riskLevel)
+
         val modern = HostRecord(ip = "10.10.0.11", bestName = "pve8", osGuess = "Debian 12 Bookworm")
         val okRes = EolEngine.evaluateHost(modern, todayIso = "2026-12-31")
         assertEquals("A", okRes.grade)

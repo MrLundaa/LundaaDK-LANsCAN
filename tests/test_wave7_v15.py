@@ -58,7 +58,7 @@ class TestWave7V15(unittest.TestCase):
         port = srv.getsockname()[1]
 
         def _accept_loop() -> None:
-            for _ in range(3):
+            for _ in range(2):
                 try:
                     c, _ = srv.accept()
                     c.close()
@@ -85,6 +85,7 @@ class TestWave7V15(unittest.TestCase):
             self.assertIn('lanscan_service_up{name="LocalTest"', prom)
             self.assertIn("lanscan_service_latency_ms", prom)
         finally:
+            t.join(timeout=2.0)
             srv.close()
 
         # After closing socket, next check should transition to SERVICE_DOWN!
