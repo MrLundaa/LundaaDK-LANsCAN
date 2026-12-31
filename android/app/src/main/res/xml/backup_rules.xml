@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude local SharedPreferences containing Hub Bearer tokens & Watchdog webhook URLs -->
+    <exclude domain="sharedpref" path="lanscan_prefs.xml" />
+</full-backup-content>

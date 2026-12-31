@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "io.github.mrlundaa.lanscan"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "io.github.mrlundaa.lanscan"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 20005
-        versionName = "2.0.5"
+        targetSdk = 36
+        versionCode = 20006
+        versionName = "2.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

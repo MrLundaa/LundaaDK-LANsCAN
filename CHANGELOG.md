@@ -7,6 +7,23 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.6] - 2026-12-31
+
+### Google Play Submission Readiness & Android 16 Compliance
+- **Upgraded Android Target to Android 16 (API 36) (`android/app/build.gradle.kts`, `themes.xml`):**
+  - Updated `compileSdk = 36` and `targetSdk = 36` to satisfy Google Play's mandatory API 36 requirement; removed deprecated XML status/navigation bar color attributes (`enableEdgeToEdge()` handles edge-to-edge cleanly).
+- **Private-LAN-Scoped TLS Verification (`LanTlsHelper.kt`, `ProtocolProbes.kt`, `Wave2Probes.kt`):**
+  - Replaced empty trust-all `X509TrustManager` and unconditional `HostnameVerifier` implementations with `LanTlsHelper` — strictly delegating all non-private/public internet connections to Android's default system `X509TrustManager` and `HttpsURLConnection.getDefaultHostnameVerifier()` while preserving 100% local LAN self-signed certificate auditing across RFC1918, link-local, ULA, and Tailscale CGNAT IPs.
+  - Eliminated all 4 `TrustAllX509TrustManager` Android Lint findings.
+- **Android 13+ Notification Permission, Cloud-Backup Secret Exclusion & Monochrome Adaptive Icon (`AndroidManifest.xml`, `SettingsScreen.kt`, `WatchdogJobService.kt`, `NetworkEnv.kt`, `res/`):**
+  - Added Android 13+ runtime `POST_NOTIFICATIONS` permission request when enabling Wi-Fi Watchdog, plus a crisp custom monochrome radar status-bar icon (`ic_stat_radar.xml`).
+  - Added `res/xml/backup_rules.xml` & `res/xml/data_extraction_rules.xml` to exclude `lanscan_prefs.xml` (Hub Bearer tokens & Watchdog webhook URLs) from Android cloud Auto Backup.
+  - Added Material You themed `<monochrome>` adaptive launcher icon (`ic_launcher_monochrome.xml`), moved `mipmap-anydpi-v26` → `mipmap-anydpi`, and replaced raw Wi-Fi standard integers with `ScanResult.WIFI_STANDARD_*` constants.
+- **Privacy Policy, In-App Links & Play Store Listing (`PRIVACY.md`, `SettingsScreen.kt`, `packaging/android/play-store/store-listing.md`):**
+  - Updated `PRIVACY.md` to accurately document all 6 Android permissions and all optional user-initiated internet tools (WAN IP, Cloudflare speed/bufferbloat test, WHOIS, self-hosted Hub, webhooks).
+  - Added a direct **Privacy Policy** link inside Android Settings → About, clarified the in-app Spy Check guide, and refreshed `store-listing.md` with v2.x features and Play Console Reviewer Notes.
+- **Verified:** 16 KB ELF alignment (`0x4000`) confirmed on bundled `arm64-v8a` & `x86_64` libs; R8 confirmed stripping external Sponsor & GitHub Updater URLs from `playRelease` DEX; added `LanTlsHelper` unit tests in `LanScanUnitTests.kt`.
+
 ## [2.0.5] - 2026-12-31
 
 ### Desktop UI Polish

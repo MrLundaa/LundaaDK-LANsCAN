@@ -5,6 +5,7 @@ import io.github.mrlundaa.lanscan.engine.EolEngine
 import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.HubSyncClient
 import io.github.mrlundaa.lanscan.engine.LanScanner
+import io.github.mrlundaa.lanscan.engine.LanTlsHelper
 import io.github.mrlundaa.lanscan.engine.NetTools
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.OuiLookup
@@ -28,6 +29,7 @@ import io.github.mrlundaa.lanscan.model.ServiceInfo
 import io.github.mrlundaa.lanscan.model.TlsCertInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -1031,5 +1033,30 @@ class LanScanUnitTests {
             "deprecated" in it.title.lowercase() && "tls" in it.title.lowercase()
         }
         assertEquals(1, tlsWeakFindings.size)
+    }
+
+    @Test
+    fun playCompliance_lanTlsHelperRestrictsInspectionToPrivateLanIpsOnly() {
+        // Private LAN / local / Tailscale CGNAT numeric IPs are allowed for local TLS auditing
+        assertTrue(LanTlsHelper.isPrivateLanIp("192.168.1.1"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("10.10.0.1"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("172.16.4.20"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("169.254.1.5"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("100.64.0.12"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("127.0.0.1"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("fe80::1"))
+        assertTrue(LanTlsHelper.isPrivateLanIp("fd12:3456:789a::1"))
+
+        // Public IPs and arbitrary hostnames MUST NEVER bypass standard Android CA validation
+        assertFalse(LanTlsHelper.isPrivateLanIp("8.8.8.8"))
+        assertFalse(LanTlsHelper.isPrivateLanIp("1.1.1.1"))
+        assertFalse(LanTlsHelper.isPrivateLanIp("example.com"))
+        assertFalse(LanTlsHelper.isPrivateLanIp("api.github.com"))
+        assertFalse(LanTlsHelper.isPrivateLanIp(""))
+
+        // Verify SSLContext & HostnameVerifier build cleanly for both private and public hosts
+        assertNotNull(LanTlsHelper.createLanProbeSslContext("192.168.1.1"))
+        assertNotNull(LanTlsHelper.createLanProbeSslContext("example.com"))
+        assertNotNull(LanTlsHelper.createLanHostnameVerifier("192.168.1.1"))
     }
 }

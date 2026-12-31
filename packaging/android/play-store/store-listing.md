@@ -10,43 +10,49 @@ Use these exact fields when filling out **Main store listing** and **App content
   `LANsCAN - Network Scanner` *(25 chars)*
 
 - **Short description (max 80 chars):**
-  `Multi-layer LAN scanner, service fingerprinter & TLS security auditor. No ads.` *(78 chars)*
+  `Multi-layer LAN scanner, IPAM, SNMP switch viewer & TLS auditor. No ads.` *(72 chars)*
 
 - **Full description (max 4,000 chars):**
 
 ```text
-LANsCAN is a fast, modern, 100% free and open-source (GPLv3) multi-layer network discovery and security scanner for Android phones and tablets—brought to mobile directly from the Linux and Windows desktop app by MrLundaa (LundaaDK).
+LANsCAN is a fast, modern, 100% free and open-source (GPLv3) multi-layer network discovery, inventory, and defensive security auditing suite for Android phones and tablets — built by MrLundaa (LundaaDK) alongside the Linux, Windows, and macOS desktop app.
 
-Discover every device, open port, web interface, smart-home appliance, printer, and TLS certificate on your local Wi-Fi network with zero ads, zero paywalls, and zero telemetry.
+Discover every device, open service, web interface, managed switch port, smart-home appliance, printer, and TLS certificate on your own local Wi-Fi network — with zero ads, zero paywalls, zero accounts, and zero telemetry.
 
-MULTI-LAYER NETWORK DISCOVERY
+MULTI-LAYER LOCAL NETWORK DISCOVERY
 • Automatic Wi-Fi subnet, gateway, and DNS server detection (no Location permission required).
-• Concurrent discovery engine combining ICMP/TCP reachability with multicast & broadcast protocols:
-  - SSDP / UPnP
+• Concurrent discovery engine combining ICMP/TCP reachability with local multicast & broadcast protocols:
+  - Full 2-stage mDNS / Bonjour (AirPrint, Google Cast, HomeKit, Matter, Thread Border Routers, KDE Connect)
+  - SSDP / UPnP & UPnP IGD WAN port-forward auditing
   - WS-Discovery / ONVIF (IP cameras, NVRs, Windows hosts, printers)
   - Ubiquiti Discovery (UDP 10001) & MikroTik MNDP (UDP 5678)
   - Multi-resolver reverse DNS (UDP 53 PTR) with mismatch detection
-  - NetBIOS (UDP 137) with hostname and MAC extraction
-  - SNMP v2c & safe IPP printer inspection (port 631 only — never probes raw spooler ports 515 or 9100–9107, so printers never spit out garbage pages)
-• Smart Home, Infrastructure & Game Server Fingerprinting:
-  - Mail servers (SMTP/IMAP/POP3/STARTTLS), Proxmox, TrueNAS, Synology, Cockpit, Home Assistant, Pi-hole, AdGuard, Docker, Kubernetes, Grafana, Klipper/Moonraker, Google Cast, Philips Hue, Sonos, Samsung TV, Valve game servers (A2S_INFO), and 50+ HTTP/HTTPS service signatures.
-• Single-Host Full Deep Scan across all TCP ports (1–65535).
+  - NetBIOS (UDP 137), SNMP v2c / pure-Kotlin SNMPv3 (SHA-256 + AES-128), and safe IPP printer inspection (port 631 only — raw printer spooler ports 515 and 9100–9107 are strictly excluded so printers never print blank pages)
+• Smart Home, Infrastructure, OT & Game Server Fingerprinting:
+  - Proxmox, TrueNAS, Synology, QNAP, Cockpit, Home Assistant, Pi-hole, AdGuard Home, Docker, Kubernetes, Grafana, Klipper/Moonraker, Google Cast, Philips Hue, Sonos, IKEA DIRIGERA, Samsung/LG TVs, Redfish/IPMI BMCs, Ollama/Local AI, and 50+ HTTP/HTTPS service signatures.
+• OT-Safe (Low-Impact) scan mode for fragile industrial PLCs and legacy IoT devices, plus Single-Host Deep Scan (TCP 1–65535).
 
-HEALTH & SECURITY DASHBOARD
-• X.509 TLS Certificate Expiry & Cipher Auditor (flags expired, expiring-soon, self-signed, and deprecated TLS endpoints).
-• Unauthenticated Service Exposure Checks (Redis, Docker API, VNC, MQTT, Elasticsearch, Telnet, FTP, unencrypted HTTP logins).
-• Risk Scoring (Clean → Critical) and Firewall Posture summary per host.
-• Missing-PTR DNS Fix Generator (ready-to-paste Pi-hole, AdGuard, and /etc/hosts entries).
-• Wake-on-LAN (WoL), custom device notes/labels, and one-tap Markdown report sharing.
+DEFENSIVE SECURITY, OFFLINE CVE/EOL & PRIVACY AUDIT
+• X.509 TLS Certificate Expiry & Cipher Auditor (flags expired, expiring-soon, self-signed, and deprecated TLS on local LAN devices).
+• 100% Offline CVE, CISA KEV & End-of-Life (EOL) OS/software lifecycle checks with plain-English explanations and remediation tips.
+• Unauthenticated Service Exposure Checks (Redis, Docker API, VNC, MQTT, Elasticsearch, MongoDB, Telnet, FTP, unencrypted HTTP logins).
+• Travel / Rental Covert IP Camera Audit (Spy Check) with physical privacy checklist.
+• Continuous Wi-Fi Watchdog alerts for newly joined devices (with optional Discord/Slack/ntfy/Gotify webhooks).
+
+VISUAL SYSADMIN TOOLS & 24/7 HUB COMPANION
+• Interactive Editable Network Topology Map (assign switches/APs, Wired vs. Wi-Fi links, and port labels).
+• Visual /24 IPAM Utilization Grid with 1-tap free static IP picker.
+• Visual Switch Front-Panel (SNMPv2c & SNMPv3) showing port link LEDs, speeds, PoE watts, and connected hosts.
+• 2D Wi-Fi Floorplan Signal Heatmap painter, Internet (WAN) Speed & Bufferbloat grade, Local LAN Speed Test, Ping/Traceroute, DNS/WHOIS, Subnet Calculator, and Wake-on-LAN.
+• Optional Zero-Cloud 24/7 Hub Companion Sync: connect directly over LAN, WireGuard, or Tailscale to your self-hosted LANsCAN server.
 
 MATERIAL 3 DESIGN FOR PHONES & TABLETS
-• Full Material 3 UI with System, Light, and Dark modes.
-• Desktop-matched visual identity with 4 customizable color palettes (Vibrant, Pastel, Nord, High Contrast), color-coded left accent bars, category filter pills, and optional subtle row tinting.
-• Adaptive Tablet Split-View: automatically switches to a desktop-style Navigation Rail + side-by-side Host List & Live Inspector on tablets.
+• Full Material 3 UI with System, Light, and Dark modes, 4 customizable color palettes, 19 built-in device categories + custom categories, and adaptive Tablet Split-View.
+• Export grouped Executive HTML/PDF or Markdown reports via the Android Share Sheet.
 
 PRIVACY FIRST — 100% LOCAL & OPEN SOURCE
-• Zero analytics, zero tracking, zero ads, zero accounts.
-• All scans and custom notes stay strictly on your device.
+• Zero analytics, zero tracking, zero ads, zero cloud accounts.
+• Authorized networks only — intended strictly for inventorying and securing networks you own or administer.
 • Licensed under GPL-3.0-or-later: https://github.com/MrLundaa/LundaaDK-LANsCAN
 ```
 
@@ -58,7 +64,7 @@ PRIVACY FIRST — 100% LOCAL & OPEN SOURCE
 |---|---|---|
 | **App icon** | `packaging/android/play-store/icon-512.png` | `512 × 512` PNG |
 | **Feature graphic** | `packaging/android/play-store/feature-graphic-1024x500.png` | `1024 × 500` PNG |
-| **Phone screenshots** | Capture 4–6 screenshots on your Google Pixel 9 Pro (Light & Dark mode, Host List, Host Inspector, Security Dashboard, Settings/Palettes) | Min 2 required |
+| **Phone screenshots** | Capture 4–6 screenshots on your phone (Dark & Light mode, Host List, Host Detail Inspector, Security Dashboard, Topology / IPAM Grid, Settings) | Min 2 required |
 | **7" / 10" Tablet screenshots** | Optional (recommended — showcases the adaptive Split-View!) | 16:9 or 16:10 |
 
 ---
@@ -80,11 +86,27 @@ PRIVACY FIRST — 100% LOCAL & OPEN SOURCE
 - **Ads:** *No, my app does not contain ads*
 - **App Access:** *All functionality in my app is available without any access restrictions*
 - **Content Rating (IARC):** Utility / Productivity → select *No* for violence, sexual content, profanity, controlled substances, gambling, user-to-user sharing, location sharing, and digital purchases → Rating: **Everyone / PEGI 3**
-- **Target Audience:** `18 and over` *(or `13+` — avoids Google's Designed for Families policy overhead for a network admin utility)*
+- **Target Audience:** `18 and over` *(avoids Designed for Families policy overhead for a technical LAN administration tool)*
 - **News / COVID-19 / Government / Financial features / Health:** *No* for all
 - **Data Safety:**
   - *Does your app collect or share any of the required user data types?* → **No**
-  - *(Everything stays locally on-device; zero analytics, crashlytics, or external servers.)*
+  - *(Zero analytics, crashlytics, ads, or developer backend servers; all scans and preferences stay strictly on-device and are excluded from cloud backup.)*
+
+---
+
+## Play Console App Review Notes (Paste into "Notes for reviewer")
+
+```text
+LANsCAN is a defensive local-area network (LAN) discovery and sysadmin auditing utility for Wi-Fi networks owned or administered by the user.
+
+Testing instructions:
+1. Launch the app and accept the first-launch Authorized Use Notice.
+2. Connect the test device to any standard local Wi-Fi network (no login or account is required).
+3. Tap "Scan" to discover devices on the local Wi-Fi subnet, or open the Health, Tools (IPAM, Switch Front-Panel, Wi-Fi Heatmap, Net Tools, Spy Check), and Settings tabs.
+
+Security / TLS note:
+LANsCAN audits TLS certificates on local private RFC1918 LAN devices (e.g. routers, printers, NAS boxes, smart-home hubs) that use factory self-signed certificates. Custom certificate inspection in LanTlsHelper.kt is strictly limited to verified private LAN IP literals (10/8, 172.16/12, 192.168/16, link-local, ULA); all public internet connections strictly delegate to Android's default system TrustManager and HostnameVerifier.
+```
 
 ---
 
@@ -92,9 +114,10 @@ PRIVACY FIRST — 100% LOCAL & OPEN SOURCE
 
 ```text
 <en-US>
-• Initial release of LANsCAN for Android phones and tablets (Material 3).
-• Multi-layer LAN discovery (SSDP, WS-Discovery/ONVIF, Ubiquiti, MikroTik MNDP, NetBIOS, SNMP, safe IPP, multi-resolver DNS, HTTP/HTTPS, Smart Home & Game probes).
-• Health & Security Dashboard with X.509 TLS expiry checks, unauth service checks, and DNS fix generator.
-• System/Light/Dark mode, 4 desktop-matched color palettes, and adaptive Tablet Split-View.
+• Initial Google Play release of LANsCAN v2.0.6 (targeting Android 16 / API 36).
+• Multi-layer local Wi-Fi discovery (mDNS, SSDP, WS-Discovery/ONVIF, Ubiquiti, MikroTik MNDP, NetBIOS, SNMPv2c/v3, safe IPP, multi-resolver DNS, Smart Home & BMC probes).
+• Defensive Security Dashboard with X.509 TLS certificate expiry auditing, offline CISA KEV & OS EOL checks, and DNS fix generator.
+• Interactive Editable Topology Map, Visual /24 IPAM Grid, Switch Front-Panel, 2D Wi-Fi Heatmap, WAN Speed/Bufferbloat test, and optional 24/7 self-hosted Hub sync.
+• 100% free, open-source (GPLv3), ad-free, and zero-telemetry.
 </en-US>
 ```

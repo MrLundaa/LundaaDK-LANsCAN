@@ -1,9 +1,16 @@
 package io.github.mrlundaa.lanscan.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,6 +64,7 @@ import io.github.mrlundaa.lanscan.model.ThemeMode
 import io.github.mrlundaa.lanscan.ui.theme.parseHexColor
 
 private const val REPO_URL = "https://github.com/MrLundaa/LundaaDK-LANsCAN"
+private const val PRIVACY_URL = "https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/PRIVACY.md"
 private const val SPONSOR_URL = "https://github.com/sponsors/MrLundaa"
 private const val AUTHOR_URL = "https://github.com/MrLundaa"
 
@@ -96,7 +104,7 @@ internal fun SettingsAndSupportScreen(
                         "3. Visual Switch Front-Panel (SNMPv2c & v3)" to "Enable read-only SNMP (UDP 161) on your managed switch first: UniFi (Settings → System → Advanced → SNMP), TP-Link Omada (Settings → Services → SNMP), Netgear (System → SNMP), Cisco ('snmp-server community public RO'), MikroTik (IP → SNMP → Enabled). Supports SNMPv2c and pure-Kotlin SNMPv3 SHA-256 + AES-128.",
                         "4. 2D Wi-Fi Floorplan Heatmap" to "Open Tools → Net Tools → Wi-Fi & Heatmap. Stand beside your router first and tap its spot on the grid. Walk room-to-room, wait 3 seconds for dBm to settle, select a room tag, and tap 5–8 pins. Green = Strong, Yellow = Fair, Red = Dead Zone.",
                         "5. Internet (WAN) vs Local LAN Speed Test" to "Internet (WAN) Speed & Bufferbloat works with 1 tap and zero setup. Local LAN Speed Test measures pure Wi-Fi speed to a PC: start the SpeedTest Server (:5209) on your LANsCAN Desktop PC first, then enter that PC's IP (not your router IP) on Android.",
-                        "6. Security, Offline CISA KEV, EOL & Hidden Camera / BLE Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges and OS End-of-Life (EOL) alerts. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to scan for covert cameras and nearby BLE trackers (AirTag, SmartTag, Tile, V380/ESP32-CAM).",
+                        "6. Security, Offline CISA KEV, EOL & Hidden Camera Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges and OS End-of-Life (EOL) alerts. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to audit the Wi-Fi LAN for covert RTSP/ONVIF/DVR IP cameras and IoT camera chipsets, plus follow the built-in physical inspection checklist (nearby BLE tracker scanning is also available on LANsCAN Desktop Linux).",
                         "7. Editable Topology & IPAM Grid" to "IPAM defaults to finger-friendly Large (8×32) cells with a 1-tap Compact (16×16) toggle — tap colored cells to inspect hosts or dark cells to copy free static IPs. In Topology (Hub icon), long-press any device to assign its upstream Switch/AP, Wired vs. Wi-Fi link, and custom port/SSID label.",
                         "8. Wi-Fi Watchdog & 100% Independence" to "Enable Wi-Fi Watchdog below for automatic background scans & webhook alerts (Discord, Slack, ntfy, Gotify). LANsCAN Android is 100% self-contained clean-room Kotlin — zero location permission, zero cloud, zero ads, and zero third-party scanner dependencies."
                     )
@@ -404,7 +412,11 @@ internal fun SettingsAndSupportScreen(
 
         // Continuous Wi-Fi Watchdog & Push Webhook Alerts
         Card(Modifier.fillMaxWidth()) {
+            val context = LocalContext.current
             var whInput by remember(state.watchdogWebhookUrl) { mutableStateOf(state.watchdogWebhookUrl) }
+            val notifPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ -> }
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Default.NotificationsActive, null, tint = MaterialTheme.colorScheme.primary)
@@ -419,7 +431,14 @@ internal fun SettingsAndSupportScreen(
                     listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h").forEach { (mins, lbl) ->
                         FilterChip(
                             selected = state.watchdogIntervalMin == mins,
-                            onClick = { vm.setWatchdogConfig(mins, whInput) },
+                            onClick = {
+                                if (mins > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                vm.setWatchdogConfig(mins, whInput)
+                            },
                             label = { Text(lbl, fontSize = 11.5.sp) }
                         )
                     }
@@ -497,8 +516,11 @@ internal fun SettingsAndSupportScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onOpenUrl(AUTHOR_URL) }) { Text("GitHub Profile") }
+                    OutlinedButton(onClick = { onOpenUrl(PRIVACY_URL) }) { Text("Privacy Policy") }
                     OutlinedButton(onClick = { onOpenUrl(REPO_URL) }) { Text("Source Code") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onOpenUrl(AUTHOR_URL) }) { Text("Developer Profile") }
                 }
             }
         }

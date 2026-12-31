@@ -17,7 +17,6 @@ import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
-import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,10 +24,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * Pure-Kotlin multi-layer network probes mirroring desktop LANsCAN.
@@ -138,15 +134,6 @@ object ProtocolProbes {
         Regex("CUPS", RegexOption.IGNORE_CASE) to "CUPS Print Server",
         Regex("Embedded Web Server|HP LaserJet|ColorLaserJet|Brother|Epson|Canon", RegexOption.IGNORE_CASE) to "Printer Web UI"
     )
-
-    private val insecureSslContext: SSLContext by lazy {
-        val tm = arrayOf<TrustManager>(object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        })
-        SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
-    }
 
     // ------------------------------------------------------------------
     // Multicast / Broadcast Discovery
@@ -1775,7 +1762,7 @@ object ProtocolProbes {
         try {
             raw = Socket()
             raw.connect(InetSocketAddress(ip, port), 1300)
-            sock = insecureSslContext.socketFactory.createSocket(raw, ip, port, true) as SSLSocket
+            sock = LanTlsHelper.createLanProbeSslContext(ip).socketFactory.createSocket(raw, ip, port, true) as SSLSocket
             raw = null
             sock.soTimeout = 1500
             sock.startHandshake()
@@ -1824,8 +1811,8 @@ object ProtocolProbes {
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Mozilla/5.0 LANsCAN")
                 if (this is HttpsURLConnection) {
-                    sslSocketFactory = insecureSslContext.socketFactory
-                    setHostnameVerifier { _, _ -> true }
+                    sslSocketFactory = LanTlsHelper.createLanProbeSslContext(ip).socketFactory
+                    hostnameVerifier = LanTlsHelper.createLanHostnameVerifier(ip)
                 }
             }
             var code: Int
@@ -1880,7 +1867,7 @@ object ProtocolProbes {
             Socket().use { raw ->
                 raw.connect(InetSocketAddress(ip, port), 1200)
                 val s: Socket = if (useTls) {
-                    (insecureSslContext.socketFactory.createSocket(raw, ip, port, true) as SSLSocket).apply {
+                    (LanTlsHelper.createLanProbeSslContext(ip).socketFactory.createSocket(raw, ip, port, true) as SSLSocket).apply {
                         soTimeout = 1300
                         startHandshake()
                     }
@@ -2510,8 +2497,8 @@ object ProtocolProbes {
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("User-Agent", "LANsCAN")
-            sslSocketFactory = insecureSslContext.socketFactory
-            setHostnameVerifier { _, _ -> true }
+            sslSocketFactory = LanTlsHelper.createLanProbeSslContext(ip).socketFactory
+            hostnameVerifier = LanTlsHelper.createLanHostnameVerifier(ip)
         }
         val body = try {
             conn.outputStream.use { it.write("""{"function":"HealthCheck","data":{"clientCustomData":""}}""".toByteArray()) }
@@ -2842,8 +2829,9 @@ object ProtocolProbes {
                 readTimeout = timeoutMs
                 setRequestProperty("User-Agent", "Mozilla/5.0 LANsCAN")
                 if (this is HttpsURLConnection) {
-                    sslSocketFactory = insecureSslContext.socketFactory
-                    setHostnameVerifier { _, _ -> true }
+                    val targetHost = url.host.orEmpty()
+                    sslSocketFactory = LanTlsHelper.createLanProbeSslContext(targetHost).socketFactory
+                    hostnameVerifier = LanTlsHelper.createLanHostnameVerifier(targetHost)
                 }
             }
             try {

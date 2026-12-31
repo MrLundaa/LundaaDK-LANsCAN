@@ -13,6 +13,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import io.github.mrlundaa.lanscan.MainActivity
+import io.github.mrlundaa.lanscan.R
 import io.github.mrlundaa.lanscan.data.AppPreferences
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
@@ -190,16 +191,14 @@ class WatchdogJobService : JobService() {
 
     private fun postNotification(title: String, body: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "LANsCAN Watchdog Alerts", NotificationManager.IMPORTANCE_HIGH)
-            nm.createNotificationChannel(ch)
-        }
+        val ch = NotificationChannel(CHANNEL_ID, "LANsCAN Watchdog Alerts", NotificationManager.IMPORTANCE_HIGH)
+        nm.createNotificationChannel(ch)
         val pi = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_stat_radar)
             .setContentTitle(title)
             .setContentText(body.lines().firstOrNull().orEmpty())
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

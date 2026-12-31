@@ -13,12 +13,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.net.URL
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * Wave 2 Universal LAN Discovery Probes (Android Parity with Desktop netscan/probes_wave2.py):
@@ -32,15 +27,6 @@ import javax.net.ssl.X509TrustManager
  * - UPnP IGD Internet Port-Forwarding Auditor (GetGenericPortMappingEntry)
  */
 object Wave2Probes {
-
-    private val insecureSslContext: SSLContext by lazy {
-        val tm = arrayOf<TrustManager>(object : X509TrustManager {
-            override fun checkClientTrusted(c: Array<X509Certificate>?, a: String?) {}
-            override fun checkServerTrusted(c: Array<X509Certificate>?, a: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        })
-        SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
-    }
 
     data class Wave2DeviceResult(
         val type: String,
@@ -367,12 +353,15 @@ object Wave2Probes {
             val conn = (URL("https://$ip:$port/redfish/v1").openConnection() as HttpsURLConnection).apply {
                 connectTimeout = 1200
                 readTimeout = 1200
-                sslSocketFactory = insecureSslContext.socketFactory
-                setHostnameVerifier { _, _ -> true }
+                sslSocketFactory = LanTlsHelper.createLanProbeSslContext(ip).socketFactory
+                hostnameVerifier = LanTlsHelper.createLanHostnameVerifier(ip)
             }
-            if (conn.responseCode !in 200..299) { conn.disconnect(); return null }
-            val body = conn.inputStream.bufferedReader().readText().take(16384)
-            conn.disconnect()
+            val body = try {
+                if (conn.responseCode !in 200..299) return null
+                conn.inputStream.bufferedReader().use { it.readText() }.take(16384)
+            } finally {
+                conn.disconnect()
+            }
             val j = JSONObject(body)
             if (!j.has("RedfishVersion") && !j.has("Systems")) return null
             val vendor = j.optString("Vendor", "").trim()

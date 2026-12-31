@@ -3,6 +3,7 @@ package io.github.mrlundaa.lanscan.engine
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -77,11 +78,10 @@ object NetworkEnv {
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         wifiStd = when (wifiInfo.wifiStandard) {
-                            4 -> "Wi-Fi 4 (802.11n)"
-                            5 -> "Wi-Fi 5 (802.11ac)"
-                            6 -> "Wi-Fi 6 (802.11ax)"
-                            7 -> "Wi-Fi 6E / 7"
-                            8 -> "Wi-Fi 7 (802.11be)"
+                            ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4 (802.11n)"
+                            ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5 (802.11ac)"
+                            ScanResult.WIFI_STANDARD_11AX -> "Wi-Fi 6 (802.11ax)"
+                            ScanResult.WIFI_STANDARD_11BE -> "Wi-Fi 7 (802.11be)"
                             else -> ""
                         }
                     }
