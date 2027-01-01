@@ -180,6 +180,53 @@ def _ver_in_range(v: tuple[int, ...], lo: tuple[int, ...], hi: tuple[int, ...]) 
     return lop <= vp < hip
 
 
+def assess_openssh_regresshion(text: str) -> tuple[str, str] | None:
+    """Assess OpenSSH banner or package string for CVE-2024-6387 (regreSSHion).
+
+    Affects only OpenSSH 8.5p1 through 9.7p1:
+      - Returns None for out-of-range versions and known distro-patched builds
+        (Debian 9.2p1 +deb12u3+, Ubuntu 8.9p1 3ubuntu0.10+, 9.3p1 1ubuntu3.6+, 9.6p1 3ubuntu13.3+).
+      - Returns ("medium", ver_s) for other Debian/Ubuntu builds in range (verify patch level).
+      - Returns ("high", ver_s) for in-range strings without a Debian/Ubuntu marker.
+    """
+    m = re.search(
+        r"(?:openssh[_\s\-]+|openssh-server=(?:\d+:)?)(\d+)\.(\d+)(?:p(\d+))?",
+        text,
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    major, minor = int(m.group(1)), int(m.group(2))
+    patch = int(m.group(3) or 0)
+    ver = (major, minor, patch)
+    ver_s = f"{major}.{minor}" + (f"p{m.group(3)}" if m.group(3) else "")
+    if not _ver_in_range(ver, (8, 5, 1), (9, 8, 0)):
+        return None
+
+    # Known fixed Debian & Ubuntu backports (Debian security tracker / USN-6859-1)
+    if ver == (9, 2, 1):
+        m_deb12 = re.search(r"\+deb12u(\d+)\b", text, re.IGNORECASE)
+        if m_deb12 and int(m_deb12.group(1)) >= 3:
+            return None
+    elif ver == (8, 9, 1):
+        m_u89 = re.search(r"(?:ubuntu-|-)3ubuntu0\.(\d+)\b", text, re.IGNORECASE)
+        if m_u89 and int(m_u89.group(1)) >= 10:
+            return None
+    elif ver == (9, 3, 1):
+        m_u93 = re.search(r"(?:ubuntu-|-)1ubuntu3\.(\d+)\b", text, re.IGNORECASE)
+        if m_u93 and int(m_u93.group(1)) >= 6:
+            return None
+    elif ver == (9, 6, 1):
+        m_u96 = re.search(r"(?:ubuntu-|-)3ubuntu13\.(\d+)\b", text, re.IGNORECASE)
+        if m_u96 and int(m_u96.group(1)) >= 3:
+            return None
+
+    has_distro = bool(
+        re.search(r"\b(?:debian|ubuntu)\b|\+deb\d+u\d+|\d+ubuntu\d+", text, re.IGNORECASE)
+    )
+    return ("medium" if has_distro else "high", ver_s)
+
+
 def evaluate_offline_cves(host: HostRecord) -> list[dict[str, Any]]:
     """Inspect all collected service banners, HTTP headers, SMB dialects, and TLS versions offline."""
     findings: list[dict[str, Any]] = []
@@ -222,16 +269,29 @@ def evaluate_offline_cves(host: HostRecord) -> list[dict[str, Any]]:
         if m:
             ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
             ver_s = f"{m.group(1)}.{m.group(2)}" + (f"p{m.group(3)}" if m.group(3) else "")
-            if _ver_in_range(ver, (8, 5, 0), (9, 8, 0)):
-                add(
-                    "high",
-                    f"OpenSSH {ver_s} potentially vulnerable to regreSSHion (CVE-2024-6387)",
-                    f"SSH banner reported OpenSSH {ver_s} on port {s.port}.",
-                    s.port,
-                    f"OpenSSH versions 8.5p1 through 9.7p1 on glibc Linux systems are affected by CVE-2024-6387 (regreSSHion), a signal-handler race condition in sshd. Note: some enterprise Linux distros backport patches while keeping the version number.",
-                    "On unpatched glibc Linux hosts, remote attackers may achieve unauthenticated root code execution.",
-                    "Update OpenSSH to 9.8p1+ (or verify your distro security backport is installed) and restrict SSH access to trusted admin VLANs.",
-                )
+            reg = assess_openssh_regresshion(combined)
+            if reg is not None:
+                reg_sev, reg_ver = reg
+                if reg_sev == "medium":
+                    add(
+                        "medium",
+                        f"OpenSSH {reg_ver} potentially vulnerable to regreSSHion (CVE-2024-6387) — verify patch level",
+                        f"SSH banner reported distro-packaged OpenSSH {reg_ver} on port {s.port} without a known patched backport suffix.",
+                        s.port,
+                        f"OpenSSH 8.5p1 through 9.7p1 on glibc Linux systems are affected by CVE-2024-6387 (regreSSHion), though Debian/Ubuntu backport fixes without changing the upstream version.",
+                        "If the distro security backport is missing, unauthenticated remote root code execution may be possible on glibc Linux.",
+                        "Verify the installed distro openssh-server patch level (or upgrade to OpenSSH 9.8p1+) and restrict SSH access to trusted admin VLANs.",
+                    )
+                else:
+                    add(
+                        "high",
+                        f"OpenSSH {reg_ver} potentially vulnerable to regreSSHion (CVE-2024-6387)",
+                        f"SSH banner reported OpenSSH {reg_ver} on port {s.port}.",
+                        s.port,
+                        f"OpenSSH versions 8.5p1 through 9.7p1 on glibc Linux systems are affected by CVE-2024-6387 (regreSSHion), a signal-handler race condition in sshd.",
+                        "On unpatched glibc Linux hosts, remote attackers may achieve unauthenticated root code execution.",
+                        "Update OpenSSH to 9.8p1+ (or verify a vendor security backport is installed) and restrict SSH access to trusted admin VLANs.",
+                    )
             elif _ver_in_range(ver, (0, 0, 0), (7, 4, 0)):
                 add(
                     "high",
@@ -243,8 +303,21 @@ def evaluate_offline_cves(host: HostRecord) -> list[dict[str, Any]]:
                     "Upgrade the operating system or OpenSSH server package to a supported release.",
                 )
 
-            # Check EOL distro hints inside SSH banner
-            if re.search(r"ubuntu-.*(14\.04|16\.04|18\.04)|debian-[56789]\b|debian-10\b", low):
+            # Check EOL distro hints inside SSH banner.
+            # Never infer a Debian release from `Debian-N` (package revision); require `+debNu`
+            # or explicit `Debian <N>` / `Debian/<N>` (space or slash, never hyphen).
+            deb_eol = re.search(
+                r"\+deb([1-9]|10|11)u\d*\b|\bdebian(?:\s+gnu/linux)?[\s/]+(?:([1-9]|10|11)\b|(lenny|squeeze|wheezy|jessie|stretch|buster|bullseye)\b)",
+                low,
+            )
+            deb_is_eol = False
+            if deb_eol:
+                deb_num_s = deb_eol.group(1) or deb_eol.group(2)
+                deb_code = deb_eol.group(3)
+                is_deb11 = (deb_num_s == "11") or (deb_code == "bullseye")
+                deb_is_eol = (not is_deb11) or (datetime.date.today() >= datetime.date(2026, 8, 31))
+            ubuntu_eol = bool(re.search(r"ubuntu-.*(14\.04|16\.04|18\.04|20\.04)", low))
+            if deb_is_eol or ubuntu_eol:
                 add(
                     "medium",
                     "End-of-Life Linux distribution banner detected via SSH",

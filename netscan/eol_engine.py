@@ -10,6 +10,7 @@ import datetime
 import re
 from typing import Any
 
+from .cve_engine import assess_openssh_regresshion
 from .models import HostRecord
 
 # Standard public vendor End-of-Life dates (YYYY-MM-DD)
@@ -24,9 +25,10 @@ BUILTIN_EOL_RULES: list[dict[str, str]] = [
     {"product": "Ubuntu 18.04 LTS", "pattern": r"ubuntu[\s/-]*(?:18\.04|bionic\b)|\bbionic\s+beaver\b", "eol": "2023-05-31", "upgrade": "Upgrade to Ubuntu 24.04 LTS."},
     {"product": "Ubuntu 20.04 LTS", "pattern": r"ubuntu[\s/-]*(?:20\.04|focal\b)|\bfocal\s+fossa\b", "eol": "2025-05-31", "upgrade": "Upgrade to Ubuntu 24.04 LTS."},
     {"product": "Ubuntu 22.04 LTS", "pattern": r"ubuntu[\s/-]*(?:22\.04|jammy\b)|\bjammy\s+jellyfish\b", "eol": "2027-04-01", "upgrade": "Plan upgrade to Ubuntu 24.04 LTS."},
-    {"product": "Debian 9 (Stretch)", "pattern": r"debian[\s/-]*(?:9\b|stretch\b)|deb9u", "eol": "2022-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
-    {"product": "Debian 10 (Buster)", "pattern": r"debian[\s/-]*(?:10\b|buster\b)|deb10u", "eol": "2024-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
-    {"product": "Debian 11 (Bullseye)", "pattern": r"debian[\s/-]*(?:11\b|bullseye\b)|deb11u", "eol": "2026-08-31", "upgrade": "Upgrade to Debian 12/13."},
+    {"product": "Debian 8 or earlier (Jessie/Wheezy)", "pattern": r"\bdebian(?:\s+gnu/linux)?[\s/]+(?:[1-8]\b|jessie\b|wheezy\b|squeeze\b|lenny\b)|\+deb[1-8]u\d*\b", "eol": "2018-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
+    {"product": "Debian 9 (Stretch)", "pattern": r"\bdebian(?:\s+gnu/linux)?[\s/]+(?:9\b|stretch\b)|\+deb9u\d*\b", "eol": "2022-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
+    {"product": "Debian 10 (Buster)", "pattern": r"\bdebian(?:\s+gnu/linux)?[\s/]+(?:10\b|buster\b)|\+deb10u\d*\b", "eol": "2024-06-30", "upgrade": "Upgrade to Debian 12 (Bookworm) or 13."},
+    {"product": "Debian 11 (Bullseye)", "pattern": r"\bdebian(?:\s+gnu/linux)?[\s/]+(?:11\b|bullseye\b)|\+deb11u\d*\b", "eol": "2026-08-31", "upgrade": "Upgrade to Debian 12/13."},
     {"product": "CentOS 7", "pattern": r"centos[\s/-]*7\b", "eol": "2024-06-30", "upgrade": "Migrate to Rocky Linux 9, AlmaLinux 9, or Debian 12."},
     {"product": "CentOS 8", "pattern": r"centos[\s/-]*8\b", "eol": "2021-12-31", "upgrade": "Migrate to Rocky Linux 9 or AlmaLinux 9."},
     {"product": "Proxmox VE 6", "pattern": r"proxmox.*?\b6\.\d|pve-manager[/\s=]+6\.", "eol": "2022-07-31", "upgrade": "Upgrade to Proxmox VE 8.x."},
@@ -116,9 +118,38 @@ def evaluate_eol_and_packages(
             })
 
     pkg_cves: list[dict[str, str]] = []
-    pkg_blob = "\n".join(packages or [])
+    pkg_list = list(packages or [])
+    pkg_blob = "\n".join(pkg_list)
     if pkg_blob:
         for pr in DEEP_PACKAGE_CVE_RULES:
+            if pr["cve"] == "CVE-2024-6387":
+                matched_sev: str | None = None
+                for pkg_line in pkg_list:
+                    if not re.search(r"openssh-server=", pkg_line, re.IGNORECASE):
+                        continue
+                    reg = assess_openssh_regresshion(pkg_line)
+                    if reg is not None:
+                        sev = reg[0]
+                        if matched_sev is None or sev == "high":
+                            matched_sev = sev
+                if matched_sev is not None:
+                    title = (
+                        "OpenSSH regreSSHion (CVE-2024-6387) — verify patch level"
+                        if matched_sev == "medium"
+                        else pr["title"]
+                    )
+                    pkg_cves.append({"cve": pr["cve"], "severity": matched_sev, "title": title})
+                    penalty += 25 if matched_sev == "high" else 15
+                    findings.append({
+                        "severity": matched_sev,
+                        "category": "Installed Package CVE",
+                        "title": title,
+                        "detail": f"Matched installed package inventory rule ({pr['cve']}).",
+                        "explanation": "Deep host package inspection identified a potentially vulnerable OpenSSH package version.",
+                        "impact": "Known exploitability on this host unless a distro security backport is installed.",
+                        "recommendation": pr["recommendation"],
+                    })
+                continue
             if re.search(pr["pkg_regex"], pkg_blob, re.IGNORECASE):
                 pkg_cves.append({"cve": pr["cve"], "severity": pr["severity"], "title": pr["title"]})
                 penalty += 40 if pr["severity"] == "critical" else 25

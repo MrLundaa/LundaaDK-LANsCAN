@@ -71,6 +71,59 @@ class TestPackagingScripts(unittest.TestCase):
             self.assertTrue(any("versionCode" in e for e in errors), errors)
             self.assertTrue(any("README.md" in e for e in errors), errors)
 
+    def test_version_consistency_screenshot_warning_vs_tag_failure(self) -> None:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        mod = _load_module("check_version_consistency", "scripts/check_version_consistency.py")
+        with tempfile.TemporaryDirectory(prefix="lanscan_ss_ver_") as tmp:
+            needed = [
+                "VERSION",
+                "netscan/__init__.py",
+                "pyproject.toml",
+                "packaging/arch/PKGBUILD",
+                "packaging/deb/control.in",
+                "packaging/rpm/lanscan.spec",
+                "packaging/windows/installer.iss",
+                "android/app/build.gradle.kts",
+                "packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml",
+                "README.md",
+                "CHANGELOG.md",
+            ]
+            for rel in needed:
+                dst = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(os.path.join(ROOT, rel), dst)
+
+            ss_dir = os.path.join(tmp, "packaging/android/play-store/screenshots")
+            os.makedirs(ss_dir, exist_ok=True)
+            with open(os.path.join(ss_dir, "README.md"), "w", encoding="utf-8") as f:
+                f.write("# Google Play screenshots\n\n**App version:** `0.0.1`\n")
+            for prof in ("phone", "tablet-7in", "tablet-10in"):
+                pdir = os.path.join(ss_dir, prof)
+                os.makedirs(pdir, exist_ok=True)
+                for i in range(1, 9):
+                    with open(os.path.join(pdir, f"0{i}-shot.png"), "wb") as f:
+                        f.write(b"fake")
+
+            with open(os.path.join(tmp, "VERSION"), encoding="utf-8") as f:
+                ver = f.read().strip()
+
+            # Without --tag: warns, does NOT fail
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = mod.main(["--root", tmp])
+            self.assertEqual(rc, 0, f"Expected warning-only exit 0 without --tag; stderr={err.getvalue()}")
+            self.assertIn("WARNING:", err.getvalue())
+            self.assertIn("screenshots/README.md", err.getvalue())
+
+            # With --tag: hard fails
+            out2, err2 = io.StringIO(), io.StringIO()
+            with redirect_stdout(out2), redirect_stderr(err2):
+                rc_tag = mod.main(["--root", tmp, "--tag", f"v{ver}"])
+            self.assertEqual(rc_tag, 1, "Expected hard failure with --tag when screenshots are stale")
+            self.assertIn("screenshots/README.md", err2.getvalue())
+
     def test_extract_release_notes_from_changelog(self) -> None:
         mod = _load_module("extract_release_notes", "scripts/extract_release_notes.py")
         with open(os.path.join(ROOT, "CHANGELOG.md"), "r", encoding="utf-8") as f:

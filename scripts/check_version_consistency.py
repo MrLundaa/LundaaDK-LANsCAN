@@ -23,6 +23,42 @@ README_ASSET_PATTERNS: list[tuple[str, str]] = [
 ]
 
 
+PLAY_SCREENSHOT_PROFILES: tuple[str, ...] = ("phone", "tablet-7in", "tablet-10in")
+PLAY_SCREENSHOT_COUNT = 8
+
+
+def check_screenshots_version(root: str, ver: str) -> list[str]:
+    """Verify Google Play screenshots README version matches VERSION and all profile PNGs exist."""
+    issues: list[str] = []
+    ss_dir = os.path.join(root, "packaging", "android", "play-store", "screenshots")
+    readme_path = os.path.join(ss_dir, "README.md")
+    expected_line = f"**App version:** `{ver}`"
+    if not os.path.isfile(readme_path):
+        issues.append(f"Missing Play Store screenshots README: packaging/android/play-store/screenshots/README.md")
+    else:
+        with open(readme_path, "r", encoding="utf-8") as f:
+            txt = f.read()
+        if expected_line not in txt:
+            m = re.search(r"\*\*App version:\*\*\s*`([^`]+)`", txt)
+            found = m.group(1) if m else "missing"
+            issues.append(
+                f"packaging/android/play-store/screenshots/README.md shows App version {found!r} "
+                f"(expected {ver!r}; regenerate Play Store screenshots before tagging)"
+            )
+    for prof in PLAY_SCREENSHOT_PROFILES:
+        pdir = os.path.join(ss_dir, prof)
+        if not os.path.isdir(pdir):
+            issues.append(f"Missing Play Store screenshots directory: packaging/android/play-store/screenshots/{prof}/")
+            continue
+        pngs = [fn for fn in os.listdir(pdir) if fn.endswith(".png")]
+        if len(pngs) != PLAY_SCREENSHOT_COUNT:
+            issues.append(
+                f"packaging/android/play-store/screenshots/{prof}/ has {len(pngs)} PNG(s) "
+                f"(expected {PLAY_SCREENSHOT_COUNT})"
+            )
+    return issues
+
+
 def check_consistency(root: str = ROOT, expected_tag: str | None = None) -> tuple[str, list[str]]:
     errors: list[str] = []
     ver_path = os.path.join(root, "VERSION")
@@ -85,6 +121,9 @@ def check_consistency(root: str = ROOT, expected_tag: str | None = None) -> tupl
                         f"README.md has stale version(s) {stale} for {label} (expected {ver})"
                     )
 
+    if expected_tag:
+        errors.extend(check_screenshots_version(root, ver))
+
     return ver, errors
 
 
@@ -95,6 +134,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     ver, errors = check_consistency(root=args.root, expected_tag=args.tag or None)
+    if not args.tag:
+        warnings = check_screenshots_version(args.root, ver)
+        for warn in warnings:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::warning::{warn}")
+            else:
+                print(f"WARNING: {warn}", file=sys.stderr)
     if errors:
         print(f"Version consistency check FAILED for VERSION {ver}:", file=sys.stderr)
         for err in errors:
