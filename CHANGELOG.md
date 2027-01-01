@@ -11,8 +11,8 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 
 ### Android Debian/Ubuntu SSH Revision Recognition Fix & Shared Test Parity
 - **Android — Recognise Debian/Ubuntu SSH Revisions Without Distro Prefix (`CveEngine.kt`, `LanScanUnitTests.kt`):**
-  - Fixed a false-positive `HIGH` regreSSHion (`CVE-2024-6387`) alert on Debian 12 / Ubuntu hosts whose OpenSSH banners omit the literal `Debian`/`Ubuntu` word (e.g. `SSH-2.0-OpenSSH_9.2p1 -2+deb12u10`).
-  - `CveEngine.regreSSHionDistroPatch()` now mirrors desktop `netscan/cve_engine.py:assess_openssh_regresshion()`: matches `+deb12uN` (`N >= 3`, Debian DSA-5724-1) anywhere after `OpenSSH_9.2p1`, matches Ubuntu revisions with or without the `Ubuntu` prefix (USN-6859-1), and treats `+debNu` and `Nubuntu` suffixes as distro markers so unverified distro builds report `MEDIUM` instead of `HIGH`.
+  - Fixed a false-positive `HIGH` regreSSHion (`CVE-2024-6387`) alert on Debian 12 hosts whose OpenSSH banners omit the literal `Debian` word (e.g. `SSH-2.0-OpenSSH_9.2p1 -2+deb12u10`), and a false `MEDIUM` on patched Ubuntu builds whose banners omit the `Ubuntu` prefix (e.g. `OpenSSH_8.9p1 -3ubuntu0.10`).
+  - `CveEngine.regreSSHionDistroPatch()` now mirrors desktop `netscan/cve_engine.py:assess_openssh_regresshion()`: matches `+deb12uN` (`N >= 3`, Debian DSA-5724-1) anywhere after `OpenSSH_9.2p1`, matches Ubuntu revisions with or without the `Ubuntu` prefix (USN-6859-1), and treats `+debNu` and `Nubuntu` revision suffixes as distro markers, so unverified Debian builds without the `Debian` word report `MEDIUM` instead of `HIGH`.
 - **Shared Cross-Platform Tests (`tests/test_ssh_debian_detection.py`, `LanScanUnitTests.kt`):**
   - Added 5 shared banner rows (`-2+deb12u10`, `-2+deb12u2`, `-3ubuntu0.10`, `-3ubuntu0.6`, and `OpenSSH_9.6p1 vendor-build-1`) to both Android and Desktop test suites.
 
