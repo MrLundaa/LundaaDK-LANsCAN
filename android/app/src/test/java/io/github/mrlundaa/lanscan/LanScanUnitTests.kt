@@ -351,6 +351,11 @@ class LanScanUnitTests {
         }
         val tesla = HostRecord(ip = "10.0.0.9", mac = "00:11:22:33:44:55", vendor = "Tesla, Inc.")
         assertTrue(HostClassifier.enrich(tesla, gatewayIp = "10.0.0.1").category != DeviceCategory.POWER_IOT)
+        val powerwall = HostRecord(
+            ip = "10.0.0.10", mac = "00:11:22:33:44:56", vendor = "Tesla, Inc.",
+            ptr = mapOf("sys" to listOf("powerwall-gateway.lan"))
+        )
+        assertEquals(DeviceCategory.POWER_IOT, HostClassifier.enrich(powerwall, gatewayIp = "10.0.0.1").category)
     }
 
     @Test
