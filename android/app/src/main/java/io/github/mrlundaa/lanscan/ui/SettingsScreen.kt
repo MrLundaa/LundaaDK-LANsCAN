@@ -122,7 +122,7 @@ internal fun SettingsAndSupportScreen(
                         "6. Security, Offline CISA KEV, EOL & Hidden Camera Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges and OS End-of-Life (EOL) alerts. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to audit the Wi-Fi LAN for covert RTSP/ONVIF/DVR IP cameras and IoT camera chipsets, plus follow the built-in physical inspection checklist (nearby BLE tracker scanning is also available on LANsCAN Desktop Linux).",
                         "7. Editable Topology & IPAM Grid" to "IPAM adapts its grid to the screen and text size. Tap a responding or offline host to inspect it, or a no-response address to copy a candidate; always verify DHCP leases and reservations before assigning it. Coverage is unknown for Hub results, interrupted scans and scans in progress. In Topology, long-press a device or use Device list to inspect it and edit its upstream connection.",
                         "8. Timeline and Undo" to "Local and Hub events are shown separately. Clearing local events retains an Undo copy until you restore it or choose Delete Undo permanently. Undo keeps newly recorded events and restores up to the 400-event timeline limit; older overflow remains in Undo. To avoid silently deleting history, clearing is unavailable when current events plus Undo exceed 400; restore or explicitly delete events to make room. Unreadable data is retained until you explicitly delete it.",
-                        "8. Wi-Fi Watchdog & 100% Independence" to "Enable Wi-Fi Watchdog below for automatic background scans & webhook alerts (Discord, Slack, ntfy, Gotify). LANsCAN Android is 100% self-contained clean-room Kotlin — zero location permission, zero cloud, zero ads, and zero third-party scanner dependencies."
+                        "8. Wi-Fi Watchdog & 100% Independence" to "Enable Wi-Fi Watchdog below for automatic background scans & webhook alerts (Discord, Slack, Teams, Telegram, Pushover, ntfy, Gotify, or JSON). LANsCAN Android is 100% self-contained clean-room Kotlin — zero location permission, zero cloud, zero ads, and zero third-party scanner dependencies."
                     )
                     guideItems.forEach { (heading, body) ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -461,7 +461,13 @@ internal fun SettingsAndSupportScreen(
                 OutlinedTextField(
                     value = whInput,
                     onValueChange = { whInput = it },
-                    label = { Text("Webhook URL (Discord / Slack / ntfy / Gotify)") },
+                    label = { Text("Webhook URL (Discord / Slack / Teams / Telegram / Pushover / ntfy / Gotify / JSON)") },
+                    supportingText = {
+                        Text(
+                            "Telegram: …/bot<token>/sendMessage?chat_id=<id> · Pushover: …/1/messages.json?token=<app>&user=<key> · Gotify: …/message?token=<app-token>",
+                            fontSize = 11.sp
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -26,15 +26,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
  * Zero-dependency Wi-Fi Watchdog Monitor using Android's native JobScheduler + NotificationManager.
  * Periodically scans the active Wi-Fi LAN in Quick mode, diffs against the remembered baseline,
- * and alerts via local notification + optional Webhook (Discord/Slack/ntfy/Gotify/JSON) on new
+ * and alerts via local notification + optional Webhook (Discord/Slack/Telegram/Pushover/Teams/ntfy/Gotify/JSON) on new
  * unknown guests or High/Critical security findings.
  */
 class WatchdogJobService : JobService() {
@@ -87,43 +85,25 @@ class WatchdogJobService : JobService() {
             val url = webhookUrl.trim()
             if (!url.startsWith("http://") && !url.startsWith("https://")) return false to "Invalid URL"
             HubSyncClient.validateHubTransport(url)?.let { return false to it }
-            val bodyText = lines.take(15).joinToString("\n")
-            val urlL = url.lowercase()
+            val req = try {
+                WebhookFormatter.build(url, title, lines, severity)
+            } catch (e: Exception) {
+                return false to "Invalid URL"
+            }
             var conn: HttpURLConnection? = null
             return try {
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                conn = (URL(req.url).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 5000
                     readTimeout = 5000
+                    // A redirect could forward alert contents to a host the user never configured.
+                    instanceFollowRedirects = false
                     setRequestProperty("User-Agent", "LANsCAN-Android-Watchdog/1.0")
+                    req.contentType?.let { setRequestProperty("Content-Type", it) }
+                    req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 }
-                val payload: ByteArray = when {
-                    "discord.com/api/webhooks" in urlL || "discordapp.com/api/webhooks" in urlL -> {
-                        conn.setRequestProperty("Content-Type", "application/json")
-                        val col = if (severity == "critical") 0xEF4444 else if (severity == "high") 0xF97316 else 0xF59E0B
-                        JSONObject()
-                            .put("username", "LANsCAN Watchdog")
-                            .put("embeds", JSONArray().put(JSONObject().put("title", title).put("description", bodyText).put("color", col)))
-                            .toString().toByteArray(Charsets.UTF_8)
-                    }
-                    "hooks.slack.com" in urlL -> {
-                        conn.setRequestProperty("Content-Type", "application/json")
-                        JSONObject().put("text", "*$title*\n$bodyText").toString().toByteArray(Charsets.UTF_8)
-                    }
-                    "ntfy.sh" in urlL || "/ntfy/" in urlL -> {
-                        conn.setRequestProperty("Title", title.take(120))
-                        conn.setRequestProperty("Priority", if (severity == "critical") "urgent" else "high")
-                        bodyText.toByteArray(Charsets.UTF_8)
-                    }
-                    else -> {
-                        conn.setRequestProperty("Content-Type", "application/json")
-                        val arr = JSONArray()
-                        lines.forEach { arr.put(it) }
-                        JSONObject().put("source", "LANsCAN-Android").put("severity", severity).put("title", title).put("alerts", arr)
-                            .toString().toByteArray(Charsets.UTF_8)
-                    }
-                }
+                val payload = req.body.toByteArray(Charsets.UTF_8)
                 conn.outputStream.use { it.write(payload) }
                 val code = conn.responseCode
                 (code in 200..299) to "HTTP $code"
