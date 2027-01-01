@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
 import io.github.mrlundaa.lanscan.model.CustomCategory
 import io.github.mrlundaa.lanscan.model.DeviceCategory
@@ -21,7 +22,7 @@ private val LightColors = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDBEAFE),
     onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = Color(0xFF0EA5E9),
+    secondary = Color(0xFF0369A1),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE0F2FE),
     onSecondaryContainer = Color(0xFF0C4A6E),
@@ -31,8 +32,12 @@ private val LightColors = lightColorScheme(
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF0F172A),
     surfaceVariant = Color(0xFFF1F5F9),
+    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainerHigh = Color(0xFFE2E8F0),
     onSurfaceVariant = Color(0xFF475569),
     outline = Color(0xFFCBD5E1),
+    outlineVariant = Color(0xFFE2E8F0),
     error = Color(0xFFDC2626)
 )
 
@@ -100,8 +105,10 @@ data class LanScanPalette(
 }
 
 fun contrastOn(bg: Color): Color {
-    val lum = 0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue
-    return if (lum > 0.62f) Color(0xFF0F172A) else Color.White
+    val luminance = bg.luminance()
+    val whiteContrast = 1.05f / (luminance + 0.05f)
+    val blackContrast = (luminance + 0.05f) / 0.05f
+    return if (blackContrast >= whiteContrast) Color.Black else Color.White
 }
 
 fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
@@ -297,6 +304,31 @@ fun paletteFor(preset: ColorPalettePreset): LanScanPalette = when (preset) {
 
 val LocalLanScanPalette = staticCompositionLocalOf { paletteFor(ColorPalettePreset.VIBRANT) }
 
+data class LanScanSemanticColors(
+    val ok: Color,
+    val info: Color,
+    val warning: Color,
+    val danger: Color,
+    val support: Color,
+    val wireLan: Color,
+    val wireWifi: Color,
+    val wireWan: Color
+)
+
+internal val DarkSemanticColors = LanScanSemanticColors(
+    ok = Color(0xFF4ADE80), info = Color(0xFF38BDF8),
+    warning = Color(0xFFFBBF24), danger = Color(0xFFFCA5A5),
+    support = Color(0xFFF472B6), wireLan = Color(0xFF22C55E),
+    wireWifi = Color(0xFFC084FC), wireWan = Color(0xFFF97316)
+)
+internal val LightSemanticColors = LanScanSemanticColors(
+    ok = Color(0xFF166534), info = Color(0xFF075985),
+    warning = Color(0xFF92400E), danger = Color(0xFF991B1B),
+    support = Color(0xFFBE185D), wireLan = Color(0xFF15803D),
+    wireWifi = Color(0xFF7E22CE), wireWan = Color(0xFFC2410C)
+)
+val LocalLanScanSemantics = staticCompositionLocalOf { DarkSemanticColors }
+
 @Composable
 fun LanScanTheme(
     themeMode: ThemeMode,
@@ -311,7 +343,10 @@ fun LanScanTheme(
     val scheme = if (dark) DarkColors else LightColors
     val palette = paletteFor(palettePreset)
 
-    CompositionLocalProvider(LocalLanScanPalette provides palette) {
+    CompositionLocalProvider(
+        LocalLanScanPalette provides palette,
+        LocalLanScanSemantics provides if (dark) DarkSemanticColors else LightSemanticColors
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             content = content

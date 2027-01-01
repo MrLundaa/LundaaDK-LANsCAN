@@ -2,6 +2,7 @@ package io.github.mrlundaa.lanscan.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,19 +78,21 @@ internal fun CreateCustomCategoryDialog(
                 )
                 Text("Color", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CUSTOM_CATEGORY_SWATCHES.forEach { hex ->
+                    val colorNames = listOf("Blue", "Sky blue", "Teal", "Green", "Lime", "Yellow", "Orange", "Red", "Pink", "Purple", "Indigo", "Gray")
+                    CUSTOM_CATEGORY_SWATCHES.forEachIndexed { index, hex ->
                         val col = parseHexColor(hex)
                         val isSel = hex == selectedHex
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(col)
-                                .clickable { selectedHex = hex },
+                                .size(48.dp)
+                                .semantics { contentDescription = "${colorNames.getOrElse(index) { "Color" }}, $hex" }
+                                .selectable(selected = isSel, role = Role.RadioButton) { selectedHex = hex },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isSel) {
-                                Icon(Icons.Default.Check, null, tint = contrastOn(col), modifier = Modifier.size(16.dp))
+                            Box(Modifier.size(30.dp).clip(CircleShape).background(col), contentAlignment = Alignment.Center) {
+                                if (isSel) {
+                                    Icon(Icons.Default.Check, null, tint = contrastOn(col), modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -136,7 +143,7 @@ internal fun CategoryPickerDialog(
         title = { Text("Set Category — ${host.displayName()}", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
         text = {
             Column(
-                Modifier.fillMaxWidth().height(360.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(

@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -44,7 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +58,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +70,7 @@ import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.PingResult
 import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
+import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanSemantics
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -129,7 +132,7 @@ internal fun HostDetailInspector(
                 Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(host.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Box(Modifier.clickable { pagerScope.launch { pagerState.animateScrollToPage(1) } }) {
+                        Box(Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClickLabel = "Open security details") { pagerScope.launch { pagerState.animateScrollToPage(1) } }, contentAlignment = Alignment.Center) {
                             RiskPill(host.riskLevel)
                         }
                     }
@@ -143,7 +146,7 @@ internal fun HostDetailInspector(
                             "Switch Port: ${host.switchPort}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF4ADE80)
+                            color = LocalLanScanSemantics.current.ok
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -348,7 +351,7 @@ internal fun HostDetailInspector(
         }
 
         // Swipeable Sub-Tabs: Ports | Security | Protocols | Notes
-        TabRow(selectedTabIndex = pagerState.currentPage) {
+        ScrollableTabRow(selectedTabIndex = pagerState.currentPage, edgePadding = 0.dp) {
             Tab(selected = pagerState.currentPage == 0, onClick = { pagerScope.launch { pagerState.animateScrollToPage(0) } }, text = { Text("Ports (${host.services.size})", fontSize = 11.sp) })
             Tab(selected = pagerState.currentPage == 1, onClick = { pagerScope.launch { pagerState.animateScrollToPage(1) } }, text = { Text("Security (${host.securityFindings.size})", fontSize = 11.sp) })
             Tab(selected = pagerState.currentPage == 2, onClick = { pagerScope.launch { pagerState.animateScrollToPage(2) } }, text = { Text("Protocols", fontSize = 11.sp) })

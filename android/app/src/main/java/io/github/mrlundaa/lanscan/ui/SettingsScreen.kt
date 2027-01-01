@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -13,6 +14,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -42,15 +47,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,13 +67,16 @@ import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
 import io.github.mrlundaa.lanscan.model.ThemeMode
 import io.github.mrlundaa.lanscan.ui.theme.parseHexColor
+import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanSemantics
+import io.github.mrlundaa.lanscan.ui.theme.contrastOn
+import kotlinx.coroutines.launch
 
 private const val REPO_URL = "https://github.com/MrLundaa/LundaaDK-LANsCAN"
 private const val PRIVACY_URL = "https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/PRIVACY.md"
 private const val SPONSOR_URL = "https://github.com/sponsors/MrLundaa"
 private const val AUTHOR_URL = "https://github.com/MrLundaa"
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun SettingsAndSupportScreen(
     state: MainUiState,
@@ -77,10 +84,17 @@ internal fun SettingsAndSupportScreen(
     onOpenUrl: (String) -> Unit,
     onShareMd: () -> Unit
 ) {
+    val sectionRequesters = remember { List(5) { BringIntoViewRequester() } }
+    val scope = rememberCoroutineScope()
+    var selectedSection by remember { mutableIntStateOf(0) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        ToolSelector("Jump to", listOf("Appearance", "Remembered networks", "Hub", "Watchdog", "About"), selectedSection) {
+            selectedSection = it
+            scope.launch { sectionRequesters[it].bringIntoView() }
+        }
         // Offline In-App User Manual & Setup Guides
         var showManual by remember { mutableStateOf(false) }
         Card(
@@ -106,7 +120,8 @@ internal fun SettingsAndSupportScreen(
                         "4. 2D Wi-Fi Floorplan Heatmap" to "Open Tools → Net Tools → Wi-Fi & Heatmap. Stand beside your router first and tap its spot on the grid. Walk room-to-room, wait 3 seconds for dBm to settle, select a room tag, and tap 5–8 pins. Green = Strong, Yellow = Fair, Red = Dead Zone.",
                         "5. Internet (WAN) vs Local LAN Speed Test" to "Internet (WAN) Speed & Bufferbloat works with 1 tap and zero setup. Local LAN Speed Test measures pure Wi-Fi speed to a PC: start the SpeedTest Server (:5209) on your LANsCAN Desktop PC first, then enter that PC's IP (not your router IP) on Android.",
                         "6. Security, Offline CISA KEV, EOL & Hidden Camera Check" to "Every security finding explains What is going on, Why it matters, and What to do, including offline [CISA KEV] actively-exploited badges and OS End-of-Life (EOL) alerts. Suppress intentional lab findings inside Host Details. Use Tools → Spy Check in hotels/rentals to audit the Wi-Fi LAN for covert RTSP/ONVIF/DVR IP cameras and IoT camera chipsets, plus follow the built-in physical inspection checklist (nearby BLE tracker scanning is also available on LANsCAN Desktop Linux).",
-                        "7. Editable Topology & IPAM Grid" to "IPAM defaults to finger-friendly Large (8×32) cells with a 1-tap Compact (16×16) toggle — tap colored cells to inspect hosts or dark cells to copy free static IPs. In Topology (Hub icon), long-press any device to assign its upstream Switch/AP, Wired vs. Wi-Fi link, and custom port/SSID label.",
+                        "7. Editable Topology & IPAM Grid" to "IPAM adapts its grid to the screen and text size. Tap a responding or offline host to inspect it, or a no-response address to copy a candidate; always verify DHCP leases and reservations before assigning it. Coverage is unknown for Hub results, interrupted scans and scans in progress. In Topology, long-press a device or use Device list to inspect it and edit its upstream connection.",
+                        "8. Timeline and Undo" to "Local and Hub events are shown separately. Clearing local events retains an Undo copy until you restore it or choose Delete Undo permanently. Undo keeps newly recorded events and restores up to the 400-event timeline limit; older overflow remains in Undo. To avoid silently deleting history, clearing is unavailable when current events plus Undo exceed 400; restore or explicitly delete events to make room. Unreadable data is retained until you explicitly delete it.",
                         "8. Wi-Fi Watchdog & 100% Independence" to "Enable Wi-Fi Watchdog below for automatic background scans & webhook alerts (Discord, Slack, ntfy, Gotify). LANsCAN Android is 100% self-contained clean-room Kotlin — zero location permission, zero cloud, zero ads, and zero third-party scanner dependencies."
                     )
                     guideItems.forEach { (heading, body) ->
@@ -125,21 +140,19 @@ internal fun SettingsAndSupportScreen(
             }
         }
 
-        Text("Appearance & Colors", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Appearance & Colors", modifier = Modifier.bringIntoViewRequester(sectionRequesters[0]), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
         // Material 3 Light / Dark / System Theme Toggle
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Theme Mode", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ThemeMode.entries.forEachIndexed { idx, mode ->
-                        SegmentedButton(
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
                             selected = state.themeMode == mode,
                             onClick = { vm.setThemeMode(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size)
-                        ) {
-                            Text(mode.label)
-                        }
+                            label = { Text(mode.label) }
+                        )
                     }
                 }
 
@@ -218,7 +231,7 @@ internal fun SettingsAndSupportScreen(
         }
 
         // Remembered Networks Manager
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth().bringIntoViewRequester(sectionRequesters[1])) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Remembered Networks (${state.rememberedNetworks.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Text(
@@ -288,7 +301,7 @@ internal fun SettingsAndSupportScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             enabled = !state.checkingUpdates,
                             onClick = { vm.checkForUpdates(manual = true) }
@@ -324,7 +337,7 @@ internal fun SettingsAndSupportScreen(
 
         // Zero-Cloud 24/7 LANsCAN Hub Live Companion Sync
         Card(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().bringIntoViewRequester(sectionRequesters[2]),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
         ) {
             var hubUrlIn by remember(state.hubUrl) { mutableStateOf(state.hubUrl) }
@@ -351,7 +364,7 @@ internal fun SettingsAndSupportScreen(
                         "What is the 24/7 Hub?" to "An always-on LANsCAN instance running on your own Linux PC, Raspberry Pi, Proxmox LXC, or Docker container. It scans on a schedule, watches passive traffic, tracks 30s service uptime, and stores your history locally — zero third-party cloud or monthly fee.",
                         "Step 1 — Start the Hub on your server" to "Run on Linux / Raspberry Pi:\nlanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MYSECRET\n\nOr with Docker (host networking so ARP/mDNS sees your real LAN):\ndocker run -d --name lanscan-hub --restart unless-stopped --network host -e LANSCAN_TOKEN=MYSECRET ghcr.io/mrlundaa/lanscan:latest",
                         "Step 2 — Connect from Android" to "Enter your Hub's address below (e.g. http://10.10.0.5:8765 on LAN, or your WireGuard/Tailscale IP like http://100.x.y.z:8765 when away from home) and enter the matching Bearer Token. You can also paste a single pairing URI: lanscan://hub?url=http%3A%2F%2F10.10.0.5%3A8765&token=MYSECRET.",
-                        "Step 3 — Sync & Trigger Remote Scans" to "• Tap 'Sync from Hub' to pull the Hub's latest hosts, Desktop/Server SNMP Switch Port mappings, Proxmox VM/LXC nesting, and Security/CISA KEV alerts directly into your phone.\n• Tap 'Remote Scan' to instruct your Hub to run a live scan right now — even while you are miles away over VPN.",
+                        "Step 3 — Sync & Trigger Remote Scans" to "• Tap 'Sync from Hub' to pull the Hub's latest hosts, Desktop/Server SNMP Switch Port mappings, Proxmox VM/LXC nesting, and Security/CISA KEV alerts directly into your phone. The Hub target is shown in its sync label; the phone's local scan target stays separate. Hub results remain visible after disconnecting; run a local scan before saving a local baseline.\n• Tap 'Remote Scan' to instruct your Hub to run a live scan right now — even while you are miles away over VPN. Clear disconnects the phone and cancels the follow-up sync, but cannot stop a scan already started on the Hub.",
                         "Firewall & Security Tips" to "Allow TCP port 8765 on the Hub's local firewall (e.g. 'ufw allow 8765/tcp'). Never expose port 8765 directly to the public internet — always use WireGuard, Tailscale, or an HTTPS reverse proxy plus a strong --token."
                     )
                     hubSteps.forEach { (stepTitle, stepBody) ->
@@ -386,7 +399,7 @@ internal fun SettingsAndSupportScreen(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { vm.syncFromHub(hubUrlIn, hubTokIn) },
                         enabled = !state.hubSyncing
@@ -413,7 +426,7 @@ internal fun SettingsAndSupportScreen(
         }
 
         // Continuous Wi-Fi Watchdog & Push Webhook Alerts
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth().bringIntoViewRequester(sectionRequesters[3])) {
             val context = LocalContext.current
             var whInput by remember(state.watchdogWebhookUrl) { mutableStateOf(state.watchdogWebhookUrl) }
             val notifPermLauncher = rememberLauncherForActivityResult(
@@ -429,7 +442,7 @@ internal fun SettingsAndSupportScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h").forEach { (mins, lbl) ->
                         FilterChip(
                             selected = state.watchdogIntervalMin == mins,
@@ -452,7 +465,7 @@ internal fun SettingsAndSupportScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { vm.setWatchdogConfig(state.watchdogIntervalMin, whInput) }) {
                         Text("Save Webhook")
                     }
@@ -497,11 +510,11 @@ internal fun SettingsAndSupportScreen(
         if (BuildConfig.ALLOW_EXTERNAL_DONATION) {
             Card(
                 Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, Color(0xFFEC4899).copy(alpha = 0.6f))
+                border = BorderStroke(1.dp, LocalLanScanSemantics.current.support)
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Default.Favorite, null, tint = Color(0xFFEC4899))
+                        Icon(Icons.Default.Favorite, null, tint = LocalLanScanSemantics.current.support)
                         Text("Support LANsCAN", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     Text(
@@ -509,10 +522,10 @@ internal fun SettingsAndSupportScreen(
                             "If it helped you map or secure your network, you can support ongoing development directly on GitHub:",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onOpenUrl(SPONSOR_URL) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899), contentColor = Color.White)
+                            colors = ButtonDefaults.buttonColors(containerColor = LocalLanScanSemantics.current.support, contentColor = contrastOn(LocalLanScanSemantics.current.support))
                         ) {
                             Icon(Icons.Default.Favorite, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -529,7 +542,7 @@ internal fun SettingsAndSupportScreen(
         }
 
         // About & Legal Notices (GPLv3 + Authorized Use)
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth().bringIntoViewRequester(sectionRequesters[4])) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Default.Shield, null, tint = MaterialTheme.colorScheme.primary)
@@ -547,7 +560,7 @@ internal fun SettingsAndSupportScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { onOpenUrl(PRIVACY_URL) }) { Text("Privacy Policy") }
                     OutlinedButton(onClick = { onOpenUrl(REPO_URL) }) { Text("Source Code") }
                 }

@@ -14,6 +14,7 @@ import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RememberedNetwork
 import io.github.mrlundaa.lanscan.model.ThemeMode
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.security.KeyStore
 import java.text.SimpleDateFormat
@@ -29,6 +30,16 @@ data class HostAnnotation(
     val notes: String = "",
     val categoryOverride: String = ""
 )
+
+internal const val TIMELINE_LIMIT = 400
+
+internal fun canArchiveTimeline(currentCount: Int, undoCount: Int): Boolean =
+    currentCount.toLong() + undoCount <= TIMELINE_LIMIT
+
+internal fun <T> mergeTimelineUndo(current: List<T>, saved: List<T>, limit: Int = TIMELINE_LIMIT): Pair<List<T>, List<T>> {
+    val combined = current + saved
+    return combined.take(limit) to combined.drop(limit)
+}
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("lanscan_prefs", Context.MODE_PRIVATE)
@@ -297,6 +308,8 @@ class AppPreferences(context: Context) {
     // Per-Network Memory & Change Monitoring Baselines
     // ------------------------------------------------------------------
     companion object {
+        private val timelineLock = Any()
+
         fun makeNetworkId(targetRange: String, gatewayIp: String = ""): String {
             val rng = targetRange.trim().replace(Regex("\\s+"), "").lowercase()
             val gw = gatewayIp.trim().lowercase()
@@ -558,14 +571,26 @@ class AppPreferences(context: Context) {
         val detail: String
     )
 
-    fun getTimelineEvents(limit: Int = 200): List<TimelineEvent> {
-        val raw = prefs.getString("timeline_events_json", "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
+    private fun timelineArray(key: String): JSONArray {
+        val label = if (key == "timeline_undo_json") "Undo history" else "local timeline"
+        val array = try {
+            JSONArray(prefs.getString(key, "[]") ?: "[]")
+        } catch (e: JSONException) {
+            throw IllegalStateException("Stored $label is unreadable; the data was not changed.", e)
+        }
+        for (i in 0 until array.length()) {
+            check(array.optJSONObject(i) != null) { "Stored $label contains an invalid event; the data was not changed." }
+        }
+        return array
+    }
+
+    fun getTimelineEvents(limit: Int = 200): List<TimelineEvent> = synchronized(timelineLock) {
+            val arr = timelineArray("timeline_events_json")
             val out = mutableListOf<TimelineEvent>()
             val count = minOf(arr.length(), limit)
             for (i in 0 until count) {
-                val o = arr.optJSONObject(i) ?: continue
+                val o = arr.optJSONObject(i)
+                    ?: throw IllegalStateException("Stored local timeline contains an invalid event; the data was not changed.")
                 out.add(
                     TimelineEvent(
                         timestamp = o.optString("ts", ""),
@@ -580,14 +605,60 @@ class AppPreferences(context: Context) {
                 )
             }
             out
-        } catch (_: Exception) { emptyList() }
     }
 
-    fun clearTimelineEvents() {
-        prefs.edit { putString("timeline_events_json", "[]") }
+    fun timelineUndoCount(): Int = synchronized(timelineLock) {
+        timelineArray("timeline_undo_json").length()
     }
 
-    fun recordTimelineEvents(targetRange: String, diffedHosts: List<HostRecord>, gatewayIp: String = "") {
+    fun readTimeline(): Pair<Result<List<TimelineEvent>>, Result<Int>> = synchronized(timelineLock) {
+        val events = try { Result.success(getTimelineEvents(TIMELINE_LIMIT)) } catch (e: Exception) { Result.failure(e) }
+        val undo = try { Result.success(timelineUndoCount()) } catch (e: Exception) { Result.failure(e) }
+        events to undo
+    }
+
+    fun discardTimelineUndo() = synchronized(timelineLock) {
+        check(prefs.edit().remove("timeline_undo_json").commit()) { "Could not delete the undo history" }
+    }
+
+    fun discardCurrentTimeline() = synchronized(timelineLock) {
+        check(prefs.edit().remove("timeline_events_json").commit()) { "Could not delete the local timeline" }
+    }
+
+    fun clearTimelineForUndo(): Int = synchronized(timelineLock) {
+        val current = timelineArray("timeline_events_json")
+        val previous = timelineArray("timeline_undo_json")
+        check(canArchiveTimeline(current.length(), previous.length())) {
+            "Undo history has room for $TIMELINE_LIMIT events. Restore or permanently delete saved events before clearing; no events were changed."
+        }
+        val snapshot = JSONArray()
+        for (i in 0 until current.length()) snapshot.put(current.get(i))
+        for (i in 0 until previous.length()) snapshot.put(previous.get(i))
+        check(prefs.edit().putString("timeline_events_json", "[]")
+            .putString("timeline_undo_json", snapshot.toString()).commit()) { "Could not save the cleared timeline" }
+        snapshot.length()
+    }
+
+    fun restoreTimelineFromUndo(): Int = synchronized(timelineLock) {
+        val current = timelineArray("timeline_events_json")
+        val saved = timelineArray("timeline_undo_json")
+        check(current.length() < TIMELINE_LIMIT || saved.length() == 0) {
+            "The local timeline is full. Permanently delete current events to make room, or keep the saved Undo history."
+        }
+        val (toRestore, overflow) = mergeTimelineUndo(
+            (0 until current.length()).map { current.get(it) },
+            (0 until saved.length()).map { saved.get(it) }
+        )
+        val restored = JSONArray()
+        val remaining = JSONArray()
+        toRestore.forEach { restored.put(it) }
+        overflow.forEach { remaining.put(it) }
+        check(prefs.edit().putString("timeline_events_json", restored.toString())
+            .putString("timeline_undo_json", remaining.toString()).commit()) { "Could not save the restored timeline" }
+        remaining.length()
+    }
+
+    fun recordTimelineEvents(targetRange: String, diffedHosts: List<HostRecord>, gatewayIp: String = "") = synchronized(timelineLock) {
         val now = nowIso()
         val newObjs = mutableListOf<JSONObject>()
         for (h in diffedHosts) {
@@ -621,15 +692,14 @@ class AppPreferences(context: Context) {
                 else -> {}
             }
         }
-        if (newObjs.isEmpty()) return
-        val prevRaw = prefs.getString("timeline_events_json", "[]") ?: "[]"
-        val prevArr = try { JSONArray(prevRaw) } catch (_: Exception) { JSONArray() }
+        if (newObjs.isEmpty()) return@synchronized
+        val prevArr = timelineArray("timeline_events_json")
         val merged = JSONArray()
-        newObjs.take(400).forEach { merged.put(it) }
-        for (i in 0 until minOf(prevArr.length(), 400 - merged.length())) {
+        newObjs.take(TIMELINE_LIMIT).forEach { merged.put(it) }
+        for (i in 0 until minOf(prevArr.length(), TIMELINE_LIMIT - merged.length())) {
             merged.put(prevArr.opt(i))
         }
-        prefs.edit { putString("timeline_events_json", merged.toString()) }
+        check(prefs.edit().putString("timeline_events_json", merged.toString()).commit()) { "Could not save timeline events" }
     }
 
     fun recordUptimeSample(targetRange: String, hosts: List<HostRecord>, gatewayIp: String = "") {

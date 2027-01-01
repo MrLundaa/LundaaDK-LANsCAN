@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,16 +27,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import io.github.mrlundaa.lanscan.data.AppPreferences
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanSemantics
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
@@ -43,7 +51,17 @@ private data class TopoNode(
     val rect: Rect
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal fun zoomPanAroundCenter(pan: Offset, oldScale: Float, newScale: Float, viewportHeight: Float): Offset {
+    return zoomPanAroundPoint(pan, oldScale, newScale, Offset(0f, viewportHeight / 2f), 0f)
+}
+
+internal fun zoomPanAroundPoint(pan: Offset, oldScale: Float, newScale: Float, anchor: Offset, viewportWidth: Float): Offset {
+    val base = Offset(viewportWidth / 2f, 80f)
+    val ratio = newScale / oldScale
+    return (anchor - base) * (1f - ratio) + pan * ratio
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TopologyScreen(
     hosts: List<HostRecord>,
@@ -62,6 +80,8 @@ fun TopologyScreen(
 
     var scale by remember { mutableFloatStateOf(0.85f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var showList by remember { mutableStateOf(false) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
 
     val gwHost = remember(activeHosts, gatewayIp) {
         activeHosts.firstOrNull { gatewayIp.isNotBlank() && it.ip == gatewayIp }
@@ -101,6 +121,29 @@ fun TopologyScreen(
         }
         result
     }
+    fun fitGraph() {
+        if (viewport.width == 0 || viewport.height == 0) return
+        val left = minOf(-105f, topologyNodes.minOfOrNull { it.rect.left } ?: -105f)
+        val right = maxOf(105f, topologyNodes.maxOfOrNull { it.rect.right } ?: 105f)
+        val top = -28f
+        val bottom = maxOf(28f, topologyNodes.maxOfOrNull { it.rect.bottom } ?: 28f)
+        scale = minOf(viewport.width / (right - left + 80f), viewport.height / (bottom - top + 80f)).coerceIn(0.05f, 2.5f)
+        pan = Offset(-(left + right) * scale / 2f, (viewport.height - (bottom - top) * scale) / 2f - top * scale - 80f)
+    }
+    LaunchedEffect(topologyNodes, viewport, showList) {
+        if (!showList) fitGraph()
+    }
+    val graphBackground = MaterialTheme.colorScheme.background
+    val graphCard = MaterialTheme.colorScheme.surfaceContainer
+    val graphText = MaterialTheme.colorScheme.onSurface
+    val graphSubText = MaterialTheme.colorScheme.onSurfaceVariant
+    val graphAccent = MaterialTheme.colorScheme.primary
+    val semantic = LocalLanScanSemantics.current
+    fun zoomBy(factor: Float) {
+        val next = (scale * factor).coerceIn(0.05f, 2.5f)
+        pan = zoomPanAroundCenter(pan, scale, next, viewport.height.toFloat())
+        scale = next
+    }
 
     // Long-press Edit Link Dialog (Upstream Switch/AP + Wired LAN vs Wireless Wi-Fi + Port Label)
     editingHost?.let { target ->
@@ -122,7 +165,7 @@ fun TopologyScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Connection Type:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FilterChip(selected = chosenType == "lan", onClick = { chosenType = "lan" }, label = { Text("Wired (LAN)") })
                         FilterChip(selected = chosenType == "wifi", onClick = { chosenType = "wifi" }, label = { Text("Wireless (Wi-Fi)") })
                     }
@@ -153,7 +196,7 @@ fun TopologyScreen(
                 }) { Text("Save Link") }
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (target.ip in overrides) {
                         TextButton(onClick = {
                             prefs.clearTopologyLink(target.ip)
@@ -171,45 +214,79 @@ fun TopologyScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text("Network Topology Map", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(
-                            "${activeHosts.size} hosts • Tap to inspect · Long-press any device to edit LAN/Wi-Fi & Switch",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text("Topology", fontWeight = FontWeight.Bold, maxLines = 1)
                 },
                 navigationIcon = {
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close") }
                 },
                 actions = {
-                    IconButton(onClick = { scale = (scale * 1.2f).coerceAtMost(2.5f) }) {
-                        Icon(Icons.Default.ZoomIn, contentDescription = "Zoom In")
-                    }
-                    IconButton(onClick = { scale = (scale / 1.2f).coerceAtLeast(0.35f) }) {
-                        Icon(Icons.Default.ZoomOut, contentDescription = "Zoom Out")
-                    }
-                    IconButton(onClick = { scale = 0.85f; pan = Offset.Zero }) {
-                        Icon(Icons.Default.CenterFocusStrong, contentDescription = "Reset")
-                    }
+                    TextButton(onClick = { showList = !showList }) { Text(if (showList) "Map" else "Device list") }
                 }
             )
         }
     ) { pad ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(pad)
-                .background(Color(0xFF0B1120))
-        ) {
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            if (showList) {
+                Text("${activeHosts.size} active devices", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(activeHosts, key = { it.ip }) { host ->
+                        val override = overrides[host.ip]
+                        val parentIp = override?.parentIp?.ifBlank { host.upstreamSwitchIp.ifBlank { gwHost?.ip.orEmpty() } }
+                            ?: host.upstreamSwitchIp.ifBlank { gwHost?.ip.orEmpty() }
+                        val parent = activeHosts.firstOrNull { it.ip == parentIp }
+                        val inferredWifi = host.upstreamSwitchIp.isBlank() && host.category in setOf(DeviceCategory.MOBILE, DeviceCategory.SMARTHOME, DeviceCategory.TV_STREAMING, DeviceCategory.AUDIO_AV, DeviceCategory.CAMERA_SEC)
+                        val type = override?.linkType ?: if (inferredWifi) "wifi" else "lan"
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(host.displayName(), fontWeight = FontWeight.Bold)
+                                Text(host.ip, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Risk: ${host.riskLevel.label}")
+                                if (host == gwHost) {
+                                    Text("Gateway")
+                                } else {
+                                    val parentLabel = parent?.let { "${it.displayName()} (${it.ip})" } ?: parentIp.ifBlank { "Unknown" }
+                                    val inferred = if (override == null && host.upstreamSwitchIp.isBlank()) " (inferred)" else ""
+                                    Text("Upstream: $parentLabel$inferred")
+                                    Text("Connection: ${if (type == "wifi") "Wi-Fi" else "Wired"}${if (override == null) " (inferred)" else ""}")
+                                    val port = override?.portLabel?.ifBlank { host.upstreamPortName } ?: host.upstreamPortName
+                                    if (port.isNotBlank()) Text("Port / AP: $port")
+                                }
+                                TextButton(onClick = { onSelectHost(host) }) { Text("Inspect device") }
+                                TextButton(onClick = { editingHost = host }) { Text("Edit connection") }
+                            }
+                        }
+                    }
+                }
+            } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = { zoomBy(1.2f) }) {
+                    Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in")
+                }
+                IconButton(onClick = { zoomBy(1f / 1.2f) }) {
+                    Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out")
+                }
+                TextButton(onClick = { fitGraph() }) {
+                    Icon(Icons.Default.CenterFocusStrong, contentDescription = null)
+                    Text("Fit")
+                }
+            }
+            Text("Tap a device to inspect; long-press to edit. Use Device list for accessible details.", modifier = Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(graphBackground)
+            ) {
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .semantics { contentDescription = "Network topology map with ${activeHosts.size} active devices. Use Device list for accessible device and connection details." }
+                    .onSizeChanged { viewport = it }
                     .pointerInput(Unit) {
-                        detectTransformGestures { _, gesturePan, gestureZoom, _ ->
-                            scale = (scale * gestureZoom).coerceIn(0.35f, 2.5f)
-                            pan += gesturePan
+                        detectTransformGestures { centroid, gesturePan, gestureZoom, _ ->
+                            val next = (scale * gestureZoom).coerceIn(0.05f, 2.5f)
+                            pan = zoomPanAroundPoint(pan, scale, next, centroid, size.width.toFloat()) + gesturePan
+                            scale = next
                         }
                     }
                     .pointerInput(topologyNodes, scale, pan) {
@@ -241,60 +318,79 @@ fun TopologyScreen(
 
                 val textPaint = android.graphics.Paint().apply {
                     isAntiAlias = true
-                    color = android.graphics.Color.WHITE
+                    color = graphText.toArgb()
                     textSize = 24f * scale
                     isFakeBoldText = true
                 }
                 val subPaint = android.graphics.Paint().apply {
                     isAntiAlias = true
-                    color = 0xFF94A3B8.toInt()
+                    color = graphSubText.toArgb()
                     textSize = 18f * scale
                 }
 
                 // Tier 0: Internet / WAN Cloud
                 val inetPos = toScreen(0f, 0f)
                 drawRoundRect(
-                    color = Color(0xFF1E293B),
+                    color = graphCard,
                     topLeft = Offset(inetPos.x - 105f * scale, inetPos.y - 28f * scale),
                     size = Size(210f * scale, 56f * scale),
                     cornerRadius = CornerRadius(28f * scale, 28f * scale)
                 )
                 drawRoundRect(
-                    color = Color(0xFF38BDF8),
+                    color = graphAccent,
                     topLeft = Offset(inetPos.x - 105f * scale, inetPos.y - 28f * scale),
                     size = Size(210f * scale, 56f * scale),
                     cornerRadius = CornerRadius(28f * scale, 28f * scale),
                     style = Stroke(width = 2.5f * scale)
                 )
-                drawContext.canvas.nativeCanvas.drawText("Internet / WAN", inetPos.x - 75f * scale, inetPos.y + 8f * scale, textPaint)
+                val internetLabel = "Internet / WAN"
+                drawContext.canvas.nativeCanvas.drawText(internetLabel, inetPos.x - textPaint.measureText(internetLabel) / 2f, inetPos.y + 8f * scale, textPaint)
 
                 fun drawHostCard(h: HostRecord, wx: Float, wy: Float) {
                     val catCol = categoryColorOf(h)
                     val borderCol = when {
-                        h.riskLevel == RiskLevel.CRITICAL -> Color(0xFFEF4444)
-                        h.riskLevel == RiskLevel.HIGH -> Color(0xFFF97316)
-                        h.riskLevel == RiskLevel.MEDIUM || h.upnpForwards.isNotEmpty() -> Color(0xFFF59E0B)
-                        else -> catCol
+                        h.riskLevel == RiskLevel.CRITICAL || h.riskLevel == RiskLevel.HIGH -> semantic.danger
+                        h.riskLevel == RiskLevel.MEDIUM || h.upnpForwards.isNotEmpty() -> semantic.warning
+                        else -> graphAccent
                     }
                     val worldRect = Rect(wx - nodeW / 2f, wy - nodeH / 2f, wx + nodeW / 2f, wy + nodeH / 2f)
                     val tl = toScreen(worldRect.left, worldRect.top)
                     val sz = Size(nodeW * scale, nodeH * scale)
-                    drawRoundRect(Color(0xFF111C32), tl, sz, CornerRadius(12f * scale, 12f * scale))
+                    drawRoundRect(graphCard, tl, sz, CornerRadius(12f * scale, 12f * scale))
                     drawRoundRect(catCol, tl, Size(8f * scale, nodeH * scale), CornerRadius(4f * scale, 4f * scale))
                     drawRoundRect(borderCol, tl, sz, CornerRadius(12f * scale, 12f * scale), style = Stroke(width = (if (h.riskLevel.order >= 2) 3.2f else 2f) * scale))
                     val nc = drawContext.canvas.nativeCanvas
-                    nc.drawText(h.displayName().take(18), tl.x + 16f * scale, tl.y + 30f * scale, textPaint)
+                    val riskLabel = when (h.riskLevel) {
+                        RiskLevel.CRITICAL -> "CRIT"
+                        RiskLevel.HIGH -> "HIGH"
+                        RiskLevel.MEDIUM -> "MED"
+                        else -> if (h.upnpForwards.isNotEmpty()) "UPnP" else ""
+                    }
+                    val riskPaint = android.graphics.Paint(subPaint).apply {
+                        color = borderCol.toArgb()
+                        isFakeBoldText = true
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                    }
+                    val available = ((nodeW - 32f) * scale - if (riskLabel.isNotEmpty()) riskPaint.measureText(riskLabel) + 8f * scale else 0f).coerceAtLeast(0f)
+                    val name = h.displayName()
+                    val ellipsis = "…"
+                    val visibleName = if (textPaint.measureText(name) <= available) name else {
+                        val count = textPaint.breakText(name, true, (available - textPaint.measureText(ellipsis)).coerceAtLeast(0f), null)
+                        if (count > 0) name.take(count) + ellipsis else ""
+                    }
+                    nc.drawText(visibleName, tl.x + 16f * scale, tl.y + 30f * scale, textPaint)
+                    if (riskLabel.isNotEmpty()) {
+                        nc.drawText(riskLabel, tl.x + (nodeW - 8f) * scale, tl.y + 30f * scale, riskPaint)
+                    }
                     nc.drawText(h.ip, tl.x + 16f * scale, tl.y + 56f * scale, subPaint)
                 }
 
                 // Tier 1: Primary Gateway
                 val gwY = 140f
-                drawLine(Color(0xFF38BDF8), toScreen(0f, 28f), toScreen(0f, gwY - nodeH / 2f), strokeWidth = 3f * scale)
-                val posByIp = mutableMapOf<String, Pair<Float, Float>>()
                 if (gwHost != null) {
-                    posByIp[gwHost.ip] = 0f to gwY
-                    drawHostCard(gwHost, 0f, gwY)
+                    drawLine(graphAccent, toScreen(0f, 28f), toScreen(0f, gwY - nodeH / 2f), strokeWidth = 3f * scale)
                 }
+                val posByIp = topologyNodes.associate { it.host.ip to (it.rect.center.x to it.rect.center.y) }
 
                 // Tier 2: Managed Switches, APs, DNS & Secondary Shadow NAT Routers
                 val infraY = 300f
@@ -303,23 +399,24 @@ fun TopologyScreen(
                     val startX = -((infraHosts.size - 1) * gap) / 2f
                     infraHosts.forEachIndexed { i, h ->
                         val cx = startX + i * gap
-                        posByIp[h.ip] = cx to infraY
                         val ov = overrides[h.ip]
-                        val parentPt = ov?.parentIp?.let { posByIp[it] } ?: (0f to gwY)
+                        val parentIp = ov?.parentIp?.ifBlank { gwHost?.ip.orEmpty() } ?: gwHost?.ip.orEmpty()
+                        val parentPt = if (parentIp != h.ip) posByIp[parentIp] else null
                         val isShadow = h.category == DeviceCategory.ROUTER_GW
                         val isWifi = ov?.linkType == "wifi"
-                        drawLine(
-                            color = when {
-                                isShadow -> Color(0xFFF59E0B)
-                                isWifi -> Color(0xFFA855F7)
-                                else -> Color(0xFF0EA5E9)
-                            },
-                            start = toScreen(parentPt.first, parentPt.second + nodeH / 2f),
-                            end = toScreen(cx, infraY - nodeH / 2f),
-                            strokeWidth = 2.4f * scale,
-                            pathEffect = if (isShadow || isWifi) dashEffect else null
-                        )
-                        drawHostCard(h, cx, infraY)
+                        if (parentPt != null) {
+                            drawLine(
+                                color = when {
+                                    isShadow -> semantic.warning
+                                    isWifi -> semantic.wireWifi
+                                    else -> semantic.wireLan
+                                },
+                                start = toScreen(parentPt.first, parentPt.second + nodeH / 2f),
+                                end = toScreen(cx, infraY - nodeH / 2f),
+                                strokeWidth = 2.4f * scale,
+                                pathEffect = if (isShadow || isWifi) dashEffect else null
+                            )
+                        }
                     }
                 }
 
@@ -338,6 +435,7 @@ fun TopologyScreen(
                     color = 0xFFD8B4FE.toInt()
                     textSize = 15f * scale
                 }
+                val labels = mutableListOf<Triple<String, Offset, Boolean>>()
                 clientHosts.forEachIndexed { idx, h ->
                     val row = idx / cols
                     val ci = idx % cols
@@ -351,51 +449,55 @@ fun TopologyScreen(
                     val isWifi = (ov?.linkType == "wifi") || (ov == null && parentIp.isBlank() && h.category in setOf(DeviceCategory.MOBILE, DeviceCategory.SMARTHOME, DeviceCategory.TV_STREAMING, DeviceCategory.AUDIO_AV, DeviceCategory.CAMERA_SEC))
                     val lblText = ov?.portLabel?.ifBlank { if (isWifi) "Wi-Fi" else "" } ?: h.upstreamPortName.ifBlank { if (isWifi) "Wi-Fi" else "" }
 
-                    val parentPos = posByIp[parentIp] ?: posByIp[gwHost?.ip.orEmpty()] ?: (0f to gwY)
-                    val p1 = toScreen(parentPos.first, parentPos.second + nodeH / 2f)
+                    val parentPos = when {
+                        parentIp == h.ip -> null
+                        parentIp.isBlank() -> posByIp[gwHost?.ip.orEmpty()]
+                        else -> posByIp[parentIp]
+                    }
                     val p2 = toScreen(cx, cy - nodeH / 2f)
                     val edgeCol = when {
-                        isWifi -> Color(0xFFA855F7)
-                        parentIp.isNotBlank() -> Color(0xFF22C55E)
-                        else -> Color(0xFF334155)
+                        isWifi -> semantic.wireWifi
+                        parentIp.isNotBlank() -> semantic.wireLan
+                        else -> graphSubText
                     }
-                    drawLine(
-                        color = edgeCol,
-                        start = p1,
-                        end = p2,
-                        strokeWidth = (if (parentIp.isNotBlank() || isWifi) 2.2f else 1.5f) * scale,
-                        pathEffect = if (isWifi) dashEffect else null
-                    )
-                    if (lblText.isNotBlank()) {
-                        drawContext.canvas.nativeCanvas.drawText(
-                            lblText.take(16),
-                            (p1.x + p2.x) / 2f - 24f * scale,
-                            (p1.y + p2.y) / 2f,
-                            if (isWifi) wifiPaint else portPaint
+                    if (parentPos != null) {
+                        val p1 = toScreen(parentPos.first, parentPos.second + nodeH / 2f)
+                        drawLine(
+                            color = edgeCol,
+                            start = p1,
+                            end = p2,
+                            strokeWidth = (if (parentIp.isNotBlank() || isWifi) 2.2f else 1.5f) * scale,
+                            pathEffect = if (isWifi) dashEffect else null
                         )
+                        if (lblText.isNotBlank()) {
+                            labels.add(Triple(lblText.take(16), Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f), isWifi))
+                        }
                     }
                     if (h.upnpForwards.isNotEmpty()) {
-                        drawLine(Color(0xFFF97316), p2, toScreen(0f, 28f), strokeWidth = 2f * scale, pathEffect = dashEffect)
+                        drawLine(semantic.wireWan, p2, toScreen(0f, 28f), strokeWidth = 2f * scale, pathEffect = dashEffect)
                     }
-                    drawHostCard(h, cx, cy)
                 }
+                labels.forEach { (text, position, wifi) ->
+                    val paint = if (wifi) wifiPaint else portPaint
+                    paint.color = graphText.toArgb()
+                    val width = paint.measureText(text)
+                    val fm = paint.fontMetrics
+                    val height = fm.descent - fm.ascent + 8f * scale
+                    val topLeft = Offset(position.x - width / 2f - 6f * scale, position.y - height / 2f)
+                    val labelSize = Size(width + 12f * scale, height)
+                    drawRoundRect(graphCard, topLeft, labelSize, CornerRadius(5f * scale))
+                    drawRoundRect(graphSubText, topLeft, labelSize, CornerRadius(5f * scale), style = Stroke(width = 1.5f * scale))
+                    drawContext.canvas.nativeCanvas.drawText(text, position.x - width / 2f, position.y - (fm.ascent + fm.descent) / 2f, paint)
+                }
+                topologyNodes.forEach { node -> drawHostCard(node.host, node.rect.center.x, node.rect.center.y) }
             }
 
-            // Bottom legend bar
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(12.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xDD111C32)
-            ) {
-                Text(
-                    "Solid Green = Wired LAN · Dashed Purple = Wi-Fi · Long-press any device to edit connection" +
-                        if (totalFwds > 0) " · Orange = $totalFwds WAN Fwd" else "",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    fontSize = 11.5.sp,
-                    color = Color(0xFFCBD5E1)
-                )
+            }
+            Text(
+                "Solid = wired · Dashed purple = Wi-Fi" + if (totalFwds > 0) " · Orange = $totalFwds WAN forwards" else "",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             }
         }
     }

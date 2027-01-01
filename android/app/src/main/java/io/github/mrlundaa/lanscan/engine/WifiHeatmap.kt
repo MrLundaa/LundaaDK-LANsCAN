@@ -22,9 +22,9 @@ object WifiHeatmap {
         val avgDbm: Double,
         val minDbm: Int,
         val maxDbm: Int,
-        val strongPct: Double,
-        val fairPct: Double,
-        val weakPct: Double,
+        val strongPct: Double?,
+        val fairPct: Double?,
+        val weakPct: Double?,
         val advice: String
     )
 
@@ -94,7 +94,14 @@ object WifiHeatmap {
 
     fun summarize(samples: List<HeatmapSample>): HeatmapSummary {
         if (samples.isEmpty()) {
-            return HeatmapSummary(0, 0.0, 0, 0, 0.0, 0.0, 0.0, "Tap spots on the floorplan canvas as you walk room-to-room to map Wi-Fi coverage.")
+            return HeatmapSummary(0, 0.0, 0, 0, null, null, null, "Tap spots on the floorplan canvas as you walk room-to-room to map Wi-Fi coverage.")
+        }
+        val avg = samples.map { it.rssiDbm }.average()
+        val minV = samples.minOf { it.rssiDbm }
+        val maxV = samples.maxOf { it.rssiDbm }
+        if (samples.size < 3) {
+            return HeatmapSummary(samples.size, avg, minV, maxV, null, null, null,
+                "Add at least three readings at different locations to see an estimated grid. Unsampled areas are not measured.")
         }
         val grid = interpolateGrid(samples, cols = 28, rows = 20)
         var total = 0
@@ -114,15 +121,12 @@ object WifiHeatmap {
         val strongPct = (strong * 100.0) / denom
         val fairPct = (fair * 100.0) / denom
         val weakPct = (weak * 100.0) / denom
-        val avg = samples.map { it.rssiDbm }.average()
-        val minV = samples.minOf { it.rssiDbm }
-        val maxV = samples.maxOf { it.rssiDbm }
         val worst = samples.minBy { it.rssiDbm }
         val advice = when {
-            weakPct >= 25.0 -> "Dead zone detected (${"%.0f".format(weakPct)}% weak, worst $minV dBm near ${worst.label.ifBlank { "pin" }}) — add a wired AP or mesh node nearby."
-            weakPct >= 10.0 -> "Good coverage (${"%.0f".format(strongPct)}% strong) with minor corner fade (${"%.0f".format(weakPct)}% weak)."
-            else -> "Excellent whole-floor Wi-Fi coverage (${"%.0f".format(strongPct)}% strong, avg ${"%.1f".format(avg)} dBm)."
-        }
+            weakPct >= 25.0 -> "The interpolated grid suggests weak areas; the weakest sample was $minV dBm near ${worst.label.ifBlank { "a pin" }}."
+            weakPct >= 10.0 -> "The interpolated grid suggests some weaker areas."
+            else -> "The interpolated grid suggests a strong signal; sample average ${"%.1f".format(avg)} dBm."
+        } + " Unsampled areas are estimates, not measured coverage; add readings throughout the space."
         return HeatmapSummary(samples.size, avg, minV, maxV, strongPct, fairPct, weakPct, advice)
     }
 }

@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,8 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,12 +46,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanSemantics
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HealthDashboardScreen(
     state: MainUiState,
@@ -72,24 +79,37 @@ internal fun HealthDashboardScreen(
     }
     val ptrHave = state.hosts.count { it.ptr.isNotEmpty() }
     val ptrPct = if (state.hosts.isNotEmpty()) (ptrHave * 100 / state.hosts.size) else 0
+    val largeText = LocalDensity.current.fontScale >= 1.3f
+    var showNetworkDetails by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Live Wi-Fi & Network Link Card (zero location permission needed)
         state.env?.let { env ->
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+            val cardModifier = if (largeText) Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .semantics { stateDescription = if (showNetworkDetails) "Expanded" else "Collapsed" }
+                .clickable(role = Role.Button) { showNetworkDetails = !showNetworkDetails } else Modifier.fillMaxWidth()
+            Card(cardModifier, shape = RoundedCornerShape(10.dp)) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Wifi, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Text(
-                            "${env.transportType} Link · ${env.localIp}/${env.prefixLen}",
+                            if (largeText) "${env.transportType} Link" else "${env.transportType} Link · ${env.localIp}/${env.prefixLen}",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             modifier = Modifier.weight(1f)
                         )
-                        if (env.wifiStandard.isNotBlank()) {
+                        if (!largeText && env.wifiStandard.isNotBlank()) {
                             BadgePill(env.wifiStandard.substringBefore(" ("), MaterialTheme.colorScheme.primary)
                         }
+                        if (largeText) {
+                            Icon(
+                                if (showNetworkDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showNetworkDetails) "Hide network details" else "Show network details"
+                            )
+                        }
                     }
+                    if (!largeText || showNetworkDetails) {
+                    if (largeText) Text("${env.localIp}/${env.prefixLen}", fontFamily = FontFamily.Monospace)
                     val metrics = buildList {
                         env.wifiRssiDbm?.let { rssi ->
                             val qual = when {
@@ -122,30 +142,39 @@ internal fun HealthDashboardScreen(
                     if (netLine.isNotBlank()) {
                         Text(netLine, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
                     }
+                    }
                 }
             }
         }
 
         // KPI Summary Row
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KpiCard("Hosts", "${state.hosts.size}", Color(0xFF3B82F6), Modifier.weight(1f))
-            KpiCard("Findings", "${allFindings.size}", Color(0xFFEF4444), Modifier.weight(1f))
-            KpiCard("TLS Certs", "${allCerts.size}", Color(0xFFF59E0B), Modifier.weight(1f))
-            KpiCard("rDNS", "$ptrPct%", Color(0xFF10B981), Modifier.weight(1f))
+        if (largeText) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KpiCard("Hosts", "${state.hosts.size}", Color(0xFF3B82F6), Modifier.weight(1f))
+                KpiCard("Findings", "${allFindings.size}", Color(0xFFEF4444), Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KpiCard("TLS Certs", "${allCerts.size}", Color(0xFFF59E0B), Modifier.weight(1f))
+                KpiCard("rDNS", "$ptrPct%", Color(0xFF10B981), Modifier.weight(1f))
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KpiCard("Hosts", "${state.hosts.size}", Color(0xFF3B82F6), Modifier.weight(1f))
+                KpiCard("Findings", "${allFindings.size}", Color(0xFFEF4444), Modifier.weight(1f))
+                KpiCard("TLS Certs", "${allCerts.size}", Color(0xFFF59E0B), Modifier.weight(1f))
+                KpiCard("rDNS", "$ptrPct%", Color(0xFF10B981), Modifier.weight(1f))
+            }
         }
 
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Findings (${allFindings.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("TLS (${allCerts.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Firewall", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
-            Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("DNS Fixes", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) })
-        }
+        ToolSelector("Health", listOf("Findings (${allFindings.size})", "TLS (${allCerts.size})", "Firewall", "DNS Fixes"), subTab) { subTab = it }
 
         when (subTab) {
             0 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { showRiskLegend = !showRiskLegend },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .semantics { stateDescription = if (showRiskLegend) "Expanded" else "Collapsed" }
+                            .clickable(role = Role.Button) { showRiskLegend = !showRiskLegend },
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -184,7 +213,8 @@ internal fun HealthDashboardScreen(
                 if (allFindings.isEmpty()) {
                     item {
                         Text(
-                            "No security findings detected across active hosts.",
+                            if (state.hosts.isEmpty()) "No hosts scanned yet. Run a scan to see available findings."
+                            else "No findings in the available scan results. Checks depend on discovered services and scan mode; no findings do not guarantee that a device or network is safe.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(8.dp)
@@ -225,7 +255,7 @@ internal fun HealthDashboardScreen(
                                     "Active UPnP WAN Port Forwards (${allFwds.size})",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
-                                    color = Color(0xFFF97316)
+                                    color = LocalLanScanSemantics.current.warning
                                 )
                                 allFwds.forEach { (h, fw) ->
                                     Text(
@@ -252,11 +282,10 @@ internal fun HealthDashboardScreen(
                 }
             }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FilterChip(selected = dnsFmt == "adguard", onClick = { dnsFmt = "adguard" }, label = { Text("AdGuard YAML", fontSize = 11.sp) })
                     FilterChip(selected = dnsFmt == "hosts", onClick = { dnsFmt = "hosts" }, label = { Text("/etc/hosts", fontSize = 11.sp) })
                     FilterChip(selected = dnsFmt == "dnsmasq", onClick = { dnsFmt = "dnsmasq" }, label = { Text("dnsmasq", fontSize = 11.sp) })
-                    Spacer(Modifier.weight(1f))
                     OutlinedButton(onClick = { onCopy(vm.generateDnsFixes(dnsFmt), "DNS Fixes") }) {
                         Text("Copy", fontSize = 12.sp)
                     }

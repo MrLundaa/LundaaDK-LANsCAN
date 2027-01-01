@@ -11,18 +11,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import io.github.mrlundaa.lanscan.ui.theme.parseHexColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +30,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import io.github.mrlundaa.lanscan.engine.NetTools
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.SnmpTelemetry
@@ -43,7 +43,11 @@ import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
+import io.github.mrlundaa.lanscan.data.TIMELINE_LIMIT
+import io.github.mrlundaa.lanscan.data.canArchiveTimeline
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
+import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanSemantics
+import io.github.mrlundaa.lanscan.ui.theme.contrastOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -52,7 +56,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Unified Android Sysadmin Tools Screen:
- * Tab 0: Visual /24 IPAM Subnet Utilization Heatmap Grid + Next Free Static IP
+ * Tab 0: Visual /24 IPAM grid and no-response address candidates
  * Tab 1: Visual Switch Front-Panel (SNMPv2c & SNMPv3 USM + PoE Telemetry)
  * Tab 2: Chronological Network Event Timeline & Per-Host Uptime %
  * Tab 3: Built-in Diagnostic Toolbox (DNS + SPF/DMARC, Traceroute, WHOIS/CGNAT, Subnet Calc, Jitter, LAN Speed Test, Wi-Fi Signal Graph)
@@ -66,23 +70,26 @@ fun ToolsScreen(
     onSelectHost: (HostRecord) -> Unit,
     onOpenTopology: () -> Unit,
     onClearTimeline: () -> Unit = {},
+    onUndoClearTimeline: () -> Unit = {},
+    onDiscardTimelineUndo: () -> Unit = {},
+    onDiscardCurrentTimeline: () -> Unit = {},
+    onRefreshTimeline: () -> Unit = {},
     onCopy: (String, String) -> Unit
 ) {
     var subTab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isVisible, subTab) {
+        if (isVisible && subTab == 2) onRefreshTimeline()
+    }
 
     Column(modifier.fillMaxSize()) {
-        ScrollableTabRow(selectedTabIndex = subTab, edgePadding = 6.dp) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("IPAM Grid", fontSize = 12.sp) }, icon = { Icon(Icons.Default.GridView, null, Modifier.size(16.dp)) })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Switch Panel", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Dns, null, Modifier.size(16.dp)) })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Timeline", fontSize = 12.sp) }, icon = { Icon(Icons.Default.History, null, Modifier.size(16.dp)) })
-            Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("Net Tools", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Speed, null, Modifier.size(16.dp)) })
-            Tab(selected = subTab == 4, onClick = { subTab = 4 }, text = { Text("Spy-Cam", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Shield, null, Modifier.size(16.dp)) })
+        ToolSelector("Tools", listOf("IPAM Grid", "Switch Panel", "Timeline", "Net Tools", "Spy-Cam"), subTab) {
+            subTab = it
         }
 
         when (subTab) {
             0 -> IpamGridTab(state, onSelectHost, onOpenTopology, onCopy)
             1 -> SwitchFrontPanelTab(state)
-            2 -> TimelineTab(state, onSelectHost, onClearTimeline)
+            2 -> TimelineTab(state, onSelectHost, onClearTimeline, onUndoClearTimeline, onDiscardTimelineUndo, onDiscardCurrentTimeline)
             3 -> NetToolsTab(state, onCopy, isVisible)
             4 -> SpyCheckTab(state, onSelectHost)
         }
@@ -90,8 +97,29 @@ fun ToolsScreen(
 }
 
 @Composable
+internal fun ToolSelector(title: String, choices: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("$title: ${choices[selected]}", modifier = Modifier.weight(1f))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose $title")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            choices.forEachIndexed { index, label ->
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    expanded = false
+                    onSelect(index)
+                })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun SwitchFrontPanelTab(state: MainUiState) {
     val scope = rememberCoroutineScope()
+    val largeText = LocalDensity.current.fontScale >= 1.3f
     val switches = remember(state.hosts) {
         state.hosts.filter { it.category in setOf(DeviceCategory.SWITCH_AP, DeviceCategory.ROUTER_GW) || it.snmpSysName.isNotBlank() }
     }
@@ -109,7 +137,7 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
     var oidBusy by remember { mutableStateOf(false) }
     var oidRows by remember { mutableStateOf<List<SnmpTelemetry.OidWalkRow>>(emptyList()) }
     var snmpError by remember { mutableStateOf("") }
-    var showSwitchGuide by remember { mutableStateOf(true) }
+    var showSwitchGuide by remember { mutableStateOf(false) }
     val credentialsError = when {
         useV3 && v3User.isBlank() -> "Enter an SNMPv3 username."
         useV3 && v3PrivPass.isNotBlank() && v3Pass.isBlank() -> "SNMPv3 privacy requires an authentication password."
@@ -157,7 +185,7 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = switchIp, onValueChange = { switchIp = it }, label = { Text("Managed Switch IP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FilterChip(selected = !useV3, onClick = { useV3 = false }, label = { Text("SNMPv2c") })
                     FilterChip(selected = useV3, onClick = { useV3 = true }, label = { Text("SNMPv3 (USM)") })
                     if (useV3) {
@@ -229,12 +257,13 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
         }
 
         res?.let { r ->
-            Text(r.summary, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (r.error.isNotBlank()) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary)
+            Text(r.summary, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (r.error.isNotBlank()) LocalLanScanSemantics.current.warning else MaterialTheme.colorScheme.primary)
             if (r.ports.isNotEmpty()) {
                 // Visual Switch Faceplate Grid (4 ports per row on phone)
                 Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF0B1120))) {
                     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        r.ports.chunked(4).forEach { rowPorts ->
+                        val columns = if (LocalDensity.current.fontScale >= 1.3f) 2 else 4
+                        r.ports.chunked(columns).forEach { rowPorts ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 rowPorts.forEach { p ->
                                     val bg = if (p.up) Color(0xFF0F2E1F) else Color(0xFF151E2E)
@@ -247,17 +276,17 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
                                         color = bg,
                                         border = BorderStroke(1.6.dp, borderCol),
                                         shape = RoundedCornerShape(6.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}
                                     ) {
                                         Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(p.name.take(9), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = Color.White)
-                                            Text(if (p.up) p.speedLabel else "DOWN", fontSize = 9.5.sp, color = if (p.up) Color(0xFF4ADE80) else Color(0xFF64748B))
-                                            if (p.poeActive) Text("⚡ ${p.poeLabel}", fontSize = 9.sp, color = Color(0xFFFBBF24))
-                                            if (p.connectedHosts.isNotEmpty()) Text(p.connectedHosts.first().take(12), fontSize = 8.5.sp, color = Color(0xFFBAE6FD), maxLines = 1)
+                                            Text(p.name.take(9), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                            Text(if (p.up) p.speedLabel else "DOWN", fontSize = 12.sp, color = if (p.up) Color(0xFF4ADE80) else Color(0xFFCBD5E1))
+                                            if (p.poeActive) Text("⚡ ${p.poeLabel}", fontSize = 12.sp, color = Color(0xFFFBBF24))
+                                            if (p.connectedHosts.isNotEmpty()) Text(p.connectedHosts.first().take(12), fontSize = 12.sp, color = Color(0xFFBAE6FD))
                                         }
                                     }
                                 }
-                                repeat(4 - rowPorts.size) { Spacer(Modifier.weight(1f)) }
+                                repeat(columns - rowPorts.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -285,9 +314,10 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
                         FilterChip(selected = oidInput == oid, onClick = { oidInput = oid }, label = { Text(lbl, fontSize = 11.sp) })
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = oidInput, onValueChange = { oidInput = it }, label = { Text("Root OID") }, singleLine = true, modifier = Modifier.weight(1f))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = oidInput, onValueChange = { oidInput = it }, label = { Text("Root OID") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f))
                     Button(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         enabled = !oidBusy && switchIp.isNotBlank() && oidInput.isNotBlank() && credentialsError.isBlank(),
                         onClick = {
                             snmpError = ""
@@ -327,35 +357,113 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TimelineTab(
     state: MainUiState,
     onSelectHost: (HostRecord) -> Unit,
-    onClearTimeline: () -> Unit
+    onClearTimeline: () -> Unit,
+    onUndoClearTimeline: () -> Unit,
+    onDiscardTimelineUndo: () -> Unit,
+    onDiscardCurrentTimeline: () -> Unit
 ) {
     var mode by remember { mutableIntStateOf(0) } // 0 = Events, 1 = Uptime %
+    var showHub by remember(state.hubTimelineEvents) { mutableStateOf(state.hubTimelineEvents != null) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var confirmDiscardCurrent by remember { mutableStateOf(false) }
+    val events = if (showHub) state.hubTimelineEvents.orEmpty() else state.timelineEvents
+    val semantic = LocalLanScanSemantics.current
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear event timeline?") },
+            text = { Text("Clear local events across all networks, including events not shown here? Cleared events remain stored for Undo until restored or permanently deleted. Uptime history and Hub events are not removed.") },
+            confirmButton = {
+                TextButton(onClick = { confirmClear = false; onClearTimeline() }) { Text("Clear events") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Permanently delete cleared events?") },
+            text = { Text("This deletes all saved Undo data, including any unreadable data. It cannot be restored.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onDiscardTimelineUndo() }) { Text("Delete permanently") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Cancel") } }
+        )
+    }
+    if (confirmDiscardCurrent) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscardCurrent = false },
+            title = { Text("Permanently delete current local events?") },
+            text = { Text("All current local events, including any unreadable data, will be permanently deleted. Saved Undo history and Hub events will be kept.") },
+            confirmButton = { TextButton(onClick = { confirmDiscardCurrent = false; onDiscardCurrentTimeline() }) { Text("Delete current events") } },
+            dismissButton = { TextButton(onClick = { confirmDiscardCurrent = false }) { Text("Cancel") } }
+        )
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("Events (${state.timelineEvents.size})") })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("Events (${events.size} loaded)") })
             FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("Uptime % (${state.hostUptimes.size})") })
-            Spacer(Modifier.weight(1f))
-            if (mode == 0 && state.timelineEvents.isNotEmpty()) {
-                TextButton(onClick = onClearTimeline) { Text("Clear") }
+            if (mode == 0 && !showHub && state.timelineEvents.isNotEmpty()) {
+                TextButton(
+                    enabled = !state.timelineBusy && state.timelineReadError == null && state.timelineUndoError == null &&
+                        canArchiveTimeline(state.timelineEvents.size, state.timelineUndoCount),
+                    onClick = { confirmClear = true }
+                ) { Text("Clear") }
             }
         }
 
         if (mode == 0) {
-            if (state.timelineEvents.isEmpty()) {
+            if (state.hubTimelineEvents != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !showHub, onClick = { showHub = false }, label = { Text("Local") })
+                    FilterChip(selected = showHub, onClick = { showHub = true }, label = { Text("Hub (last sync)") })
+                }
+            }
+            if (!showHub && state.timelineBusy) Text("Loading local timeline…")
+            if (!showHub && state.timelineReadError != null) {
+                Text(state.timelineReadError, color = MaterialTheme.colorScheme.error)
+            }
+            if (!showHub && state.timelineUndoError != null) {
+                Text(state.timelineUndoError, color = MaterialTheme.colorScheme.error)
+            }
+            if (!showHub && (state.timelineUndoCount > 0 || state.timelineUndoError != null)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (state.timelineUndoError == null) Text("${state.timelineUndoCount} cleared event(s) still stored for Undo.")
+                    TextButton(
+                        enabled = !state.timelineBusy && state.timelineReadError == null && state.timelineUndoError == null && state.timelineEvents.size < TIMELINE_LIMIT,
+                        onClick = onUndoClearTimeline
+                    ) { Text("Undo") }
+                    TextButton(enabled = !state.timelineBusy, onClick = { confirmDiscard = true }) { Text("Delete Undo permanently") }
+                }
+            }
+            if (!showHub && state.timelineUndoError == null && state.timelineUndoCount > 0 &&
+                !canArchiveTimeline(state.timelineEvents.size, state.timelineUndoCount)) {
+                Text("Undo can hold $TIMELINE_LIMIT events. Restore or delete saved events before clearing more; if the timeline is full, delete current events to make room.")
+            }
+            if (!showHub && (state.timelineReadError != null ||
+                    (state.timelineUndoCount > 0 && !canArchiveTimeline(state.timelineEvents.size, state.timelineUndoCount)))) {
+                TextButton(enabled = !state.timelineBusy, onClick = { confirmDiscardCurrent = true }) { Text("Delete current events permanently") }
+            }
+            if (events.isEmpty() && (showHub || (!state.timelineBusy && state.timelineReadError == null))) {
                 Card(shape = RoundedCornerShape(10.dp)) {
                     Text("No timeline events recorded yet. Run multiple scans to automatically track joins, departures, MAC/port changes, and risk escalations.", fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
                 }
             } else {
-                state.timelineEvents.take(100).forEach { ev ->
+                if (events.size > 100) {
+                    Text(
+                        "Showing latest 100 of ${events.size} loaded ${if (showHub) "Hub" else "local"} events.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                events.take(100).forEach { ev ->
                     val col = when (ev.severity) {
-                        "critical" -> Color(0xFFEF4444)
-                        "high" -> Color(0xFFF97316)
-                        "medium" -> Color(0xFFF59E0B)
-                        else -> Color(0xFF38BDF8)
+                        "critical", "high" -> semantic.danger
+                        "medium" -> semantic.warning
+                        else -> semantic.info
                     }
                     val matchHost = state.hosts.firstOrNull { it.ip == ev.ip }
                     Card(
@@ -364,10 +472,9 @@ private fun TimelineTab(
                         modifier = Modifier.fillMaxWidth().clickable(enabled = matchHost != null) { matchHost?.let(onSelectHost) }
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(ev.eventType, color = col, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                                Text(ev.timestamp, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text(timelineEventLabel(ev.eventType), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Severity: ${ev.severity.uppercase()}", color = col, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(ev.timestamp, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("${ev.name} (${ev.ip})", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                             Text(ev.detail, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -383,7 +490,7 @@ private fun TimelineTab(
             } else {
                 sorted.forEach { (hid, pct) ->
                     val hMatch = state.hosts.firstOrNull { it.mac.equals(hid, true) || it.ip == hid }
-                    val col = if (pct >= 90) Color(0xFF22C55E) else if (pct >= 50) Color(0xFFF59E0B) else Color(0xFFEF4444)
+                    val col = if (pct >= 90) semantic.ok else if (pct >= 50) semantic.warning else semantic.danger
                     Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
@@ -399,6 +506,33 @@ private fun TimelineTab(
     }
 }
 
+internal fun timelineEventLabel(code: String): String = when (code) {
+    "HOST_JOINED" -> "Device Joined"
+    "HOST_OFFLINE" -> "Device Went Offline"
+    "MAC_CHANGED" -> "MAC Address Changed"
+    "PORTS_CHANGED" -> "Open Ports Changed"
+    "RISK_ESCALATED" -> "Risk Level Escalated"
+    "HOST_CHANGED" -> "Host Details Changed"
+    "IP_CONFLICT" -> "IP Address Conflict"
+    "ISP_OUTAGE" -> "ISP Outage"
+    "ISP_RECOVERED" -> "ISP Recovered"
+    "SERVICE_DOWN" -> "Service Down"
+    "SERVICE_UP" -> "Service Recovered"
+    else -> code.replace('_', ' ')
+}
+
+internal fun ipamColumnCount(widthDp: Float, fontScale: Float): Int =
+    ((widthDp + 4f) / (60f * maxOf(1f, fontScale) + 4f)).toInt().coerceIn(2, 6)
+
+internal fun nextIpamCandidate(prefix: String, startOctet: Int, observed: Set<String>, scannedRanges: List<LongRange>): String? {
+    require(startOctet in 0..255)
+    if (scannedRanges.isEmpty()) return null
+    return ((startOctet..255) + (0 until startOctet)).firstNotNullOfOrNull { octet ->
+        val ip = "$prefix.$octet"
+        ip.takeIf { it !in observed && NetworkEnv.ipInRanges(it, scannedRanges) }
+    }
+}
+
 @Composable
 private fun IpamGridTab(
     state: MainUiState,
@@ -407,9 +541,10 @@ private fun IpamGridTab(
     onCopy: (String, String) -> Unit
 ) {
     val palette = LocalLanScanPalette.current
+    val semantic = LocalLanScanSemantics.current
     val customIds = state.validCustomIds()
     val byIp = remember(state.hosts) { state.hosts.associateBy { it.ip } }
-    val rangeToDisplay = state.lastScanTargetRange.ifBlank { state.targetRange }
+    val rangeToDisplay = state.lastScanTargetRange.ifBlank { state.hubResultsTarget ?: state.targetRange }
     val prefixes = remember(state.hosts, rangeToDisplay) {
         val set = linkedSetOf<String>()
         state.hosts.forEach { h ->
@@ -436,26 +571,23 @@ private fun IpamGridTab(
     fun wasInLastScan(ip: String): Boolean =
         scannedRanges.isNotEmpty() && NetworkEnv.ipInRanges(ip, scannedRanges)
     val onlineCnt = remember(byIp, selectedPrefix) {
-        (1..254).count { o -> byIp["$selectedPrefix.$o"]?.let { it.diffStatus != DiffStatus.OFFLINE } == true }
+        (0..255).count { o -> byIp["$selectedPrefix.$o"]?.let { it.diffStatus != DiffStatus.OFFLINE } == true }
     }
     val offlineCnt = remember(byIp, selectedPrefix) {
-        (1..254).count { o -> byIp["$selectedPrefix.$o"]?.diffStatus == DiffStatus.OFFLINE }
+        (0..255).count { o -> byIp["$selectedPrefix.$o"]?.diffStatus == DiffStatus.OFFLINE }
     }
     val used = onlineCnt + offlineCnt
-    val utilPct = (used / 254.0) * 100.0
+    val utilPct = (used / 256.0) * 100.0
     val noResponseCount = remember(byIp, selectedPrefix, scannedRanges, state.scanning) {
         if (state.scanning) 0 else
-            (1..254).count { octet ->
+            (0..255).count { octet ->
                 val ip = "$selectedPrefix.$octet"
                 ip !in byIp && wasInLastScan(ip)
             }
     }
     val nextCandidate = remember(byIp, selectedPrefix, startOctet, scannedRanges, state.scanning) {
         if (state.scanning) null else
-            ((startOctet..254) + (1 until startOctet)).firstOrNull { octet ->
-                val ip = "$selectedPrefix.$octet"
-                ip !in byIp && wasInLastScan(ip)
-            }?.let { "$selectedPrefix.$it" }
+            nextIpamCandidate(selectedPrefix, startOctet, byIp.keys, scannedRanges)
     }
 
     Column(
@@ -476,39 +608,43 @@ private fun IpamGridTab(
 
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("$selectedPrefix.0/24 Utilization", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("%.1f%% used".format(utilPct), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                }
+                Text("$selectedPrefix.0/24 known addresses", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("%.1f%% known (including offline baseline)".format(utilPct), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    "Responding: $onlineCnt  •  Offline baseline: $offlineCnt  •  No response in last scan: $noResponseCount",
+                    "Responding: $onlineCnt  •  Offline baseline: $offlineCnt  •  No response in last scan: ${if (state.scanning || scannedRanges.isEmpty()) "unavailable" else noResponseCount}",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.scanning || scannedRanges.isEmpty()) {
+                    Text(
+                        if (state.scanning) "Scan in progress; unobserved addresses cannot yet be classified."
+                        else "Scan coverage is unavailable for these results; unobserved addresses are not candidates.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Next unobserved candidate:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Surface(
-                        color = Color(0xFF1E293B),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable(enabled = nextCandidate != null) {
+                        modifier = Modifier.heightIn(min = 48.dp).clickable(enabled = nextCandidate != null, onClickLabel = "Copy candidate address") {
                             nextCandidate?.let { onCopy(it, "Candidate IP — verify DHCP before assigning") }
                         }
                     ) {
-                        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(nextCandidate ?: "No scanned candidate", color = Color(0xFFCBD5E1), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            if (nextCandidate != null) Icon(Icons.Default.ContentCopy, null, tint = Color(0xFFCBD5E1), modifier = Modifier.size(13.dp))
+                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(nextCandidate ?: "No scanned candidate", color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            if (nextCandidate != null) Icon(Icons.Default.ContentCopy, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                     }
-                    Spacer(Modifier.weight(1f))
                     if (state.hosts.isNotEmpty()) {
-                        OutlinedButton(onClick = onOpenTopology, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.height(30.dp)) {
-                            Icon(Icons.Default.Hub, null, Modifier.size(14.dp))
+                        OutlinedButton(onClick = onOpenTopology) {
+                            Icon(Icons.Default.Hub, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Topology", fontSize = 11.5.sp)
+                            Text("Topology")
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(10, 50, 100, 200).forEach { off ->
                         FilterChip(selected = startOctet == off, onClick = { startOctet = off }, label = { Text("from .$off", fontSize = 11.sp) })
                     }
@@ -516,78 +652,78 @@ private fun IpamGridTab(
             }
         }
 
-        var compactGrid by remember { mutableStateOf(false) }
-        val colsCount = if (compactGrid) 16 else 8
-        val rowsCount = 256 / colsCount
-        val cellHeight = if (compactGrid) 26.dp else 44.dp
-        val cellFontSize = if (compactGrid) 9.sp else 12.sp
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Grid Size:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            FilterChip(selected = !compactGrid, onClick = { compactGrid = false }, label = { Text("Large (8×32 · Finger-friendly)", fontSize = 11.5.sp) })
-            FilterChip(selected = compactGrid, onClick = { compactGrid = true }, label = { Text("Compact (16×16)", fontSize = 11.5.sp) })
-        }
-
-        // Responsive IPAM Heatmap Grid (.0 to .255) — defaults to big finger-friendly 8x32 cells on phones!
-        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF0B1120))) {
-            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (row in 0 until rowsCount) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (col in 0 until colsCount) {
-                            val octet = row * colsCount + col
-                            val ip = "$selectedPrefix.$octet"
-                            val h = byIp[ip]
-                            val bg = when {
-                                octet == 0 || octet == 255 -> Color(0xFF0F172A)
-                                h == null -> Color(0xFF151E2E)
-                                h.diffStatus == DiffStatus.OFFLINE -> Color(0xFF334155)
-                                else -> palette.categoryColorForKey(h.effectiveCategoryKey(customIds), state.customCategories)
-                            }
-                            val border = when {
-                                h != null && h.riskLevel.order >= RiskLevel.HIGH.order -> BorderStroke(1.8.dp, Color(0xFFEF4444))
-                                h != null && h.riskLevel == RiskLevel.MEDIUM -> BorderStroke(1.5.dp, Color(0xFFF59E0B))
-                                else -> null
-                            }
-                            Surface(
-                                color = bg,
-                                border = border,
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(cellHeight)
-                                    .clickable(enabled = octet in 1..254 && (h != null || wasInLastScan(ip))) {
-                                        if (h != null) onSelectHost(h) else onCopy(ip, "Unobserved candidate — verify DHCP before assigning")
-                                    }
-                            ) {
-                                Column(
-                                    Modifier.fillMaxSize().padding(horizontal = 2.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
+        Text("ON: responding · OFF: offline baseline · MED/HIGH/CRIT: risk · NO: no response · N/A: coverage unknown or not scanned", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val fontScale = LocalDensity.current.fontScale
+        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
+                val colsCount = ipamColumnCount(maxWidth.value, fontScale)
+                val rowsCount = (256 + colsCount - 1) / colsCount
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (row in 0 until rowsCount) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (col in 0 until colsCount) {
+                                val octet = row * colsCount + col
+                                if (octet >= 256) {
+                                    Spacer(Modifier.weight(1f))
+                                    continue
+                                }
+                                val ip = "$selectedPrefix.$octet"
+                                val h = byIp[ip]
+                                val offline = h?.diffStatus == DiffStatus.OFFLINE
+                                val scanned = !state.scanning && wasInLastScan(ip)
+                                val stateLabel = when {
+                                    offline -> "Offline baseline device"
+                                    h != null && h.riskLevel == RiskLevel.CRITICAL -> "Responding, critical risk"
+                                    h != null && h.riskLevel == RiskLevel.HIGH -> "Responding, high risk"
+                                    h != null && h.riskLevel == RiskLevel.MEDIUM -> "Responding, medium risk"
+                                    h != null -> "Responding"
+                                    scanned -> "No response in last scan; candidate only, verify DHCP and reservations"
+                                    state.scanning -> "Scan in progress; coverage unknown"
+                                    else -> "Scan coverage unknown or address not included"
+                                }
+                                val marker = when {
+                                    offline -> "OFF"
+                                    h != null && h.riskLevel == RiskLevel.CRITICAL -> "CRIT"
+                                    h != null && h.riskLevel == RiskLevel.HIGH -> "HIGH"
+                                    h != null && h.riskLevel == RiskLevel.MEDIUM -> "MED"
+                                    h != null -> "ON"
+                                    scanned -> "NO"
+                                    else -> "N/A"
+                                }
+                                val bg = when {
+                                    !scanned && h == null -> MaterialTheme.colorScheme.background
+                                    h == null -> MaterialTheme.colorScheme.surfaceVariant
+                                    offline -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    else -> palette.categoryColorForKey(h.effectiveCategoryKey(customIds), state.customCategories).compositeOver(MaterialTheme.colorScheme.surface)
+                                }
+                                val fg = if (h != null && !offline) contrastOn(bg) else MaterialTheme.colorScheme.onSurface
+                                val border = when {
+                                    h != null && !offline && h.riskLevel.order >= RiskLevel.HIGH.order -> BorderStroke(2.dp, MaterialTheme.colorScheme.error)
+                                    h != null && !offline && h.riskLevel == RiskLevel.MEDIUM -> BorderStroke(2.dp, semantic.warning)
+                                    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Surface(
+                                    color = bg,
+                                    border = border,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 56.dp)
+                                        .semantics(mergeDescendants = true) { contentDescription = "$ip, $stateLabel" }
+                                        .clickable(
+                                            enabled = h != null || scanned,
+                                            onClickLabel = if (h != null) "Inspect device" else "Copy candidate address"
+                                        ) {
+                                            if (h != null) onSelectHost(h) else onCopy(ip, "Unobserved candidate — verify DHCP before assigning")
+                                        }
                                 ) {
-                                    Text(
-                                        if (compactGrid) "$octet" else ".$octet",
-                                        fontSize = cellFontSize,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = if (h != null) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (h != null) Color.White else Color(0xFF64748B),
-                                        textAlign = TextAlign.Center
-                                    )
-                                    if (!compactGrid && h != null) {
-                                        Text(
-                                            h.displayName().take(6),
-                                            fontSize = 8.5.sp,
-                                            color = Color.White.copy(alpha = 0.85f),
-                                            maxLines = 1,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    } else if (!compactGrid && octet in 1..254) {
-                                        Text(
-                                            if (wasInLastScan(ip)) "No reply" else "Not scanned",
-                                            fontSize = 7.sp,
-                                            color = Color(0xFF94A3B8),
-                                            maxLines = 1,
-                                            textAlign = TextAlign.Center
-                                        )
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(".$octet", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = fg, maxLines = 1, textAlign = TextAlign.Center)
+                                        Text(marker, fontSize = 12.sp, color = fg, maxLines = 1, textAlign = TextAlign.Center)
                                     }
                                 }
                             }
@@ -604,6 +740,7 @@ private fun IpamGridTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NetToolsTab(
     state: MainUiState,
@@ -611,14 +748,12 @@ private fun NetToolsTab(
     isVisible: Boolean
 ) {
     val scope = rememberCoroutineScope()
+    val semantic = LocalLanScanSemantics.current
+    val largeText = LocalDensity.current.fontScale >= 1.3f
     var toolMode by remember { mutableIntStateOf(0) } // 0=DNS, 1=Trace, 2=WHOIS/CGNAT, 3=Subnet, 4=Jitter
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("DNS + Mail", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN & WAN Speed", "Wi-Fi & Heatmap", "mDNS Explorer").forEachIndexed { idx, lbl ->
-                FilterChip(selected = toolMode == idx, onClick = { toolMode = idx }, label = { Text(lbl, fontSize = 12.sp) })
-            }
-        }
+        ToolSelector("Network tool", listOf("DNS + Mail", "Traceroute", "WHOIS & CGNAT", "Subnet Calc", "Jitter", "LAN & WAN Speed", "Wi-Fi & Heatmap", "mDNS Explorer"), toolMode) { toolMode = it }
 
         when (toolMode) {
             0 -> {
@@ -631,9 +766,10 @@ private fun NetToolsTab(
                 var smtpRes by remember { mutableStateOf<NetTools.SmtpTlsResult?>(null) }
 
                 OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Domain or IP (PTR)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("DNS Server") }, singleLine = true, modifier = Modifier.weight(1f))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("DNS Server") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f))
                     Button(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         enabled = !busy && query.isNotBlank(),
                         onClick = {
                             busy = true
@@ -644,7 +780,7 @@ private fun NetToolsTab(
                         }
                     ) { Text(if (busy) "..." else "Query") }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         enabled = !busy && query.isNotBlank(),
                         onClick = {
@@ -655,7 +791,7 @@ private fun NetToolsTab(
                             }
                         }
                     ) { Text("Check DKIM", fontSize = 11.5.sp) }
-                    OutlinedTextField(value = smtpHost, onValueChange = { smtpHost = it }, label = { Text("SMTP Host (:587)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = smtpHost, onValueChange = { smtpHost = it }, label = { Text("SMTP Host (:587)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedButton(
                         enabled = !busy && (smtpHost.isNotBlank() || query.isNotBlank()),
                         onClick = {
@@ -713,9 +849,10 @@ private fun NetToolsTab(
                 var busy by remember { mutableStateOf(false) }
                 var hops by remember { mutableStateOf<List<NetTools.TraceHop>>(emptyList()) }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Target Host / IP") }, singleLine = true, modifier = Modifier.weight(1f))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Target Host / IP") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f))
                     Button(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         enabled = !busy && target.isNotBlank(),
                         onClick = {
                             busy = true
@@ -786,9 +923,10 @@ private fun NetToolsTab(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("WHOIS IP / Domain") }, singleLine = true, modifier = Modifier.weight(1f))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("WHOIS IP / Domain") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f))
                     Button(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         enabled = !busyWhois && query.isNotBlank(),
                         onClick = {
                             busyWhois = true
@@ -839,9 +977,10 @@ private fun NetToolsTab(
                 var busy by remember { mutableStateOf(false) }
                 var jit by remember { mutableStateOf<NetTools.JitterResult?>(null) }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Gateway / LAN Host / IP") }, singleLine = true, modifier = Modifier.weight(1f))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Gateway / LAN Host / IP") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f))
                     Button(
+                        modifier = Modifier.align(Alignment.CenterVertically),
                         enabled = !busy && target.isNotBlank(),
                         onClick = {
                             busy = true
@@ -926,7 +1065,7 @@ private fun NetToolsTab(
                             if (w.error.isNotBlank()) {
                                 Text(w.error, color = MaterialTheme.colorScheme.error, fontSize = 12.5.sp)
                             } else {
-                                Text("↓ WAN: ${"%.1f".format(w.downloadMbps)} Mbps  •  Bufferbloat Grade: ${w.bufferbloatGrade}", fontWeight = FontWeight.ExtraBold, color = Color(0xFF38BDF8), fontSize = 14.sp)
+                                Text("↓ WAN: ${"%.1f".format(w.downloadMbps)} Mbps  •  Bufferbloat Grade: ${w.bufferbloatGrade}", fontWeight = FontWeight.ExtraBold, color = semantic.info, fontSize = 14.sp)
                                 Text("${w.bufferbloatNote} (Idle ${w.idleLatencyMs?.let { "%.1f ms".format(it) } ?: "—"} → Loaded ${w.loadedLatencyMs?.let { "%.1f ms".format(it) } ?: "—"})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -955,9 +1094,9 @@ private fun NetToolsTab(
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = srvIp, onValueChange = { srvIp = it }, label = { Text("LANsCAN Desktop PC IP") }, placeholder = { Text("e.g. 10.10.0.25") }, singleLine = true, modifier = Modifier.weight(2f))
-                            OutlinedTextField(value = portStr, onValueChange = { portStr = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = srvIp, onValueChange = { srvIp = it }, label = { Text("LANsCAN Desktop PC IP") }, placeholder = { Text("e.g. 10.10.0.25") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(2f))
+                            OutlinedTextField(value = portStr, onValueChange = { portStr = it }, label = { Text("Port") }, singleLine = true, modifier = if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f))
                         }
                         Button(
                             enabled = !busy && srvIp.isNotBlank(),
@@ -979,7 +1118,7 @@ private fun NetToolsTab(
                                     "↓ Download: ${"%.1f".format(r.downloadMbps)} Mbps   •   ↑ Upload: ${"%.1f".format(r.uploadMbps)} Mbps" +
                                         (r.rttMs?.let { "   •   RTT: ${"%.2f".format(it)} ms" }.orEmpty()),
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF4ADE80),
+                                    color = semantic.ok,
                                     fontSize = 14.sp
                                 )
                             }
@@ -992,12 +1131,14 @@ private fun NetToolsTab(
                 var samples by remember { mutableStateOf<List<Int>>(emptyList()) }
                 var liveEnv by remember { mutableStateOf(state.env) }
                 var heatmapPins by remember { mutableStateOf<List<WifiHeatmap.HeatmapSample>>(emptyList()) }
-                val hmGrid = remember(heatmapPins) { WifiHeatmap.interpolateGrid(heatmapPins, cols = 28, rows = 20) }
+                val hmGrid = remember(heatmapPins) {
+                    if (heatmapPins.size >= 3) WifiHeatmap.interpolateGrid(heatmapPins, cols = 28, rows = 20) else emptyList()
+                }
                 val hmSummary = remember(heatmapPins) { WifiHeatmap.summarize(heatmapPins) }
 
                 LaunchedEffect(isVisible) {
                     while (isVisible) {
-                        val cur = NetworkEnv.detectActiveNetwork(ctx)
+                        val cur = withContext(Dispatchers.IO) { NetworkEnv.detectActiveNetwork(ctx) }
                         liveEnv = cur
                         cur?.wifiRssiDbm?.let { rssi ->
                             samples = (samples + rssi).takeLast(30)
@@ -1014,7 +1155,9 @@ private fun NetToolsTab(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.5.sp
                         )
-                        Canvas(modifier = Modifier.fillMaxWidth().height(110.dp).background(Color(0xFF0B1120), RoundedCornerShape(8.dp))) {
+                        Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)
+                            .semantics { contentDescription = "Wi-Fi signal graph, ${samples.size} samples; current signal ${e?.wifiRssiDbm?.let { "$it dBm" } ?: "unavailable"}." }
+                            .background(Color(0xFF0B1120), RoundedCornerShape(8.dp))) {
                             if (samples.isNotEmpty()) {
                                 val padX = 16f; val padY = 16f
                                 val w = (size.width - 2 * padX).coerceAtLeast(1f)
@@ -1036,11 +1179,17 @@ private fun NetToolsTab(
 
                 // Vendor-Neutral 2D Wi-Fi Floorplan Signal Heatmap Painter
                 var activeRoomLabel by remember { mutableStateOf("Router/AP") }
+                val currentRssi by rememberUpdatedState(liveEnv?.wifiRssiDbm)
+                val currentRoom by rememberUpdatedState(activeRoomLabel)
+                var showPositionControls by remember { mutableStateOf(false) }
+                var pinX by remember { mutableFloatStateOf(0.5f) }
+                var pinY by remember { mutableFloatStateOf(0.5f) }
+                val summaryText = heatmapSummaryText(hmSummary)
                 Card(shape = RoundedCornerShape(10.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.fillMaxWidth()) {
                             Text("2D Wi-Fi Floorplan Heatmap Painter", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = heatmapPins.dropLast(1) }) { Text("Undo", fontSize = 12.sp) }
                                 TextButton(enabled = heatmapPins.isNotEmpty(), onClick = { heatmapPins = emptyList() }) { Text("Clear", fontSize = 12.sp) }
                             }
@@ -1061,22 +1210,28 @@ private fun NetToolsTab(
                             }
                         }
                         Text(
-                            if (hmSummary.sampleCount == 0) hmSummary.advice
-                            else "${hmSummary.sampleCount} pins · Strong ${"%.0f".format(hmSummary.strongPct)}% · Fair ${"%.0f".format(hmSummary.fairPct)}% · Weak ${"%.0f".format(hmSummary.weakPct)}%\n${hmSummary.advice}",
+                            summaryText,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (liveEnv?.wifiRssiDbm == null) {
+                            Text("Wi-Fi signal is unavailable; a heatmap pin cannot be recorded until a signal reading is available.", color = semantic.warning)
+                        }
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(220.dp)
+                                .semantics {
+                                    contentDescription = "Wi-Fi heatmap. $summaryText Use position controls to record a reading without tapping the map."
+                                }
                                 .background(Color(0xFF0B1120), RoundedCornerShape(10.dp))
-                                .pointerInput(liveEnv?.wifiRssiDbm, activeRoomLabel) {
+                                .pointerInput(Unit) {
                                     detectTapGestures { pos ->
                                         val nx = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                         val ny = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        val curRssi = liveEnv?.wifiRssiDbm ?: -62
-                                        heatmapPins = heatmapPins + WifiHeatmap.HeatmapSample(nx, ny, curRssi, activeRoomLabel)
+                                        currentRssi?.let { curRssi ->
+                                            heatmapPins = heatmapPins + WifiHeatmap.HeatmapSample(nx, ny, curRssi, currentRoom)
+                                        }
                                     }
                                 }
                         ) {
@@ -1109,6 +1264,24 @@ private fun NetToolsTab(
                             }
                         }
                         Text("Walk room-to-room and tap your position on the floorplan grid above to pin live Wi-Fi dBm (vendor-neutral — works with any router/AP).", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = { showPositionControls = !showPositionControls }) {
+                            Text(if (showPositionControls) "Hide position controls" else "Set position without the map")
+                        }
+                        if (showPositionControls) {
+                            Text("Horizontal position: ${(pinX * 100).toInt()}% from left")
+                            Slider(value = pinX, onValueChange = { pinX = it }, modifier = Modifier.semantics { contentDescription = "Horizontal position from left" })
+                            Text("Vertical position: ${(pinY * 100).toInt()}% from top")
+                            Slider(value = pinY, onValueChange = { pinY = it }, modifier = Modifier.semantics { contentDescription = "Vertical position from top" })
+                            Button(enabled = currentRssi != null, onClick = {
+                                currentRssi?.let { heatmapPins = heatmapPins + WifiHeatmap.HeatmapSample(pinX, pinY, it, currentRoom) }
+                            }) { Text("Record current reading") }
+                        }
+                        if (heatmapPins.isNotEmpty()) {
+                            Text("Recorded readings", fontWeight = FontWeight.SemiBold)
+                            heatmapPins.forEachIndexed { index, pin ->
+                                Text("${index + 1}. ${pin.label}: ${pin.rssiDbm} dBm, ${(pin.x * 100).toInt()}% from left, ${(pin.y * 100).toInt()}% from top")
+                            }
+                        }
                     }
                 }
             }
@@ -1139,7 +1312,15 @@ private fun NetToolsTab(
                 Text("${entries.size} advertised Bonjour / mDNS service(s) across ${state.hosts.size} hosts", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 if (entries.isEmpty()) {
                     Card(shape = RoundedCornerShape(10.dp)) {
-                        Text("Run a LAN scan first to browse all advertised Bonjour / mDNS services and TXT records.", fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+                        Text(
+                            when {
+                                state.hosts.isEmpty() -> "Run a LAN scan first to browse discovered Bonjour / mDNS services."
+                                mdnsFilter.isNotBlank() -> "No discovered Bonjour / mDNS services match this filter."
+                                else -> "No Bonjour / mDNS services were discovered in the available scan results."
+                            },
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
                 } else {
                     entries.take(80).forEach { (svc, hostLbl, txt) ->
@@ -1157,20 +1338,33 @@ private fun NetToolsTab(
     }
 }
 
+internal fun heatmapSummaryText(summary: WifiHeatmap.HeatmapSummary): String {
+    if (summary.sampleCount == 0) return summary.advice
+    val measured = "${summary.sampleCount} readings · Min ${summary.minDbm} dBm · Avg ${"%.1f".format(summary.avgDbm)} dBm · Max ${summary.maxDbm} dBm"
+    val strong = summary.strongPct
+    val fair = summary.fairPct
+    val weak = summary.weakPct
+    val estimate = if (strong != null && fair != null && weak != null) {
+        "\nEstimated grid: Strong ${"%.0f".format(strong)}% · Fair ${"%.0f".format(fair)}% · Weak ${"%.0f".format(weak)}%"
+    } else ""
+    return "$measured$estimate\n${summary.advice}"
+}
+
 @Composable
 private fun SpyCheckTab(
     state: MainUiState,
     onSelectHost: (HostRecord) -> Unit
 ) {
+    val semantic = LocalLanScanSemantics.current
     val scope = rememberCoroutineScope()
     var probing by remember { mutableStateOf(false) }
-    var extraPorts by remember { mutableStateOf<Map<String, List<Int>>>(emptyMap()) }
-    val report = remember(state.hosts, extraPorts, state.env) {
+    var extraPorts by remember(state.hubResultsTarget) { mutableStateOf<Map<String, List<Int>>>(emptyMap()) }
+    val report = remember(state.hosts, extraPorts, state.env, state.hubResultsTarget, state.hubResultsGateway) {
         SpyCheck.analyzeHiddenCameras(
             hosts = state.hosts,
             extraPorts = extraPorts,
-            localIp = state.env?.localIp.orEmpty(),
-            gatewayIp = state.env?.gatewayIp.orEmpty()
+            localIp = state.resultsLocalIp(),
+            gatewayIp = state.resultsGateway()
         )
     }
     val verdictCol = parseHexColor(report.verdictHex)
@@ -1182,10 +1376,26 @@ private fun SpyCheckTab(
             shape = RoundedCornerShape(12.dp)
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(report.verdict, color = verdictCol, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                Text(report.summary, fontSize = 12.5.sp)
+                Text(
+                    if (report.high.isEmpty() && report.medium.isEmpty()) {
+                        if (report.totalChecked == 0) "NO DEVICES CHECKED" else "NO SIGNATURES FOUND"
+                    } else report.verdict,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
+                )
+                if (report.high.isEmpty() && report.medium.isEmpty()) {
+                    Text("No camera-related signatures found among ${report.totalChecked} active host(s).", fontSize = 12.5.sp)
+                } else {
+                    Text(report.summary, fontSize = 12.5.sp)
+                }
+                Text("Network checks can miss offline, SD-card-only, cellular, or hidden wired cameras. Physically inspect the area when privacy matters.", fontSize = 12.sp)
+                Text("Deep probing checks up to 128 active devices.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.showsHubResults()) {
+                    Text("Deep probing is unavailable for Hub results because this phone may not reach the Hub's network. Run a local scan to probe from this phone.", fontSize = 12.sp, color = semantic.warning)
+                }
                 Button(
-                    enabled = !probing && state.hosts.isNotEmpty(),
+                    enabled = !probing && state.hosts.isNotEmpty() && !state.showsHubResults(),
                     onClick = {
                         probing = true
                         val ips = state.hosts.filter { it.diffStatus != DiffStatus.OFFLINE && it.ip != state.env?.localIp }.map { it.ip }
@@ -1204,7 +1414,7 @@ private fun SpyCheckTab(
         if (flagged.isNotEmpty()) {
             Text("Flagged Devices (${flagged.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             flagged.forEach { d ->
-                val col = if (d.level == "high") Color(0xFFEF4444) else Color(0xFFF59E0B)
+                val col = if (d.level == "high") semantic.danger else semantic.warning
                 val matchHost = state.hosts.firstOrNull { it.ip == d.ip }
                 Card(
                     border = BorderStroke(1.dp, col.copy(alpha = 0.7f)),

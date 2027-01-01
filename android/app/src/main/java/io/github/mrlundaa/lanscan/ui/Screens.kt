@@ -22,6 +22,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +66,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Print
@@ -87,15 +92,23 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.zIndex
 import java.io.File
 import java.io.IOException
+import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanSemantics
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -141,9 +154,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -185,7 +200,7 @@ private fun shareHtmlReport(context: Context, title: String, content: String): S
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LanScanApp(vm: MainViewModel) {
     val state by vm.state.collectAsState()
@@ -193,6 +208,8 @@ fun LanScanApp(vm: MainViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
+    val compactHeader = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    var showHeaderMenu by remember { mutableStateOf(false) }
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Tools, 3 = Settings
     var toolsMounted by remember { mutableStateOf(false) }
     LaunchedEffect(activeTab) {
@@ -328,7 +345,7 @@ fun LanScanApp(vm: MainViewModel) {
         BackHandler { showTopology = false }
         TopologyScreen(
             hosts = state.hosts,
-            gatewayIp = state.env?.gatewayIp.orEmpty(),
+            gatewayIp = state.resultsGateway(),
             categoryColorOf = { h ->
                 palette.categoryColorForKey(h.effectiveCategoryKey(state.validCustomIds()), state.customCategories)
             },
@@ -349,16 +366,7 @@ fun LanScanApp(vm: MainViewModel) {
     BackHandler {
         when {
             activeTab != 0 -> activeTab = 0
-            hasActiveHostFilters -> {
-                vm.setSearchQuery("")
-                vm.setCategoryFilter(null)
-                if (state.onlyWeb) vm.toggleWeb()
-                if (state.onlySsh) vm.toggleSsh()
-                if (state.onlyRisks) vm.toggleRisks()
-                if (state.onlyDnsMismatch) vm.toggleDnsMismatch()
-                if (state.onlyChanges) vm.toggleChanges()
-                if (!state.showOffline) vm.toggleShowOffline()
-            }
+            hasActiveHostFilters -> vm.resetHostFilters()
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2500L) {
@@ -382,25 +390,68 @@ fun LanScanApp(vm: MainViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         Surface(
                             color = Color(0xFF2563EB).copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f)),
+                            border = BorderStroke(1.dp, LocalLanScanSemantics.current.info),
                             shape = RoundedCornerShape(9.dp),
                             modifier = Modifier.size(34.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Radar, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Radar, contentDescription = null, tint = LocalLanScanSemantics.current.info, modifier = Modifier.size(20.dp))
                             }
                         }
                         Column {
                             Text("LANsCAN", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                            Text(
-                                "v${BuildConfig.VERSION_NAME} · by MrLundaa (LundaaDK)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (!compactHeader) {
+                                Text(
+                                    "v${BuildConfig.VERSION_NAME} · by MrLundaa (LundaaDK)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 },
                 actions = {
+                    if (compactHeader) {
+                        Box {
+                            IconButton(onClick = { showHeaderMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More actions")
+                            }
+                            DropdownMenu(expanded = showHeaderMenu, onDismissRequest = { showHeaderMenu = false }) {
+                                if (BuildConfig.ALLOW_SELF_UPDATE && state.availableUpdate != null) {
+                                    DropdownMenuItem(text = { Text("Update available") }, onClick = {
+                                        showHeaderMenu = false
+                                        showUpdateDialog = true
+                                    })
+                                }
+                                DropdownMenuItem(text = { Text("Change theme") }, onClick = {
+                                    showHeaderMenu = false
+                                    vm.setThemeMode(when (state.themeMode) {
+                                        ThemeMode.SYSTEM -> ThemeMode.DARK
+                                        ThemeMode.DARK -> ThemeMode.LIGHT
+                                        ThemeMode.LIGHT -> ThemeMode.SYSTEM
+                                    })
+                                })
+                                if (state.hosts.isNotEmpty()) {
+                                    DropdownMenuItem(text = { Text("Topology map") }, onClick = {
+                                        showHeaderMenu = false
+                                        showTopology = true
+                                    })
+                                    DropdownMenuItem(text = { Text("Export / share report") }, onClick = {
+                                        showHeaderMenu = false
+                                        showExportDialog = true
+                                    })
+                                }
+                                if (BuildConfig.ALLOW_EXTERNAL_DONATION) {
+                                    DropdownMenuItem(text = { Text("Support") }, onClick = {
+                                        showHeaderMenu = false
+                                        activeTab = 3
+                                    })
+                                }
+                            }
+                        }
+                    } else {
                     if (BuildConfig.ALLOW_SELF_UPDATE && state.availableUpdate != null) {
                         IconButton(onClick = { showUpdateDialog = true }) {
                             Icon(
@@ -433,8 +484,9 @@ fun LanScanApp(vm: MainViewModel) {
                     }
                     if (BuildConfig.ALLOW_EXTERNAL_DONATION) {
                         IconButton(onClick = { activeTab = 3 }) {
-                            Icon(Icons.Default.Favorite, contentDescription = "Support", tint = Color(0xFFEC4899))
+                            Icon(Icons.Default.Favorite, contentDescription = "Support", tint = LocalLanScanSemantics.current.support)
                         }
+                    }
                     }
                 }
             )
@@ -446,25 +498,31 @@ fun LanScanApp(vm: MainViewModel) {
                         selected = activeTab == 0,
                         onClick = { activeTab = 0 },
                         icon = { Icon(Icons.Default.Lan, null) },
-                        label = { Text("Hosts (${state.hosts.size})") }
+                        label = { Text("Hosts", maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
-                        icon = { Icon(Icons.Default.Security, null) },
-                        label = { Text(if (riskAlertCount > 0) "Security ($riskAlertCount)" else "Health") }
+                        icon = {
+                            BadgedBox(badge = {
+                                if (riskAlertCount > 0) Badge { Text("$riskAlertCount") }
+                            }) {
+                                Icon(Icons.Default.Security, contentDescription = if (riskAlertCount > 0) "$riskAlertCount devices with risk alerts" else null)
+                            }
+                        },
+                        label = { Text("Health", maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = activeTab == 2,
                         onClick = { activeTab = 2 },
                         icon = { Icon(Icons.Default.Build, null) },
-                        label = { Text("Tools") }
+                        label = { Text("Tools", maxLines = 1) }
                     )
                     NavigationBarItem(
                         selected = activeTab == 3,
                         onClick = { activeTab = 3 },
-                        icon = { Icon(Icons.Default.Settings, null) },
-                        label = { Text("Settings") }
+                        icon = { Icon(Icons.Default.Settings, contentDescription = if (compactHeader) "Settings" else null) },
+                        label = { Text(if (compactHeader) "Prefs" else "Settings", maxLines = 1) }
                     )
                 }
             }
@@ -510,33 +568,36 @@ fun LanScanApp(vm: MainViewModel) {
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Row(
+                        Column(
                             Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Update available: v${upd.latestVersion}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                Text(
-                                    "Installed: v${BuildConfig.VERSION_NAME} · Tap to view & download",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Update available: v${upd.latestVersion}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text(
+                                        "Installed: v${BuildConfig.VERSION_NAME} · Tap to view & download",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            Button(
-                                onClick = { showUpdateDialog = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text("Update", fontSize = 11.5.sp)
-                            }
-                            TextButton(
-                                onClick = { vm.dismissUpdateBanner(skipVersion = false) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text("Later", fontSize = 11.5.sp)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { showUpdateDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Update", fontSize = 11.5.sp)
+                                }
+                                TextButton(
+                                    onClick = { vm.dismissUpdateBanner(skipVersion = false) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Later", fontSize = 11.5.sp)
+                                }
                             }
                         }
                     }
@@ -572,7 +633,7 @@ fun LanScanApp(vm: MainViewModel) {
                             }
                         },
                         dismissButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = {
                                     showUpdateDialog = false
                                     vm.dismissUpdateBanner(skipVersion = true)
@@ -631,6 +692,10 @@ fun LanScanApp(vm: MainViewModel) {
                             },
                             onOpenTopology = { showTopology = true },
                             onClearTimeline = { vm.clearTimeline() },
+                            onUndoClearTimeline = { vm.undoClearTimeline() },
+                            onDiscardTimelineUndo = { vm.discardTimelineUndo() },
+                            onDiscardCurrentTimeline = { vm.discardCurrentTimeline() },
+                            onRefreshTimeline = { vm.refreshTimeline() },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
                         )
                     }
@@ -676,7 +741,7 @@ fun LanScanApp(vm: MainViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun HostsWorkspace(
     state: MainUiState,
@@ -754,6 +819,44 @@ private fun HostsWorkspace(
         )
     }
 
+    val largeText = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    @Composable
+    fun ScanSummary(modifier: Modifier) {
+        Row(
+            modifier = modifier
+                .clip(RoundedCornerShape(8.dp))
+                .heightIn(min = 48.dp)
+                .semantics { stateDescription = if (scanControlsExpanded) "Expanded" else "Collapsed" }
+                .clickable(role = Role.Button) { scanControlsExpanded = !scanControlsExpanded }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    state.targetRange,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = if (largeText) 2 else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${state.scanMode.label} · ${state.hosts.size} hosts",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (largeText) 2 else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                if (scanControlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = "Toggle Scan Options",
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         // ---- Slim Always-Available Sticky Control Bar (~46dp) ----
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -763,15 +866,16 @@ private fun HostsWorkspace(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val scanButtonColor = if (state.scanning) MaterialTheme.colorScheme.error else Color(0xFF2563EB)
                     Button(
                         onClick = { vm.startOrStopScan() },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.scanning) MaterialTheme.colorScheme.error else Color(0xFF2563EB),
-                            contentColor = Color.White
+                            containerColor = scanButtonColor,
+                            contentColor = contrastOn(scanButtonColor)
                         ),
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(if (state.scanning) Icons.Default.Stop else Icons.Default.Radar, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -779,38 +883,7 @@ private fun HostsWorkspace(
                     }
 
                     // Tapping target summary expands/collapses Target Range & Scan Mode controls on demand
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { scanControlsExpanded = !scanControlsExpanded }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                state.targetRange,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "${state.scanMode.label} · ${state.hosts.size} hosts",
-                                fontSize = 10.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            if (scanControlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = "Toggle Scan Options",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    if (largeText) Spacer(Modifier.weight(1f)) else ScanSummary(Modifier.weight(1f))
 
                     // Expandable Magnifier Search toggle
                     IconButton(
@@ -820,7 +893,7 @@ private fun HostsWorkspace(
                             }
                             searchExpanded = !searchExpanded
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
@@ -834,7 +907,7 @@ private fun HostsWorkspace(
                     Box {
                         IconButton(
                             onClick = { filtersExpanded = !filtersExpanded },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 Icons.Default.FilterList,
@@ -848,15 +921,25 @@ private fun HostsWorkspace(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(2.dp)
-                                    .size(15.dp)
+                                    .heightIn(min = 20.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("$activeFilterCount", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                                Text("$activeFilterCount", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
                             }
                         }
                     }
+                }
+                if (largeText) ScanSummary(Modifier.fillMaxWidth())
+
+                if (!state.scanning && state.hubResultsTarget != null) {
+                    Text(
+                        "${if (state.hubConnectedLabel.isNotBlank()) "Hub results" else "Disconnected Hub snapshot"}: ${state.resultsTarget()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 // Live progress bar (visible only while scanning or deep-scanning)
@@ -895,7 +978,7 @@ private fun HostsWorkspace(
                             enabled = !state.scanning,
                             modifier = Modifier.fillMaxWidth(),
                             trailingIcon = {
-                                IconButton(onClick = { vm.refreshNetworkEnv() }, enabled = !state.scanning) {
+                                IconButton(onClick = { vm.refreshNetworkEnv(forceTargetUpdate = true) }, enabled = !state.scanning) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Detect Wi-Fi Subnet")
                                 }
                             }
@@ -982,7 +1065,7 @@ private fun HostsWorkspace(
                                 OutlinedButton(
                                     onClick = { vm.setTargetRange(local24) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(26.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Local /24", fontSize = 11.sp)
                                 }
@@ -1031,7 +1114,7 @@ private fun HostsWorkspace(
                                 Icon(
                                     categoryIconForKey(key),
                                     contentDescription = null,
-                                    tint = if (selected) contrastOn(c) else c,
+                                    tint = if (selected) contrastOn(c) else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(14.dp)
                                 )
                             },
@@ -1100,23 +1183,19 @@ private fun HostsWorkspace(
                 border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.65f)),
                 shape = RoundedCornerShape(8.dp)
             ) {
-                Row(
-                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(bannerAccent))
-                    Text(summaryParts, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                    TextButton(
-                        onClick = { vm.toggleChanges() },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) { Text(if (state.onlyChanges) "All" else "Filter", fontSize = 11.sp) }
-                    Button(
-                        onClick = { vm.acceptCurrentAsBaseline() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) { Text("Accept", fontSize = 11.sp) }
+                Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(bannerAccent))
+                        Text(summaryParts, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { vm.toggleChanges() }) {
+                            Text(if (state.onlyChanges) "Show all" else "Show changes")
+                        }
+                        if (!state.showsHubResults()) {
+                            Button(onClick = { vm.acceptCurrentAsBaseline() }) { Text("Accept baseline") }
+                        }
+                    }
                 }
             }
         }
@@ -1134,11 +1213,15 @@ private fun HostsWorkspace(
             ) {
                 if (filtered.isEmpty()) {
                     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                        Text(
-                            if (state.hosts.isEmpty()) "Pull down or tap 'Scan' to discover devices on your network." else "No hosts match the current filters.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(24.dp)
-                        )
+                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                if (state.hosts.isEmpty()) "Pull down or tap 'Scan' to discover devices on your network." else "No hosts match the current filters.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (state.hosts.isNotEmpty()) {
+                                TextButton(onClick = vm::resetHostFilters) { Text("Reset filters") }
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -1201,7 +1284,8 @@ private fun HostsWorkspace(
                             onWol = { vm.sendWakeOnLan(it) },
                             onSaveNotes = { h, l, n, ov -> vm.saveHostNotes(h, l, n, ov) },
                             onSetCategory = { h, ov -> vm.setHostCategory(h, ov) },
-                            onCreateCustomCategory = { name, col -> vm.addCustomCategory(name, col) }
+                            onCreateCustomCategory = { name, col -> vm.addCustomCategory(name, col) },
+                            onToggleSuppressFinding = { h, title, sup -> vm.toggleSuppressFinding(h, title, sup) }
                         )
                     }
                 }
@@ -1247,6 +1331,11 @@ private fun SwipeableHostRowCard(
                 SwipeToDismissBoxValue.EndToStart -> Color(0xFF8B5CF6)
                 SwipeToDismissBoxValue.Settled -> Color.Transparent
             }
+            val foreground = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> if (isOfflineWol) LocalLanScanSemantics.current.ok else LocalLanScanSemantics.current.info
+                SwipeToDismissBoxValue.EndToStart -> LocalLanScanSemantics.current.wireWifi
+                SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.onSurface
+            }
             val align = when (dir) {
                 SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
                 SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
@@ -1266,20 +1355,20 @@ private fun SwipeableHostRowCard(
                             Icon(
                                 if (isOfflineWol) Icons.Default.PowerSettingsNew else Icons.Default.NetworkPing,
                                 contentDescription = null,
-                                tint = bgColor
+                                tint = foreground
                             )
                             Text(
                                 if (isOfflineWol) "Wake-on-LAN" else "Ping (5x)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp,
-                                color = bgColor
+                                color = foreground
                             )
                         }
                     }
                     SwipeToDismissBoxValue.EndToStart -> {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Category", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = bgColor)
-                            Icon(Icons.Default.Category, contentDescription = null, tint = bgColor)
+                            Text("Category", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = foreground)
+                            Icon(Icons.Default.Category, contentDescription = null, tint = foreground)
                         }
                     }
                     SwipeToDismissBoxValue.Settled -> {}
@@ -1297,6 +1386,7 @@ private fun SwipeableHostRowCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HostRowCard(
     host: HostRecord,
@@ -1308,6 +1398,14 @@ private fun HostRowCard(
     val palette = LocalLanScanPalette.current
     val effCatKey = host.effectiveCategoryKey(state.validCustomIds())
     val hasDiff = host.diffStatus != DiffStatus.ONLINE
+    val largeText = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    val ports = host.openPorts()
+    val portSummary = buildString {
+        if (ports.isNotEmpty()) {
+            append("[${ports.take(4).joinToString(",")}${if (ports.size > 4) " +${ports.size - 4}" else ""}] ")
+        }
+        append(host.summary.ifBlank { host.vendor })
+    }.trim().ifBlank { "—" }
     val diffColor = palette.statusColor(host.diffStatus)
     val accent = if (hasDiff) diffColor else palette.categoryColorForKey(effCatKey, state.customCategories)
     val bgColor = when {
@@ -1351,6 +1449,31 @@ private fun HostRowCard(
                 Box(Modifier.width(5.dp).fillMaxHeight().background(accent))
 
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (largeText) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                host.ip,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            host.rttMs?.let {
+                                Text("%.1fms".format(it), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        Text(host.displayName(), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CategoryPill(
+                                label = state.categoryShortLabel(effCatKey),
+                                color = palette.categoryColorForKey(effCatKey, state.customCategories),
+                                categoryKey = effCatKey
+                            )
+                            if (host.riskLevel != RiskLevel.CLEAN) RiskPill(host.riskLevel)
+                            if (hasDiff) BadgePill(host.diffStatus.label, diffColor)
+                        }
+                        Text(portSummary, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (hasDiff) {
                             Box(
@@ -1392,13 +1515,6 @@ private fun HostRowCard(
                             color = palette.categoryColorForKey(effCatKey, state.customCategories),
                             categoryKey = effCatKey
                         )
-                        val ports = host.openPorts()
-                        val portSummary = buildString {
-                            if (ports.isNotEmpty()) {
-                                append("[${ports.take(4).joinToString(",")}${if (ports.size > 4) " +${ports.size - 4}" else ""}] ")
-                            }
-                            append(host.summary.ifBlank { host.vendor })
-                        }.trim().ifBlank { "—" }
                         Text(
                             portSummary,
                             fontSize = 11.5.sp,
@@ -1414,13 +1530,18 @@ private fun HostRowCard(
                             BadgePill(host.diffStatus.label, diffColor)
                         }
                     }
+                    }
 
                     if (hasDiff && host.diffDetails.isNotBlank()) {
                         Text(
                             host.diffDetails,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            color = diffColor,
+                            color = when (host.diffStatus) {
+                                DiffStatus.NEW, DiffStatus.ONLINE -> LocalLanScanSemantics.current.ok
+                                DiffStatus.CHANGED -> LocalLanScanSemantics.current.warning
+                                DiffStatus.OFFLINE -> LocalLanScanSemantics.current.danger
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1455,9 +1576,11 @@ internal fun categoryIconForKey(key: String): ImageVector = when (key) {
 
 @Composable
 internal fun CategoryPill(label: String, color: Color, categoryKey: String = "", onClick: (() -> Unit)? = null) {
+    val background = color.copy(alpha = 0.20f).compositeOver(MaterialTheme.colorScheme.surface)
+    val foreground = contrastOn(background)
     Surface(
-        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
-        color = color.copy(alpha = 0.20f),
+        modifier = if (onClick != null) Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick) else Modifier,
+        color = background,
         border = BorderStroke(1.dp, color.copy(alpha = 0.75f)),
         shape = RoundedCornerShape(50)
     ) {
@@ -1470,13 +1593,13 @@ internal fun CategoryPill(label: String, color: Color, categoryKey: String = "",
                 Icon(
                     categoryIconForKey(categoryKey),
                     contentDescription = null,
-                    tint = color,
+                    tint = foreground,
                     modifier = Modifier.size(12.dp)
                 )
             } else {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(foreground))
             }
-            Text(label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = foreground, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1484,7 +1607,13 @@ internal fun CategoryPill(label: String, color: Color, categoryKey: String = "",
 @Composable
 internal fun RiskPill(risk: RiskLevel) {
     val c = LocalLanScanPalette.current.riskColor(risk)
-    BadgePill(risk.label.uppercase(), c)
+    val symbol = when (risk) {
+        RiskLevel.CLEAN -> "✓"
+        RiskLevel.LOW -> "•"
+        RiskLevel.MEDIUM, RiskLevel.HIGH -> "▲"
+        RiskLevel.CRITICAL -> "✖"
+    }
+    BadgePill("$symbol ${risk.label.uppercase()}", c)
 }
 
 @Composable
@@ -1493,7 +1622,7 @@ internal fun BadgePill(text: String, bg: Color) {
         Text(
             text,
             color = contrastOn(bg),
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )

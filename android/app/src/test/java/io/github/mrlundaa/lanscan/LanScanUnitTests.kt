@@ -1,6 +1,8 @@
 package io.github.mrlundaa.lanscan
 
 import io.github.mrlundaa.lanscan.engine.CveEngine
+import io.github.mrlundaa.lanscan.data.mergeTimelineUndo
+import io.github.mrlundaa.lanscan.data.canArchiveTimeline
 import io.github.mrlundaa.lanscan.engine.EolEngine
 import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.HubSyncClient
@@ -25,6 +27,7 @@ import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
+import io.github.mrlundaa.lanscan.model.NetworkEnvInfo
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
@@ -32,13 +35,180 @@ import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.ServiceInfo
 import io.github.mrlundaa.lanscan.model.TlsCertInfo
 import io.github.mrlundaa.lanscan.ui.BaselineDiff
+import io.github.mrlundaa.lanscan.ui.timelineEventLabel
+import io.github.mrlundaa.lanscan.ui.ipamColumnCount
+import io.github.mrlundaa.lanscan.ui.nextIpamCandidate
+import io.github.mrlundaa.lanscan.ui.refreshedScanTarget
+import io.github.mrlundaa.lanscan.ui.zoomPanAroundCenter
+import io.github.mrlundaa.lanscan.ui.zoomPanAroundPoint
+import io.github.mrlundaa.lanscan.ui.heatmapSummaryText
+import io.github.mrlundaa.lanscan.ui.MainUiState
+import io.github.mrlundaa.lanscan.ui.theme.DarkSemanticColors
+import io.github.mrlundaa.lanscan.ui.theme.LightSemanticColors
+import io.github.mrlundaa.lanscan.ui.theme.contrastOn
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanScanUnitTests {
+
+    @Test
+    fun resultTarget_distinguishesHubSnapshotFromLocalScanTarget() {
+        val local = MainUiState(targetRange = "192.0.2.1-192.0.2.10")
+        val hub = local.copy(hubResultsTarget = "198.51.100.1-198.51.100.10")
+        assertEquals("192.0.2.1-192.0.2.10", hub.targetRange)
+        assertEquals("198.51.100.1-198.51.100.10", hub.resultsTarget())
+        assertEquals("Unknown Hub target", hub.copy(hubResultsTarget = "").resultsTarget())
+        assertEquals(local.targetRange, hub.copy(hubResultsTarget = null).resultsTarget())
+        val phoneEnv = io.github.mrlundaa.lanscan.model.NetworkEnvInfo(
+            interfaceName = "wlan0", localIp = "192.0.2.5", prefixLen = 24,
+            gatewayIp = "192.0.2.1", dnsServers = listOf("192.0.2.53"), rangeStr = "192.0.2.1-192.0.2.254"
+        )
+        val localWithEnv = local.copy(env = phoneEnv)
+        val hubWithEnv = localWithEnv.copy(hubResultsTarget = "198.51.100.0/24", hubResultsGateway = "198.51.100.1")
+        assertEquals("192.0.2.1", localWithEnv.resultsGateway())
+        assertEquals(setOf("192.0.2.53"), localWithEnv.resultsDnsServers())
+        assertEquals("198.51.100.1", hubWithEnv.resultsGateway())
+        assertTrue(hubWithEnv.resultsDnsServers().isEmpty())
+        assertEquals("", hubWithEnv.resultsLocalIp())
+    }
+
+    @Test
+    fun badgeForeground_meetsNormalTextContrastAcrossColors() {
+        val channels = listOf(0, 51, 102, 153, 204, 255)
+        for (r in channels) for (g in channels) for (b in channels) {
+            val background = Color(r, g, b)
+            val foreground = contrastOn(background)
+            val a = foreground.luminance()
+            val z = background.luminance()
+            val ratio = (maxOf(a, z) + 0.05f) / (minOf(a, z) + 0.05f)
+            assertTrue("Contrast $ratio for RGB $r,$g,$b", ratio >= 4.5f)
+        }
+        assertEquals(Color.Black, contrastOn(Color(0xFF22C55E)))
+    }
+
+    @Test
+    fun scanStopAndSwipeActions_meetTextContrastOnActualBackgrounds() {
+        fun ratio(a: Color, b: Color): Float {
+            val x = a.luminance()
+            val y = b.luminance()
+            return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
+        }
+        listOf(Color(0xFFDC2626), Color(0xFFF87171)).forEach {
+            assertTrue(ratio(contrastOn(it), it) >= 4.5f)
+        }
+        listOf(
+            Triple(Color(0xFFF8FAFC), LightSemanticColors, Color(0xFF2563EB)),
+            Triple(Color(0xFF0B1120), DarkSemanticColors, Color(0xFF38BDF8))
+        ).forEach { (canvas, semantic, primary) ->
+            listOf(
+                Color(0xFF10B981) to semantic.ok,
+                primary to semantic.info,
+                Color(0xFF8B5CF6) to semantic.wireWifi
+            ).forEach { (background, foreground) ->
+                val composited = background.copy(alpha = 0.22f).compositeOver(canvas)
+                assertTrue("Swipe contrast ${ratio(foreground, composited)}", ratio(foreground, composited) >= 4.5f)
+            }
+        }
+    }
+
+    @Test
+    fun timelineEventLabels_areReadableAndPreserveUnknownCodes() {
+        assertEquals("Device Joined", timelineEventLabel("HOST_JOINED"))
+        assertEquals("Service Recovered", timelineEventLabel("SERVICE_UP"))
+        assertEquals("NEW EVENT", timelineEventLabel("NEW_EVENT"))
+    }
+
+    @Test
+    fun ipamColumns_adaptToWidthAndLargeText() {
+        assertEquals(6, ipamColumnCount(400f, 1f))
+        assertEquals(3, ipamColumnCount(400f, 2f))
+        assertEquals(2, ipamColumnCount(320f, 2f))
+        assertEquals(6, ipamColumnCount(1200f, 1f))
+    }
+
+    @Test
+    fun ipamCandidates_onlyIncludeScannedUnobservedAddressesIncludingValidSubnetEndpoints() {
+        assertNull(nextIpamCandidate("10.0.1", 10, emptySet(), emptyList()))
+        val ranges = NetworkEnv.parseTargetRanges("10.0.0.0/22")
+        assertEquals("10.0.1.255", nextIpamCandidate("10.0.1", 255, emptySet(), ranges))
+        assertEquals("10.0.1.0", nextIpamCandidate("10.0.1", 255, setOf("10.0.1.255"), ranges))
+        val smallRange = NetworkEnv.parseTargetRanges("10.0.1.10-10.0.1.12")
+        assertEquals("10.0.1.12", nextIpamCandidate("10.0.1", 10, setOf("10.0.1.10", "10.0.1.11"), smallRange))
+        assertNull(nextIpamCandidate("10.0.1", 10, setOf("10.0.1.10", "10.0.1.11", "10.0.1.12"), smallRange))
+    }
+
+    @Test
+    fun networkRefresh_preservesCustomTargetUntilNetworkChangesOrDetectionIsRequested() {
+        val env = NetworkEnvInfo("wlan0", "10.0.0.10", 24, "10.0.0.1-10.0.0.254", "10.0.0.1", emptyList())
+        val custom = "10.0.0.20"
+        assertEquals(custom, refreshedScanTarget(custom, env, env.copy(wifiRssiDbm = -60)))
+        assertEquals(custom, refreshedScanTarget(custom, env, env.copy(gatewayIp = "")))
+        assertEquals(custom, refreshedScanTarget(custom, env, null))
+        assertEquals(env.rangeStr, refreshedScanTarget(custom, env, env, forceDetection = true))
+        val next = env.copy(rangeStr = "10.0.1.1-10.0.1.254", gatewayIp = "10.0.1.1")
+        assertEquals(next.rangeStr, refreshedScanTarget(custom, env, next))
+        assertEquals(custom, refreshedScanTarget(custom, env, next, scanning = true))
+        assertEquals(custom, refreshedScanTarget(custom, null, env, userEdited = true))
+        assertEquals(env.rangeStr, refreshedScanTarget(custom, null, env, userEdited = false))
+        assertEquals(env.rangeStr, refreshedScanTarget(custom, null, env, forceDetection = true, userEdited = true))
+        assertEquals(custom, refreshedScanTarget(custom, null, env, forceDetection = true, scanning = true, userEdited = true))
+        assertEquals(next.rangeStr, refreshedScanTarget(custom, env, next, userEdited = true))
+    }
+
+    @Test
+    fun timelineUndo_preservesNewEventsAndDuplicateEventsWithinRetentionLimit() {
+        val saved = listOf("earlier-clear", "identical", "identical")
+        val (restored, remaining) = mergeTimelineUndo(listOf("newest", "newer-clear"), saved, limit = 4)
+        assertEquals(listOf("newest", "newer-clear", "earlier-clear", "identical"), restored)
+        assertEquals(listOf("identical"), remaining)
+        assertEquals(listOf("newest", "identical", "identical"), mergeTimelineUndo(listOf("newest"), listOf("identical", "identical")).first)
+        assertTrue(canArchiveTimeline(250, 150))
+        assertFalse(canArchiveTimeline(251, 150))
+        assertFalse(canArchiveTimeline(Int.MAX_VALUE, Int.MAX_VALUE))
+    }
+
+    @Test
+    fun topologyZoom_keepsViewportCenterFixed() {
+        val original = Offset(40f, 20f)
+        val zoomed = zoomPanAroundCenter(original, 1f, 2f, 1000f)
+        assertEquals(80f, zoomed.x, 0.001f)
+        assertEquals(-380f, zoomed.y, 0.001f)
+        val back = zoomPanAroundCenter(zoomed, 2f, 1f, 1000f)
+        assertEquals(original.x, back.x, 0.001f)
+        assertEquals(original.y, back.y, 0.001f)
+        val centroid = Offset(180f, 260f)
+        val moved = zoomPanAroundPoint(original, 1f, 1.5f, centroid, 800f)
+        val worldBefore = (centroid - Offset(400f, 80f) - original)
+        val worldAfter = (centroid - Offset(400f, 80f) - moved) / 1.5f
+        assertEquals(worldBefore.x, worldAfter.x, 0.001f)
+        assertEquals(worldBefore.y, worldAfter.y, 0.001f)
+    }
+
+    @Test
+    fun semanticTextColors_meetContrastOnThemeSurfaces() {
+        val themes = listOf(
+            LightSemanticColors to listOf(Color.White, Color(0xFFF1F5F9)),
+            DarkSemanticColors to listOf(Color(0xFF0F172A), Color(0xFF111C32))
+        )
+        themes.forEach { (colors, backgrounds) ->
+            listOf(colors.ok, colors.info, colors.warning, colors.danger, colors.support).forEach { foreground ->
+                backgrounds.forEach { background ->
+                    val a = foreground.luminance()
+                    val b = background.luminance()
+                    val ratio = (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
+                    assertTrue("Contrast $ratio for $foreground on $background", ratio >= 4.5f)
+                }
+            }
+        }
+    }
 
     @Test
     fun parseTargetIps_supportsCidrDashShortDashAndSingleIp() {
@@ -948,6 +1118,14 @@ class LanScanUnitTests {
         val sum = WifiHeatmap.summarize(pins)
         assertEquals(2, sum.sampleCount)
         assertEquals(-86, sum.minDbm)
+        val onePin = WifiHeatmap.summarize(pins.take(1))
+        assertNull(onePin.strongPct)
+        assertFalse(heatmapSummaryText(onePin).contains("Estimated grid:"))
+        assertTrue(onePin.advice.contains("Unsampled areas are not measured"))
+        val threePins = WifiHeatmap.summarize(pins + WifiHeatmap.HeatmapSample(0.5f, 0.5f, -70, "Hall"))
+        assertNotNull(threePins.strongPct)
+        assertTrue(heatmapSummaryText(threePins).contains("Estimated grid:"))
+        assertFalse(onePin.advice.contains("whole-floor"))
 
         assertEquals("A+", NetTools.gradeBufferbloat(12.0, 14.0).first)
         assertEquals("F", NetTools.gradeBufferbloat(12.0, 450.0).first)
