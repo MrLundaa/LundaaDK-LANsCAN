@@ -201,7 +201,7 @@ class TestWave12V20(unittest.TestCase):
                 with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port_w}/api/eol", headers={"Authorization": alice_auth}), timeout=3) as r_e:
                     ej = json.loads(r_e.read().decode("utf-8"))
                 self.assertEqual(len(ej), 1)
-                self.assertEqual(ej[0]["grade"], "D")
+                self.assertEqual(ej[0]["grade"], "B")
 
                 with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port_w}/", headers={"Authorization": alice_auth}), timeout=3) as r_h:
                     html_doc = r_h.read().decode("utf-8")

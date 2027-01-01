@@ -81,9 +81,10 @@ class LanSpeedTestServer:
                     if not data:
                         break
             elif hdr.startswith("DN"):
-                # Stream bytes back for requested duration (max 10s)
+                # Stream bytes back for requested duration (max 10s); tolerate comma decimals from older clients
                 parts = hdr.split()
-                dur = min(10.0, max(1.0, float(parts[1]) if len(parts) > 1 else 3.0))
+                raw_dur = parts[1].replace(",", ".") if len(parts) > 1 else "3.0"
+                dur = min(10.0, max(1.0, float(raw_dur)))
                 end = time.perf_counter() + dur
                 while time.perf_counter() < end and not self._stop.is_set():
                     try:

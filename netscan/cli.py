@@ -574,6 +574,7 @@ def run_cli(args: argparse.Namespace) -> int:
         local_mac=active_iface.mac if active_iface else "",
         local_hostname=active_iface.local_hostname if active_iface else "",
         gateway_ip=gw,
+        prefixlen=active_iface.prefixlen if active_iface else 24,
         dns_servers=dns_servers,
         dns_domain=active_iface.dns_domain if active_iface else "",
         mode=args.mode,
@@ -600,22 +601,29 @@ def run_cli(args: argparse.Namespace) -> int:
     if use_diff:
         baseline = storage.get_network_baseline(target, gw)
         if baseline:
-            _, base_hosts = baseline
-            hosts = storage.compute_diff(hosts, base_hosts)
+            base_meta, base_hosts = baseline
+            hosts = storage.compute_diff(
+                hosts,
+                base_hosts,
+                current_mode=args.mode,
+                baseline_mode=str(base_meta.get("scan_mode") or ""),
+            )
             changes_found = any(h.diff_status in ("new", "changed", "offline") for h in hosts)
             if not changes_found:
                 storage.touch_network_scan_time(target, gw)
-        elif not args.quiet:
-            print(f"Note: No existing baseline found for {target}; saving initial baseline.", file=sys.stderr)
-            storage.save_network_baseline(target, gw, hosts)
+        else:
+            if not args.quiet:
+                print(f"Note: No existing baseline found for {target}; saving initial baseline.", file=sys.stderr)
+            if hosts:
+                storage.save_network_baseline(target, gw, hosts, scan_mode=args.mode)
 
     if args.accept_baseline:
         active_hosts = [h for h in hosts if h.diff_status != "offline"]
-        storage.save_network_baseline(target, gw, active_hosts)
+        storage.save_network_baseline(target, gw, active_hosts, scan_mode=args.mode)
         if not args.quiet:
             print(f"Saved trusted baseline for {target} ({len(active_hosts)} hosts).", file=sys.stderr)
 
-    storage.record_ip_history(hosts)
+    storage.record_ip_history(hosts, target_range=target, gateway_ip=gw)
     storage.save_scan_snapshot(
         target_range=target,
         mode=args.mode,

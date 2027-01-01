@@ -124,11 +124,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 def _load_latest_hosts(storage: StorageManager, target_range: str = "") -> list[Any]:
+    nets = storage.list_remembered_networks()
     if target_range:
         rem = storage.get_network_baseline(target_range, "")
         if rem:
             return rem[1]
-    nets = storage.list_remembered_networks()
+        for net in nets:
+            if str(net.get("target_range", "")).strip() == target_range.strip():
+                rem = storage.get_network_baseline(net.get("target_range", ""), net.get("gateway_ip", ""))
+                if rem:
+                    return rem[1]
     if nets:
         rem = storage.get_network_baseline(nets[0].get("target_range", ""), nets[0].get("gateway_ip", ""))
         if rem:
@@ -198,11 +203,12 @@ def handle_mcp_request(req: dict[str, Any], storage: StorageManager | None = Non
                     interface=iface.name if iface else "",
                     local_ip=iface.ip if iface else "",
                     gateway_ip=iface.gateway if iface else "",
+                    prefixlen=iface.prefixlen if iface else 24,
                     dns_servers=list(iface.dns_servers) if iface else [],
                     mode=mode,
                 )
                 hosts = NetworkScanner().run_scan(cfg)
-                st.save_network_baseline(target, cfg.gateway_ip, hosts)
+                st.save_network_baseline(target, cfg.gateway_ip, hosts, scan_mode=mode)
                 payload = {"target": target, "host_count": len(hosts), "hosts": [h.to_dict() for h in hosts]}
             elif name == "check_hidden_cameras":
                 hosts = _load_latest_hosts(st)

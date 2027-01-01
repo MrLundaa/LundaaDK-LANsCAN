@@ -2,6 +2,7 @@ package io.github.mrlundaa.lanscan.engine
 
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Locale
 
 /**
  * Zero-Cloud Local LAN-to-LAN Throughput Benchmark Client (compatible with LANsCAN Desktop/Docker SpeedTest Server on TCP :5209).
@@ -17,6 +18,9 @@ object SpeedTest {
         val downloadMbps: Double = 0.0,
         val error: String = ""
     )
+
+    internal fun formatDownloadCommand(durationSec: Double): String =
+        "DN ${String.format(Locale.US, "%.1f", durationSec.coerceIn(1.0, 10.0))}\n"
 
     fun runLanSpeedTest(serverIp: String, port: Int = DEFAULT_PORT, durationSec: Double = 3.0): SpeedTestResult {
         val durMs = (durationSec.coerceIn(1.0, 10.0) * 1000.0).toLong()
@@ -54,7 +58,7 @@ object SpeedTest {
                 s.connect(InetSocketAddress(serverIp.trim(), port), 3000)
                 s.soTimeout = (durMs + 3000L).toInt()
                 val os = s.getOutputStream()
-                os.write("DN ${"%.1f".format(durationSec)}\n".toByteArray(Charsets.US_ASCII))
+                os.write(formatDownloadCommand(durationSec).toByteArray(Charsets.US_ASCII))
                 os.flush()
                 val ins = s.getInputStream()
                 val buf = ByteArray(65536)

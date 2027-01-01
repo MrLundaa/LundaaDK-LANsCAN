@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.mrlundaa.lanscan"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20010
-        versionName = "2.0.10"
+        versionCode = 20011
+        versionName = "2.0.11"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -39,11 +39,16 @@ android {
     signingConfigs {
         create("release") {
             val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val kAlias = System.getenv("ANDROID_KEY_ALIAS")
+            val kPass = System.getenv("ANDROID_KEY_PASSWORD")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists() &&
+                !ksPass.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPass.isNullOrBlank()
+            ) {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
             }
         }
     }
@@ -102,10 +107,20 @@ dependencies {
 }
 
 tasks.configureEach {
-    if (name.startsWith("sign") && name.endsWith("ReleaseBundle")) {
+    val isReleaseBundleSign = name.startsWith("sign") && name.endsWith("ReleaseBundle")
+    val isReleaseApkPackage = name.startsWith("package") && name.endsWith("Release")
+    if (isReleaseBundleSign || isReleaseApkPackage) {
         doFirst {
-            if (android.signingConfigs.getByName("release").storeFile == null) {
-                throw GradleException("Release bundles require ANDROID_KEYSTORE_PATH and release signing credentials.")
+            val rel = android.signingConfigs.getByName("release")
+            val missing = rel.storeFile == null ||
+                rel.storePassword.isNullOrBlank() ||
+                rel.keyAlias.isNullOrBlank() ||
+                rel.keyPassword.isNullOrBlank()
+            if (missing) {
+                throw GradleException(
+                    "Release APK/AAB builds require ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, " +
+                        "ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD (refusing unsigned or debug-key fallback)."
+                )
             }
         }
     }

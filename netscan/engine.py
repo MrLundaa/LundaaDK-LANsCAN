@@ -424,6 +424,58 @@ class NetworkScanner:
     # ------------------------------------------------------------------
     # Phase 1: Host Discovery (Ping + RTT/TTL + TCP connect + UDP + ARP)
     # ------------------------------------------------------------------
+    def _probe_ip_ot_safe(self, ip: str, local_ip: str, ping_timeout: int) -> tuple[str, bool, str, float | None, int | None]:
+        """Conservative OT-Safe host reachability check: ICMP + small OT TCP allowlist only (no UDP nudges)."""
+        if self.cancelled:
+            return (ip, False, "", None, None)
+        if ip == local_ip:
+            return (ip, True, "local", 0.0, 64)
+
+        try:
+            if IS_WINDOWS:
+                ping_cmd = ["ping", "-n", "1", "-w", str(ping_timeout * 1000), ip]
+            else:
+                ping_cmd = ["ping", "-c", "1", "-W", str(ping_timeout), ip]
+            p = subprocess.run(
+                ping_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                errors="ignore",
+                timeout=ping_timeout + 2.0,
+                **_subproc_kwargs(),
+            )
+            if p.returncode == 0 and ("ttl=" in p.stdout.lower()):
+                rtt = None
+                ttl = None
+                m_rtt = re.search(r"[=<]\s*([\d.]+)\s*ms", p.stdout, re.I)
+                if m_rtt:
+                    rtt = round(float(m_rtt.group(1)), 2)
+                m_ttl = re.search(r"ttl[=]\s*(\d+)", p.stdout, re.I)
+                if m_ttl:
+                    ttl = int(m_ttl.group(1))
+                return (ip, True, "ping", rtt, ttl)
+        except Exception:
+            pass
+
+        refused_codes = {111, 10061}
+        for port in (102, 502, 1883, 4840, 44818):
+            if self.cancelled:
+                return (ip, False, "", None, None)
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.22)
+            t0 = time.monotonic()
+            try:
+                err = s.connect_ex((ip, port))
+                if err == 0 or err in refused_codes:
+                    rtt = round((time.monotonic() - t0) * 1000.0, 2)
+                    return (ip, True, f"tcp:{port}:{'open' if err == 0 else 'refused'}", rtt, None)
+            except Exception:
+                pass
+            finally:
+                s.close()
+        return (ip, False, "", None, None)
+
     def _probe_ip(self, ip: str, local_ip: str, ping_timeout: int) -> tuple[str, bool, str, float | None, int | None]:
         if self.cancelled:
             return (ip, False, "", None, None)
@@ -863,9 +915,13 @@ class NetworkScanner:
         os.close(fd)
         try:
             # Note: omitting --open lets us collect extraports (closed vs filtered) for Firewall Posture!
+            if min_rate <= 100:
+                timing_args = ["-T2", "--max-rate", str(min_rate), "--max-retries", "1"]
+            else:
+                timing_args = ["-T4", "--min-rate", str(min_rate), "--max-retries", "1"]
             cmd = [
-                nmap_bin, "-sT", "-Pn", "-n", "-T4",
-                "--min-rate", str(min_rate), "--max-retries", "1",
+                nmap_bin, "-sT", "-Pn", "-n",
+                *timing_args,
                 "--exclude-ports", "515,9100-9107",
                 "-p", port_spec,
                 "-oX", xml_path,
@@ -942,14 +998,19 @@ class NetworkScanner:
             finally:
                 s.close()
 
-        pairs = [(ip, p) for ip in ips for p in ports]
+        pairs = [(ip, p) for ip in ips for p in ports if p not in RAW_PRINTER_PORTS]
+        batch_size = 256
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(max_workers, 128))) as ex:
-            for ip, port, st in ex.map(check_one, pairs):
-                if st == "skip":
-                    continue
-                states[ip][st] += 1
-                if st == "open":
-                    res[ip].append({"port": port, "service": ""})
+            for offset in range(0, len(pairs), batch_size):
+                if self.cancelled:
+                    break
+                chunk = pairs[offset : offset + batch_size]
+                for ip, port, st in ex.map(check_one, chunk):
+                    if st == "skip":
+                        continue
+                    states[ip][st] += 1
+                    if st == "open":
+                        res[ip].append({"port": port, "service": ""})
         for ip in res:
             res[ip].sort(key=lambda x: x["port"])
         return res, states
@@ -1209,7 +1270,41 @@ class NetworkScanner:
         services: list[ServiceInfo] = []
         has_cockpit_port = False
         klipper_port: int | None = None
-        open_set = {p["port"] for p in ports}
+        open_set = {p["port"] for p in ports if p["port"] not in RAW_PRINTER_PORTS}
+
+        if mode == "ot_safe":
+            host.services = [
+                ServiceInfo(port=p["port"], nmap_svc=p.get("service", ""))
+                for p in ports
+                if p["port"] not in RAW_PRINTER_PORTS
+            ]
+            # Strictly read-only industrial & building OT identity probes only (skip HTTP/TLS/Game/AI/unauth checks)
+            if not self.cancelled and not host.smart_device:
+                if 502 in open_set:
+                    mb = probe_modbus_device_id(host.ip, 502)
+                    if mb:
+                        host.smart_device = mb
+                if not host.smart_device and 4840 in open_set:
+                    opc = probe_opcua_endpoint(host.ip, 4840)
+                    if opc:
+                        host.smart_device = opc
+                if not host.smart_device and 44818 in open_set:
+                    enip = probe_enip_list_identity(host.ip, 44818, timeout=0.8)
+                    if enip:
+                        host.smart_device = enip
+                if not host.smart_device:
+                    bac = probe_bacnet_whois(host.ip, 47808, timeout=0.8)
+                    if bac:
+                        host.smart_device = bac
+            host.firewall_status = "OT-Safe TCP connections checked" if host.services else "No OT-Safe ports responded"
+            self.enrich_host_classification(host, gateway_ip=gateway_ip)
+            evaluate_host_security(
+                host,
+                extra_findings=[],
+                gateway_ip=gateway_ip,
+                known_dns_servers=known_dns_servers,
+            )
+            return
 
         for pinfo in ports:
             if self.cancelled:
@@ -1448,6 +1543,30 @@ class NetworkScanner:
     def enrich_host_classification(host: HostRecord, gateway_ip: str = "") -> None:
         enrich_host_classification(host, gateway_ip=gateway_ip)
 
+    @staticmethod
+    def _should_allow_lan_discovery(config: ScanConfig, target_set: set[str]) -> bool:
+        """Return True only when mode is not OT-Safe and targets cover the local subnet (or enclosing /24 on larger nets)."""
+        if config.mode == "ot_safe" or not config.local_ip:
+            return False
+        pref = max(16, min(32, int(getattr(config, "prefixlen", 24) or 24)))
+        candidates = [f"{config.local_ip}/{pref}"]
+        if pref < 24:
+            candidates.append(f"{config.local_ip}/24")
+        for cidr in candidates:
+            try:
+                net = ipaddress.IPv4Network(cidr, strict=False)
+                if net.num_addresses <= 2:
+                    first_ip = str(net.network_address)
+                    last_ip = str(net.broadcast_address)
+                else:
+                    first_ip = str(net.network_address + 1)
+                    last_ip = str(net.broadcast_address - 1)
+                if first_ip in target_set and last_ip in target_set:
+                    return True
+            except ValueError:
+                continue
+        return False
+
     def _run_large_subnet_sweep(
         self,
         ips: list[str],
@@ -1586,10 +1705,14 @@ class NetworkScanner:
         ips = parse_target_ips(config.target_range)
         if not ips:
             raise ValueError("No valid IP addresses in target range.")
+        if config.mode == "ot_safe" and len(ips) > LARGE_SUBNET_THRESHOLD:
+            raise ValueError("OT-Safe mode is limited to 1,024 target addresses; narrow the target range.")
         target_set = set(ips)
         is_large_subnet = len(ips) > LARGE_SUBNET_THRESHOLD
-        use_priv = bool(config.privileged or config.mode == "aggressive")
+        use_priv = bool(config.privileged or config.mode == "aggressive") and config.mode != "ot_safe"
         priv_data: dict[str, Any] | None = None
+
+        allow_lan_discovery = self._should_allow_lan_discovery(config, target_set)
 
         # ---- Optional Single-Auth Privileged Bundle (ARP + SYN + OS + UDP) ----
         if use_priv and not self.cancelled and not is_large_subnet:
@@ -1644,10 +1767,15 @@ class NetworkScanner:
 
             probe_res = self._run_large_subnet_sweep(ips, config.local_ip, config.gateway_ip, _on_chunk)
         else:
-            emit_progress(12, f"Phase 1/4: Sweeping {len(ips)} IPs (ICMP RTT/TTL + TCP + ARP + IPv6)...")
+            probe_fn = self._probe_ip_ot_safe if config.mode == "ot_safe" else self._probe_ip
+            p_workers = min(16, config.max_workers) if config.mode == "ot_safe" else config.max_workers
+            emit_progress(
+                12,
+                f"Phase 1/4: {'OT-Safe low-impact sweep' if config.mode == 'ot_safe' else 'Sweeping'} {len(ips)} IPs...",
+            )
             completed = 0
-            with concurrent.futures.ThreadPoolExecutor(max_workers=config.max_workers) as ex:
-                futs = {ex.submit(self._probe_ip, ip, config.local_ip, config.ping_timeout_sec): ip for ip in ips}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=p_workers) as ex:
+                futs = {ex.submit(probe_fn, ip, config.local_ip, config.ping_timeout_sec): ip for ip in ips}
                 for fut in concurrent.futures.as_completed(futs):
                     if self.cancelled:
                         break
@@ -1661,13 +1789,13 @@ class NetworkScanner:
         if self.cancelled:
             return []
 
-        time.sleep(0.7)
+        time.sleep(0.3 if config.mode == "ot_safe" else 0.7)
         arp = self._get_arp_table(target_set, config.interface)
         ipv6_by_mac = get_ipv6_neighbors(config.interface)
         priv_arp = (priv_data or {}).get("arp", {})
 
         stale_ips = [ip for ip, a in arp.items() if a.get("mac") and not probe_res.get(ip, (False, "", None, None))[0]]
-        if stale_ips and not self.cancelled:
+        if stale_ips and not self.cancelled and config.mode != "ot_safe":
             with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
                 for ip, alive, how, rtt, ttl in ex.map(lambda x: self._probe_ip(x, config.local_ip, 1), stale_ips):
                     if alive:
@@ -1708,67 +1836,88 @@ class NetworkScanner:
             return sorted(hosts.values(), key=lambda h: int(ipaddress.IPv4Address(h.ip)))
 
         # ---- Phase 2: Multi-Protocol Name & Device Discovery ----
-        emit_progress(38, f"Phase 2/4: Found {len(hosts)} hosts. Running DNS, mDNS, WSDD/ONVIF, SSDP, NetBIOS, Cast, UBNT, MNDP, SNMP...")
-
-        resolvers: list[tuple[str, str | None]] = [("sys", None)]
-        seen_srv: set[str] = set()
-        if config.gateway_ip and config.gateway_ip not in seen_srv:
-            resolvers.append((f"gw_{config.gateway_ip}", config.gateway_ip))
-            seen_srv.add(config.gateway_ip)
-        for srv in config.dns_servers:
-            if srv and srv not in seen_srv:
-                resolvers.append((f"dns_{srv}", srv))
-                seen_srv.add(srv)
-
         host_ips = list(hosts.keys())
-        subnet_bcast = ""
-        try:
-            if "/" in config.target_range:
-                subnet_bcast = str(ipaddress.IPv4Network(config.target_range.strip(), strict=False).broadcast_address)
-            elif config.local_ip:
-                subnet_bcast = str(ipaddress.IPv4Network(f"{config.local_ip}/24", strict=False).broadcast_address)
-        except Exception:
-            pass
-        with concurrent.futures.ThreadPoolExecutor(max_workers=13) as ex:
-            f_mdns = ex.submit(self._discover_mdns, target_set)
-            f_ssdp = ex.submit(self._discover_ssdp, target_set)
-            f_ubnt = ex.submit(self._discover_ubnt, host_ips, subnet_bcast)
-            f_wsdd = ex.submit(discover_wsdd, target_set)
-            f_mndp = ex.submit(discover_mndp, target_set, 2.0, subnet_bcast)
-            f_roomba = ex.submit(discover_roomba, target_set, 1.6, subnet_bcast, host_ips)
-            f_miio = ex.submit(discover_miio, target_set, 1.2, subnet_bcast)
-            f_consoles = ex.submit(discover_gaming_consoles, target_set, 1.4, subnet_bcast, host_ips)
-            f_switches = ex.submit(discover_managed_switches, target_set, 1.2, subnet_bcast)
-            f_iot2 = ex.submit(discover_iot_wave2, target_set, 1.3, subnet_bcast)
-            f_ot = ex.submit(discover_ot_proav, target_set, 1.1, subnet_bcast)
-            f_upnp_fwd = ex.submit(audit_upnp_port_forwards, config.gateway_ip, 1.6)
-            f_lldp_unpriv = ex.submit(discover_lldp_unprivileged)
+        mdns: dict[str, Any] = {}
+        ssdp: dict[str, Any] = {}
+        ubnt: dict[str, Any] = {}
+        wsdd: dict[str, Any] = {}
+        mndp: dict[str, Any] = {}
+        roomba: dict[str, Any] = {}
+        miio: dict[str, Any] = {}
+        consoles: dict[str, Any] = {}
+        switches: dict[str, Any] = {}
+        iot2: dict[str, Any] = {}
+        ot_proav: dict[str, Any] = {}
+        upnp_forwards: list[dict[str, Any]] = []
+        lldp_unpriv: list[dict[str, Any]] = []
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
-                for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
-                    if self.cancelled:
-                        break
-                    h = hosts[ip]
-                    h.ptr = info["ptr"]
-                    h.avahi = info["avahi"]
-                    h.netbios = info["netbios"]
-                    h.cast = info["cast"]
-                    if info.get("snmp"):
-                        h.snmp = info["snmp"]
+        if config.mode == "ot_safe":
+            emit_progress(38, f"Phase 2/4: OT-Safe skips multicast/broadcast and application-layer discovery ({len(hosts)} hosts).")
+        else:
+            emit_progress(
+                38,
+                f"Phase 2/4: Found {len(hosts)} hosts. Running {'full LAN' if allow_lan_discovery else 'targeted per-host'} discovery...",
+            )
+            resolvers: list[tuple[str, str | None]] = [("sys", None)]
+            seen_srv: set[str] = set()
+            if config.gateway_ip and config.gateway_ip not in seen_srv:
+                resolvers.append((f"gw_{config.gateway_ip}", config.gateway_ip))
+                seen_srv.add(config.gateway_ip)
+            for srv in config.dns_servers:
+                if srv and srv not in seen_srv:
+                    resolvers.append((f"dns_{srv}", srv))
+                    seen_srv.add(srv)
 
-            mdns = f_mdns.result()
-            ssdp = f_ssdp.result()
-            ubnt = f_ubnt.result()
-            wsdd = f_wsdd.result()
-            mndp = f_mndp.result()
-            roomba = f_roomba.result()
-            miio = f_miio.result()
-            consoles = f_consoles.result()
-            switches = f_switches.result()
-            iot2 = f_iot2.result()
-            ot_proav = f_ot.result()
-            upnp_forwards = f_upnp_fwd.result()
-            lldp_unpriv = f_lldp_unpriv.result()
+            subnet_bcast = ""
+            try:
+                if "/" in config.target_range:
+                    subnet_bcast = str(ipaddress.IPv4Network(config.target_range.strip(), strict=False).broadcast_address)
+                elif config.local_ip:
+                    subnet_bcast = str(ipaddress.IPv4Network(f"{config.local_ip}/24", strict=False).broadcast_address)
+            except Exception:
+                pass
+            with concurrent.futures.ThreadPoolExecutor(max_workers=13) as ex:
+                if allow_lan_discovery:
+                    f_mdns = ex.submit(self._discover_mdns, target_set)
+                    f_ssdp = ex.submit(self._discover_ssdp, target_set)
+                    f_ubnt = ex.submit(self._discover_ubnt, host_ips, subnet_bcast)
+                    f_wsdd = ex.submit(discover_wsdd, target_set)
+                    f_mndp = ex.submit(discover_mndp, target_set, 2.0, subnet_bcast)
+                    f_roomba = ex.submit(discover_roomba, target_set, 1.6, subnet_bcast, host_ips)
+                    f_miio = ex.submit(discover_miio, target_set, 1.2, subnet_bcast)
+                    f_consoles = ex.submit(discover_gaming_consoles, target_set, 1.4, subnet_bcast, host_ips)
+                    f_switches = ex.submit(discover_managed_switches, target_set, 1.2, subnet_bcast)
+                    f_iot2 = ex.submit(discover_iot_wave2, target_set, 1.3, subnet_bcast)
+                    f_ot = ex.submit(discover_ot_proav, target_set, 1.1, subnet_bcast)
+                    f_upnp_fwd = ex.submit(audit_upnp_port_forwards, config.gateway_ip, 1.6)
+                    f_lldp_unpriv = ex.submit(discover_lldp_unprivileged)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex2:
+                    for ip, info in ex2.map(lambda x: self._resolve_host_names(x, resolvers), host_ips):
+                        if self.cancelled:
+                            break
+                        h = hosts[ip]
+                        h.ptr = info["ptr"]
+                        h.avahi = info["avahi"]
+                        h.netbios = info["netbios"]
+                        h.cast = info["cast"]
+                        if info.get("snmp"):
+                            h.snmp = info["snmp"]
+
+                if allow_lan_discovery:
+                    mdns = f_mdns.result()
+                    ssdp = f_ssdp.result()
+                    ubnt = f_ubnt.result()
+                    wsdd = f_wsdd.result()
+                    mndp = f_mndp.result()
+                    roomba = f_roomba.result()
+                    miio = f_miio.result()
+                    consoles = f_consoles.result()
+                    switches = f_switches.result()
+                    iot2 = f_iot2.result()
+                    ot_proav = f_ot.result()
+                    upnp_forwards = f_upnp_fwd.result()
+                    lldp_unpriv = f_lldp_unpriv.result()
 
         # Attach active UPnP IGD WAN -> LAN port forwards to their target internal hosts!
         for fwd in (upnp_forwards or []):
@@ -1986,12 +2135,13 @@ class NetworkScanner:
                     )
 
         # ---- Phase 4b: SNMP Physical Switch Port Mapping & IPv6 ff02::1/ff02::2 Rogue-RA Audit ----
-        if not self.cancelled:
+        if not self.cancelled and config.mode != "ot_safe":
             emit_progress(95, "Mapping physical switch ports (SNMP Bridge MIB) & IPv6 neighbors (ff02::1 / ff02::2)...")
-            try:
-                map_hosts_to_switch_ports(list(hosts.values()), community="public", timeout=0.55)
-            except Exception:
-                pass
+            if allow_lan_discovery:
+                try:
+                    map_hosts_to_switch_ports(list(hosts.values()), community="public", timeout=0.55)
+                except Exception:
+                    pass
             try:
                 v6_info = discover_ipv6_neighbors(config.interface)
                 v6_by_mac = v6_info.get("by_mac") or {}

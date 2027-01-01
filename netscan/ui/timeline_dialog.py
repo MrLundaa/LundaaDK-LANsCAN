@@ -34,6 +34,7 @@ class TimelineDialog(QDialog):
         self,
         storage: StorageManager,
         target_range: str = "",
+        gateway_ip: str = "",
         on_select_host: Callable[[str], None] | None = None,
         parent=None,
     ) -> None:
@@ -42,6 +43,7 @@ class TimelineDialog(QDialog):
         self.resize(980, 640)
         self._storage = storage
         self._target_range = target_range
+        self._gateway_ip = gateway_ip
         self._on_select = on_select_host
 
         layout = QVBoxLayout(self)
@@ -121,7 +123,7 @@ class TimelineDialog(QDialog):
             self.ev_table.setItem(i, 4, QTableWidgetItem(str(ev.get("detail", ""))))
 
     def _load_uptime(self) -> None:
-        umap = self._storage.get_host_uptime_map(self._target_range)
+        umap = self._storage.get_host_uptime_map(self._target_range, gateway_ip=self._gateway_ip)
         items = sorted(umap.items(), key=lambda kv: (-kv[1], kv[0]))
         self.up_table.setRowCount(len(items))
         for i, (hid, pct) in enumerate(items):

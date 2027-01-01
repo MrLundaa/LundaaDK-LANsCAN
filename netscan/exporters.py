@@ -187,17 +187,19 @@ def _build_topology_svg(hosts: list[HostRecord], gateway_ip: str = "") -> str:
         (h for h in online if h.category == "router_gw"), None
     )
     infra = [h for h in online if h is not gw and h.category in ("switch_ap", "router_gw", "dns_server")]
-    clients = [h for h in online if h is not gw and h not in infra][:36]
+    all_clients = [h for h in online if h is not gw and h not in infra]
+    clients = all_clients[:36]
+    omitted_clients = max(0, len(all_clients) - len(clients))
     cat_cols = DEFAULT_COLORS["categories"]
 
     cols = max(1, min(6, len(clients)))
     rows = (len(clients) + cols - 1) // cols if clients else 0
     width = max(920, max(len(infra), cols) * 165 + 80)
-    height = 310 + rows * 72 + 40
+    height = 310 + rows * 72 + (58 if omitted_clients else 40)
     cx_mid = width / 2.0
 
     parts: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {int(width)} {int(height)}" '
+        f'<svg role="img" aria-label="Logical LAN topology" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {int(width)} {int(height)}" '
         f'style="width:100%;height:auto;background:#0b1120;border-radius:10px;border:1px solid #1e293b;">'
     ]
 
@@ -267,6 +269,11 @@ def _build_topology_svg(hosts: list[HostRecord], gateway_ip: str = "") -> str:
         parts.append(f'<line x1="{px:.1f}" y1="{py + 24:.1f}" x2="{rx:.1f}" y2="{ry - 24:.1f}" stroke="{ecol}" stroke-width="1.2"/>')
         _node(rx, ry, ch)
 
+    if omitted_clients > 0:
+        parts.append(
+            f'<text x="{cx_mid:.1f}" y="{height - 14:.1f}" text-anchor="middle" fill="#94a3b8" '
+            f'font-size="11" font-family="system-ui,sans-serif">{omitted_clients} additional host(s) omitted from SVG map</text>'
+        )
     parts.append("</svg>")
     return "\n".join(parts)
 

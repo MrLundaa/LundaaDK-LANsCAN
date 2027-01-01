@@ -55,7 +55,14 @@ from ..ssh_inspector import (
 )
 from ..storage import StorageManager
 from ..tools import launch_rdp, launch_sftp, launch_smb, launch_vnc, send_desktop_notification, send_wake_on_lan
-from ..watchdog import evaluate_watchdog_alerts, send_webhook_alert
+from ..watchdog import (
+    build_watchdog_snapshot,
+    evaluate_watchdog_alerts,
+    is_host_snoozed,
+    is_in_quiet_hours,
+    send_webhook_alert,
+    validate_remote_http_url,
+)
 from .color_utils import (
     AccentIPDelegate,
     CategoryPillDelegate,
@@ -615,6 +622,7 @@ class MainWindow(QMainWindow):
         self.priv_chk.setFixedHeight(CTRL_H)
         self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP")
         self.priv_chk.setChecked(saved_mode == "aggressive")
+        self.priv_chk.setEnabled(saved_mode != "ot_safe")
         if sys.platform == "win32":
             self.priv_chk.setVisible(False)
         scan_bar.addWidget(self.priv_chk)
@@ -702,8 +710,12 @@ class MainWindow(QMainWindow):
         self.progress_bar.setFixedWidth(220)
         self.progress_bar.setFixedHeight(16)
         self.progress_label = QLabel("")
+        self.host_task_cancel_btn = QPushButton("Stop Task")
+        self.host_task_cancel_btn.setVisible(False)
+        self.host_task_cancel_btn.clicked.connect(self._cancel_host_task)
         pf_lay.addWidget(self.progress_bar)
         pf_lay.addWidget(self.progress_label, 1)
+        pf_lay.addWidget(self.host_task_cancel_btn)
         root.addWidget(self.progress_frame)
 
         # ---- Main Workspace Tabs: Hosts | Health & Security Dashboard ----
@@ -950,6 +962,12 @@ class MainWindow(QMainWindow):
         mode = self.mode_combo.currentData()
         if mode == "aggressive":
             self.priv_chk.setChecked(True)
+            self.priv_chk.setEnabled(True)
+        elif mode == "ot_safe":
+            self.priv_chk.setChecked(False)
+            self.priv_chk.setEnabled(False)
+        else:
+            self.priv_chk.setEnabled(True)
 
     def _load_initial_snapshot(self) -> None:
         info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
@@ -1111,13 +1129,18 @@ class MainWindow(QMainWindow):
             local_mac=info.mac if info else "",
             local_hostname=info.local_hostname if info else "",
             gateway_ip=info.gateway if info else "",
+            prefixlen=info.prefixlen if info else 24,
             dns_servers=list(info.dns_servers) if info else [],
             dns_domain=info.dns_domain if info else "",
             mode=mode,
-            privileged=self.priv_chk.isChecked(),
+            privileged=(self.priv_chk.isChecked() and mode != "ot_safe"),
         )
+        self._active_scan_mode = mode
+        self._active_scan_target = target
+        self._set_scan_inputs_enabled(False)
 
         self.progress_frame.setVisible(True)
+        self.host_task_cancel_btn.setVisible(False)
         self.progress_bar.setValue(2)
         self.progress_label.setText("Starting network scan...")
         self.scan_btn.setText("Stop Scan")
@@ -1134,7 +1157,15 @@ class MainWindow(QMainWindow):
         self._scan_worker.error.connect(self._on_scan_error)
         self._scan_worker.start()
 
+    def _set_scan_inputs_enabled(self, enabled: bool) -> None:
+        self.target_edit.setEnabled(enabled)
+        self.iface_combo.setEnabled(enabled)
+        self.mode_combo.setEnabled(enabled)
+        self.profiles_btn.setEnabled(enabled)
+        self.priv_chk.setEnabled(enabled and self.mode_combo.currentData() != "ot_safe")
+
     def _reset_scan_button(self) -> None:
+        self._set_scan_inputs_enabled(True)
         self.scan_btn.setText("Scan Network")
         self.scan_btn.setStyleSheet(
             "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
@@ -1149,7 +1180,15 @@ class MainWindow(QMainWindow):
     def _on_scan_hosts_intermediate(self, hosts: list[HostRecord]) -> None:
         self.storage.apply_annotations(hosts)
         if self.baseline_hosts:
-            hosts = self.storage.compute_diff(hosts, self.baseline_hosts)
+            base_mode = str((self._active_network_meta or {}).get("scan_mode") or "")
+            hosts = self.storage.compute_diff(
+                hosts,
+                self.baseline_hosts,
+                include_offline=False,
+                current_mode=getattr(self, "_active_scan_mode", ""),
+                baseline_mode=base_mode,
+                compare_ports=False,
+            )
         selected_ip = self._selected_host_ip()
         self.hosts = hosts
         self.table_model.set_hosts(self.hosts)
@@ -1166,7 +1205,9 @@ class MainWindow(QMainWindow):
         self.storage.apply_annotations(hosts)
         info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
         dns_srvs = info.dns_servers if info else []
-        target = self.target_edit.text().strip()
+        target = getattr(self, "_active_scan_target", "") or self.target_edit.text().strip()
+        scan_mode = getattr(self, "_active_scan_mode", "") or str(self.mode_combo.currentData() or "full")
+        self._last_scan_target_range = target
         gw = info.gateway if info else ""
         suppressed = self.storage.get_suppressed_finding_keys()
         if suppressed:
@@ -1180,38 +1221,46 @@ class MainWindow(QMainWindow):
                 )
 
         prev_baseline = self.baseline_hosts
+        base_mode = str((self._active_network_meta or {}).get("scan_mode") or "")
         snap_id = self.storage.save_scan_snapshot(
             target_range=target,
-            mode=self.mode_combo.currentData(),
+            mode=scan_mode,
             duration_sec=duration,
             hosts=hosts,
             dns_servers=dns_srvs,
         )
 
         if prev_baseline:
-            hosts = self.storage.compute_diff(hosts, prev_baseline)
-            self.storage.record_timeline_events(target, hosts, prev_baseline)
+            hosts = self.storage.compute_diff(
+                hosts,
+                prev_baseline,
+                include_offline=True,
+                current_mode=scan_mode,
+                baseline_mode=base_mode,
+            )
+            self.storage.record_timeline_events(target, hosts, prev_baseline, gateway_ip=gw)
             has_changes = any(h.diff_status in ("new", "changed", "offline") for h in hosts)
             if not has_changes:
                 self.storage.touch_network_scan_time(target, gw)
                 self._last_alert_fingerprint = ""
             elif self._watch_interval_min > 0:
-                self._notify_watch_changes(target, hosts)
-        else:
+                self._notify_watch_changes(target, hosts, gateway_ip=gw)
+        elif hosts:
             # First time scanning this network -> remember it as the baseline automatically!
-            self._active_network_meta = self.storage.save_network_baseline(target, gw, hosts)
+            self._active_network_meta = self.storage.save_network_baseline(target, gw, hosts, scan_mode=scan_mode)
             self.baseline_hosts = list(hosts)
             self.baseline_id = self._active_network_meta.get("id") or snap_id
 
-        self.storage.record_uptime_sample(target, hosts)
-        for cf in self.storage.record_ip_history(hosts):
+        self.storage.record_uptime_sample(target, hosts, gateway_ip=gw)
+        net_id = self.storage.make_network_id(target, gw) or target
+        for cf in self.storage.record_ip_history(hosts, target_range=target, gateway_ip=gw):
             self.storage.append_custom_timeline_event(
                 event_type="IP_CONFLICT",
                 severity="critical",
                 ip=cf["ip"],
                 name=cf["ip"],
                 detail=cf["detail"],
-                network=target,
+                network=net_id,
             )
 
         selected_ip = self._selected_host_ip()
@@ -1227,11 +1276,21 @@ class MainWindow(QMainWindow):
         self.progress_frame.setVisible(False)
         QMessageBox.critical(self, "Scan Error", f"Scan failed:\n{err}")
 
+    def _cancel_host_task(self) -> None:
+        if self._deep_worker and self._deep_worker.isRunning():
+            self._deep_worker.cancel()
+            self.progress_label.setText("Stopping deep scan...")
+        if self._audit_worker and self._audit_worker.isRunning():
+            self._audit_worker.cancel()
+            self.progress_label.setText("Stopping security audit...")
+
     def _start_deep_scan(self, host: HostRecord) -> None:
         if (self._deep_worker and self._deep_worker.isRunning()) or (self._audit_worker and self._audit_worker.isRunning()):
             QMessageBox.information(self, "Busy", "A host task is already running.")
             return
         self.progress_frame.setVisible(True)
+        self.host_task_cancel_btn.setVisible(True)
+        self.host_task_cancel_btn.setText("Stop Deep Scan")
         self.progress_bar.setValue(5)
         self.progress_label.setText(f"Starting deep scan on {host.ip}...")
         self.detail_panel.set_busy(deep_busy=True)
@@ -1247,6 +1306,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Busy", "A host task is already running.")
             return
         self.progress_frame.setVisible(True)
+        self.host_task_cancel_btn.setVisible(True)
+        self.host_task_cancel_btn.setText("Stop Audit")
         self.progress_bar.setValue(5)
         self.progress_label.setText(f"Starting NSE Security & Vulnerability Audit on {host.ip}...")
         self.detail_panel.set_busy(audit_busy=True)
@@ -1258,9 +1319,11 @@ class MainWindow(QMainWindow):
         self._audit_worker.start()
 
     def _on_single_host_done(self, updated: HostRecord, cancelled: bool) -> None:
+        self.host_task_cancel_btn.setVisible(False)
         self.progress_frame.setVisible(False)
         self.detail_panel.set_busy(False, False)
         if cancelled:
+            self.status_left.setText("Host task cancelled.")
             return
         self.storage.apply_annotations([updated])
         for i, h in enumerate(self.hosts):
@@ -1278,6 +1341,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_single_host_error(self, err: str) -> None:
+        self.host_task_cancel_btn.setVisible(False)
         self.progress_frame.setVisible(False)
         self.detail_panel.set_busy(False, False)
         QMessageBox.warning(self, "Host Task Error", err)
@@ -1458,7 +1522,8 @@ class MainWindow(QMainWindow):
         for h in active_hosts:
             h.diff_status = "online"
             h.diff_details = ""
-        self._active_network_meta = self.storage.save_network_baseline(target, gw, active_hosts)
+        cur_mode = getattr(self, "_active_scan_mode", "") or str(self.mode_combo.currentData() or "full")
+        self._active_network_meta = self.storage.save_network_baseline(target, gw, active_hosts, scan_mode=cur_mode)
         self.baseline_hosts = list(active_hosts)
         self.baseline_id = self._active_network_meta.get("id")
         self.hosts = active_hosts
@@ -2013,50 +2078,75 @@ class MainWindow(QMainWindow):
         if self.target_edit.text().strip():
             self._on_scan_clicked()
 
-    def _notify_watch_changes(self, target: str, hosts: list[HostRecord]) -> None:
+    def _notify_watch_changes(self, target: str, hosts: list[HostRecord], gateway_ip: str = "") -> None:
+        mcfg = self.storage.get_maintenance_config()
+        in_quiet = bool(mcfg.get("quiet_enabled")) and is_in_quiet_hours(
+            str(mcfg.get("quiet_start") or ""),
+            str(mcfg.get("quiet_end") or ""),
+        )
+        if in_quiet:
+            return
+
+        snoozed = mcfg.get("snoozed_hosts")
+        prev_snap = self.storage.get_watchdog_snapshot(target, gateway_ip)
+        seen_hosts = {str(x).lower() for x in (prev_snap or {}).get("hosts", []) if x}
+        wd_alerts = evaluate_watchdog_alerts(
+            hosts,
+            self.baseline_hosts,
+            snoozed_hosts=snoozed,
+            quiet_enabled=False,
+            previous_snapshot=prev_snap,
+            report_new_hosts=bool(self.baseline_hosts),
+        )
+
+        unsnoozed = [h for h in hosts if not is_host_snoozed(h.ip, h.mac, snoozed)]
+        new_hosts = [
+            h for h in unsnoozed
+            if h.diff_status == "new" and (h.mac or h.ip).strip().lower() not in seen_hosts
+        ]
+        chg_hosts = [h for h in unsnoozed if h.diff_status == "changed"]
+        off_hosts = [h for h in unsnoozed if h.diff_status == "offline"]
+
         changed_rows = [
             f"{h.ip}:{h.diff_status}:{h.diff_details}"
-            for h in hosts
-            if h.diff_status in ("new", "changed", "offline")
-        ]
-        fp = "|".join(sorted(changed_rows))
-        if not fp or fp == self._last_alert_fingerprint:
-            return
-        self._last_alert_fingerprint = fp
-
-        new_hosts = [h for h in hosts if h.diff_status == "new"]
-        chg_hosts = [h for h in hosts if h.diff_status == "changed"]
-        off_hosts = [h for h in hosts if h.diff_status == "offline"]
-        parts = []
-        if new_hosts:
-            parts.append(f"{len(new_hosts)} NEW ({', '.join(h.ip for h in new_hosts[:3])})")
-        if chg_hosts:
-            parts.append(f"{len(chg_hosts)} CHANGED")
-        if off_hosts:
-            parts.append(f"{len(off_hosts)} OFFLINE")
+            for h in (new_hosts + chg_hosts + off_hosts)
+        ] + [f"alert:{a['severity']}:{a['title']}" for a in wd_alerts]
+        fp = "|".join(sorted(set(changed_rows)))
         title = f"LANsCAN Watch Alert — {target}"
-        body = " · ".join(parts)
-        notified = False
-        if self._tray_icon and self._tray_icon.supportsMessages():
-            try:
-                self._tray_icon.show()
-                self._tray_icon.showMessage(title, body, QSystemTrayIcon.MessageIcon.Warning, 8000)
-                notified = True
-            except Exception:
-                notified = False
-        if not notified:
-            send_desktop_notification(title, body)
+
+        if fp and fp != self._last_alert_fingerprint:
+            self._last_alert_fingerprint = fp
+            parts = []
+            if new_hosts:
+                parts.append(f"{len(new_hosts)} NEW ({', '.join(h.ip for h in new_hosts[:3])})")
+            if chg_hosts:
+                parts.append(f"{len(chg_hosts)} CHANGED")
+            if off_hosts:
+                parts.append(f"{len(off_hosts)} OFFLINE")
+            if not parts and wd_alerts:
+                parts.append(f"{len(wd_alerts)} security alert(s)")
+            body = " · ".join(parts)
+            notified = False
+            if self._tray_icon and self._tray_icon.supportsMessages():
+                try:
+                    self._tray_icon.show()
+                    self._tray_icon.showMessage(title, body, QSystemTrayIcon.MessageIcon.Warning, 8000)
+                    notified = True
+                except Exception:
+                    notified = False
+            if not notified:
+                send_desktop_notification(title, body)
 
         wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
-        if wh_url:
-            wd_alerts = evaluate_watchdog_alerts(hosts, self.baseline_hosts)
-            lines = [f"• {a['title']} ({a['detail']})" for a in wd_alerts[:12]] or [body]
+        if wh_url and wd_alerts:
+            lines = [f"• {a['title']} ({a['detail']})" for a in wd_alerts[:12]]
             sev = "critical" if any(a["severity"] == "critical" for a in wd_alerts) else "high"
             threading.Thread(
                 target=send_webhook_alert,
                 args=(wh_url, title, lines, sev),
                 daemon=True,
             ).start()
+        self.storage.save_watchdog_snapshot(target, gateway_ip, build_watchdog_snapshot(hosts))
 
     def _on_open_topology(self) -> None:
         if not self.hosts:
@@ -2077,6 +2167,8 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _on_open_ipam(self) -> None:
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
         cat_colors = self.storage.get_colors().get("categories", {})
         dlg = IpamDialog(
             hosts=self.hosts,
@@ -2084,6 +2176,8 @@ class MainWindow(QMainWindow):
             category_colors=cat_colors,
             on_select_host=lambda ip: self._reselect_ip(ip),
             storage=self.storage,
+            gateway_ip=gw,
+            last_scan_target_range=getattr(self, "_last_scan_target_range", ""),
             parent=self,
         )
         dlg.exec()
@@ -2117,9 +2211,12 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _on_open_timeline(self) -> None:
+        info: NetworkInterfaceInfo | None = self.iface_combo.currentData()
+        gw = info.gateway if info else ""
         dlg = TimelineDialog(
             storage=self.storage,
             target_range=self.target_edit.text().strip(),
+            gateway_ip=gw,
             on_select_host=lambda ip: self._reselect_ip(ip),
             parent=self,
         )
@@ -2400,6 +2497,11 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         clean_url = url.strip()
+        if clean_url:
+            url_err = validate_remote_http_url(clean_url, label="Webhook URL")
+            if url_err:
+                QMessageBox.warning(self, "Invalid Webhook URL", url_err)
+                return
         self.storage.set_watchdog_config(cfg.get("interval_min", 0), clean_url, cfg.get("desktop_notify", True))
         if clean_url:
             res = QMessageBox.question(

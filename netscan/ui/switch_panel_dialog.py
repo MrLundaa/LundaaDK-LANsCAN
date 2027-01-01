@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 from PySide6.QtCore import QThread, Signal
@@ -42,21 +43,33 @@ class _SwitchQueryWorker(QThread):
         self._kwargs = kwargs
 
     def run(self) -> None:
-        res = query_switch_front_panel(**self._kwargs)
-        hw_kwargs = {k: v for k, v in self._kwargs.items() if k != "hosts"}
-        res["hardware"] = query_switch_hardware_health(**hw_kwargs)
+        try:
+            res = query_switch_front_panel(**self._kwargs)
+            if not res.get("error"):
+                hw_kwargs = {k: v for k, v in self._kwargs.items() if k != "hosts"}
+                res["hardware"] = query_switch_hardware_health(**hw_kwargs)
+        except Exception as exc:
+            res = {
+                "switch_ip": str(self._kwargs.get("switch_ip") or ""),
+                "ports": [],
+                "summary": str(exc),
+                "error": str(exc),
+            }
         self.done.emit(res)
 
 
 class _OidWalkWorker(QThread):
-    done = Signal(list)
+    done = Signal(list, str)
 
     def __init__(self, kwargs: dict[str, Any]) -> None:
         super().__init__()
         self._kwargs = kwargs
 
     def run(self) -> None:
-        self.done.emit(explore_snmp_oid(**self._kwargs))
+        try:
+            self.done.emit(explore_snmp_oid(**self._kwargs), "")
+        except Exception as exc:
+            self.done.emit([], str(exc))
 
 
 class SwitchPanelDialog(QDialog):
@@ -101,8 +114,9 @@ class SwitchPanelDialog(QDialog):
         self.ver_combo.currentIndexChanged.connect(self._on_ver_changed)
         row1.addWidget(self.ver_combo)
 
-        self.comm_edit = QLineEdit("public")
-        self.comm_edit.setPlaceholderText("Community (v2c)")
+        self.comm_edit = QLineEdit()
+        self.comm_edit.setPlaceholderText("Community (v2c, avoid public)")
+        self.comm_edit.setEchoMode(QLineEdit.Password)
         row1.addWidget(self.comm_edit, 1)
 
         self.v3_user = QLineEdit()
@@ -256,18 +270,33 @@ class SwitchPanelDialog(QDialog):
         data = self.sw_combo.itemData(idx) if idx >= 0 and self.sw_combo.currentText() == self.sw_combo.itemText(idx) else None
         return str(data or self.sw_combo.currentText()).split()[0].strip()
 
+    def _validate_credentials(self) -> str:
+        is_v3 = self.ver_combo.currentData() == "3"
+        if is_v3:
+            if not self.v3_user.text().strip():
+                return "Enter an SNMPv3 username (refusing to fall back to SNMPv2c)."
+            if self.v3_priv.text() and not self.v3_pass.text():
+                return "SNMPv3 privacy requires an authentication password."
+        elif not self.comm_edit.text().strip():
+            return "Enter the SNMPv2c community string."
+        return ""
+
     def _run_query(self) -> None:
         sw_ip = self._current_switch_ip()
         if not sw_ip:
             return
+        cred_err = self._validate_credentials()
+        if cred_err:
+            self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{html.escape(cred_err)}</span>")
+            return
         self.query_btn.setEnabled(False)
         self.query_btn.setText("Querying...")
-        self.summary_lbl.setText(f"Querying {sw_ip} via SNMP{self.ver_combo.currentData()}...")
+        self.summary_lbl.setText(f"Querying {html.escape(sw_ip)} via SNMP{html.escape(str(self.ver_combo.currentData() or ''))}...")
         kwargs = {
             "switch_ip": sw_ip,
             "hosts": self._hosts,
             "snmp_version": str(self.ver_combo.currentData() or "2c"),
-            "community": self.comm_edit.text().strip() or "public",
+            "community": self.comm_edit.text().strip(),
             "v3_user": self.v3_user.text().strip(),
             "v3_auth_pass": self.v3_pass.text(),
             "v3_auth_proto": self.v3_proto.currentText(),
@@ -282,13 +311,17 @@ class SwitchPanelDialog(QDialog):
         root_oid = self.oid_edit.text().strip()
         if not sw_ip or not root_oid:
             return
+        cred_err = self._validate_credentials()
+        if cred_err:
+            self.hw_summary_lbl.setText(f"<span style='color:#f59e0b;'>{html.escape(cred_err)}</span>")
+            return
         self.oid_walk_btn.setEnabled(False)
         self.oid_walk_btn.setText("Walking...")
         kwargs = {
             "ip": sw_ip,
             "root_oid": root_oid,
             "snmp_version": str(self.ver_combo.currentData() or "2c"),
-            "community": self.comm_edit.text().strip() or "public",
+            "community": self.comm_edit.text().strip(),
             "v3_user": self.v3_user.text().strip(),
             "v3_auth_pass": self.v3_pass.text(),
             "v3_auth_proto": self.v3_proto.currentText(),
@@ -298,9 +331,11 @@ class SwitchPanelDialog(QDialog):
         self._oid_worker.done.connect(self._on_oid_done)
         self._oid_worker.start()
 
-    def _on_oid_done(self, rows: list[dict[str, str]]) -> None:
+    def _on_oid_done(self, rows: list[dict[str, str]], error: str = "") -> None:
         self.oid_walk_btn.setEnabled(True)
         self.oid_walk_btn.setText("Walk OID Subtree")
+        if error:
+            self.hw_summary_lbl.setText(f"<span style='color:#f59e0b;'>SNMP Walk Error: {html.escape(str(error))}</span>")
         self.oid_table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             self.oid_table.setItem(i, 0, QTableWidgetItem(str(r.get("oid", ""))))
@@ -312,9 +347,9 @@ class SwitchPanelDialog(QDialog):
         self.query_btn.setText("Query Switch")
         ports = res.get("ports") or []
         if res.get("error"):
-            self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{res.get('summary', res['error'])}</span>")
+            self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{html.escape(str(res.get('summary', res['error'])))}</span>")
         else:
-            self.summary_lbl.setText(f"<b>{res['switch_ip']}</b> &nbsp;|&nbsp; {res.get('summary', '')}")
+            self.summary_lbl.setText(f"<b>{html.escape(str(res['switch_ip']))}</b> &nbsp;|&nbsp; {html.escape(str(res.get('summary', '')))}")
             if ports:
                 self.guide_btn.setChecked(False)
 

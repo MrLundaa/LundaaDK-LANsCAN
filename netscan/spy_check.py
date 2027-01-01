@@ -264,19 +264,24 @@ def analyze_hidden_cameras(
         if 554 in ports or 8554 in ports or 10554 in ports:
             matched = sorted(ports & {554, 8554, 10554})
             reasons.append(f"RTSP video streaming port open ({', '.join(str(p) for p in matched)})")
-            level = "high"
+            if level == "clean":
+                level = "medium"
         if 34567 in ports:
             reasons.append("Xiongmai / DVR / hidden-cam protocol port :34567 open")
-            level = "high"
+            if level == "clean":
+                level = "medium"
         if 37777 in ports:
             reasons.append("Dahua / OEM IP camera control port :37777 open")
-            level = "high"
+            if level == "clean":
+                level = "medium"
         if 8899 in ports and not is_gw:
             reasons.append("ONVIF / IP camera management port :8899 open")
-            level = "high"
+            if level == "clean":
+                level = "medium"
         if 1935 in ports and not is_self:
             reasons.append("RTMP live video streaming port :1935 open")
-            level = "high"
+            if level == "clean":
+                level = "medium"
         if any(v in blob for v in CAMERA_VENDORS_HIGH) and not is_self:
             reasons.append(f"Known camera vendor/signature ({h.vendor or h.display_name()})")
             level = "high"
@@ -332,7 +337,7 @@ def analyze_hidden_cameras(
         verdict = "REVIEW RECOMMENDED"
         verdict_color = "#f59e0b"
         summary = (
-            f"No confirmed RTSP/ONVIF cameras found, but {len(medium_items)} IoT-chip or unidentified device(s) "
+            f"No confirmed RTSP/ONVIF cameras found, but {len(medium_items)} unconfirmed service or IoT device(s) "
             "should be verified physically (smart plugs, hubs, or cloud-only cameras)."
         )
     else:

@@ -42,7 +42,14 @@ from .service_monitor import CriticalServiceMonitor
 from .storage import StorageManager
 from .trap_syslog import SyslogAndTrapReceiver
 from .wan_diagnostics import IspOutageMonitor
-from .watchdog import evaluate_watchdog_alerts, is_in_quiet_hours, send_webhook_alert
+from .watchdog import (
+    _NoRedirectHandler,
+    build_watchdog_snapshot,
+    evaluate_watchdog_alerts,
+    is_in_quiet_hours,
+    send_webhook_alert,
+    validate_remote_http_url,
+)
 
 
 def push_sync_snapshot(
@@ -60,6 +67,11 @@ def push_sync_snapshot(
         return False, "Empty hub URL"
     if not base.startswith(("http://", "https://")):
         base = "http://" + base
+    err = validate_remote_http_url(base, label="Hub URL")
+    if err:
+        return False, err
+    if any(ch in (auth_token or "") for ch in ("\r", "\n")):
+        return False, "Bearer token contains invalid line breaks."
     grade, _, _ = compute_security_grade(hosts)
     body = json.dumps({
         "site_name": site_name or target or "remote-node",
@@ -73,7 +85,8 @@ def push_sync_snapshot(
         headers["Authorization"] = f"Bearer {auth_token.strip()}"
     req = urllib.request.Request(f"{base}/api/nodes/sync", data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        with opener.open(req, timeout=timeout) as resp:
             return (200 <= resp.status < 300), f"HTTP {resp.status}"
     except Exception as e:
         return False, str(e)
@@ -292,6 +305,7 @@ class WebAgentState:
                 local_mac=iface.mac if iface else "",
                 local_hostname=iface.local_hostname if iface else "",
                 gateway_ip=gw,
+                prefixlen=iface.prefixlen if iface else 24,
                 dns_servers=list(iface.dns_servers) if iface else [],
                 dns_domain=iface.dns_domain if iface else "",
                 mode=self.mode,
@@ -303,17 +317,25 @@ class WebAgentState:
 
             self.storage.apply_annotations(results)
             rem = self.storage.get_network_baseline(target, gw)
+            base_meta = rem[0] if rem else {}
             baseline = rem[1] if rem else []
+            base_mode = str(base_meta.get("scan_mode") or "")
             if baseline:
-                results = self.storage.compute_diff(results, baseline, include_offline=True)
-                self.storage.record_timeline_events(target, results, baseline)
+                results = self.storage.compute_diff(
+                    results,
+                    baseline,
+                    include_offline=True,
+                    current_mode=self.mode,
+                    baseline_mode=base_mode,
+                )
+                self.storage.record_timeline_events(target, results, baseline, gateway_ip=gw)
                 self.storage.touch_network_scan_time(target, gw)
-            else:
-                self.storage.save_network_baseline(target, gw, results)
-                self.storage.record_timeline_events(target, results, [])
+            elif results:
+                self.storage.save_network_baseline(target, gw, results, scan_mode=self.mode)
+                self.storage.record_timeline_events(target, results, [], gateway_ip=gw)
 
-            self.storage.record_uptime_sample(target, results)
-            ip_conflicts = self.storage.record_ip_history(results)
+            self.storage.record_uptime_sample(target, results, gateway_ip=gw)
+            ip_conflicts = self.storage.record_ip_history(results, target_range=target, gateway_ip=gw)
             for cf in ip_conflicts:
                 self.storage.append_custom_timeline_event(
                     event_type="IP_CONFLICT",
@@ -321,25 +343,31 @@ class WebAgentState:
                     ip=cf["ip"],
                     name=cf["ip"],
                     detail=cf["detail"],
-                    network=target,
+                    network=self.storage.make_network_id(target, gw) or target,
                 )
             self.storage.save_scan_snapshot(target, self.mode, dur, results, cfg.dns_servers)
 
             wh_url = self.storage.get_watchdog_config().get("webhook_url", "")
-            if wh_url and baseline:
-                mcfg = self.storage.get_maintenance_config()
-                alerts = evaluate_watchdog_alerts(
-                    results,
-                    baseline,
-                    snoozed_hosts=mcfg.get("snoozed_hosts"),
-                    quiet_start=str(mcfg.get("quiet_start") or ""),
-                    quiet_end=str(mcfg.get("quiet_end") or ""),
-                    quiet_enabled=bool(mcfg.get("quiet_enabled")),
-                )
-                if alerts:
-                    lines = [f"• {a['title']} ({a['detail']})" for a in alerts[:12]]
-                    sev = "critical" if any(a["severity"] == "critical" for a in alerts) else "high"
-                    send_webhook_alert(wh_url, f"LANsCAN Agent Alert — {target}", lines, sev)
+            mcfg = self.storage.get_maintenance_config()
+            in_quiet = bool(mcfg.get("quiet_enabled")) and is_in_quiet_hours(
+                str(mcfg.get("quiet_start") or ""),
+                str(mcfg.get("quiet_end") or ""),
+            )
+            prev_snap = self.storage.get_watchdog_snapshot(target, gw)
+            alerts = evaluate_watchdog_alerts(
+                results,
+                baseline,
+                snoozed_hosts=mcfg.get("snoozed_hosts"),
+                quiet_enabled=False,
+                previous_snapshot=prev_snap,
+                report_new_hosts=bool(baseline),
+            )
+            if wh_url and alerts and not in_quiet:
+                lines = [f"• {a['title']} ({a['detail']})" for a in alerts[:12]]
+                sev = "critical" if any(a["severity"] == "critical" for a in alerts) else "high"
+                send_webhook_alert(wh_url, f"LANsCAN Agent Alert — {target}", lines, sev)
+            if not in_quiet or not alerts:
+                self.storage.save_watchdog_snapshot(target, gw, build_watchdog_snapshot(results))
 
             with self.lock:
                 self.hosts = results
@@ -454,7 +482,7 @@ def build_web_dashboard_html(state: WebAgentState) -> str:
     grade, gcol, gdesc = compute_security_grade(hosts)
     health = analyze_network_health(hosts)
     events = state.storage.get_timeline_events(limit=40)
-    uptimes = state.storage.get_host_uptime_map(target)
+    uptimes = state.storage.get_host_uptime_map(target, gateway_ip=gw)
     topo_svg = _build_topology_svg(hosts, gateway_ip=gw)
 
     host_rows = []
@@ -742,10 +770,11 @@ def create_web_server(
                 with state.lock:
                     hosts = list(state.hosts)
                     tgt = state.resolved_target
+                    gw = state.gateway_ip
                 prom_text = render_prometheus_metrics(
                     hosts=hosts,
                     target_range=tgt,
-                    uptimes=state.storage.get_host_uptime_map(tgt),
+                    uptimes=state.storage.get_host_uptime_map(tgt, gateway_ip=gw),
                     passive_status=state.passive_sensor.status_dict() if state.passive_sensor else None,
                     isp_status=state.isp_monitor.status_dict() if state.isp_monitor else None,
                     remote_sites=state.storage.list_remote_sites(),
@@ -773,9 +802,23 @@ def create_web_server(
             elif path == "/api/ip-history":
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 ip_q = (qs.get("ip") or [""])[0].strip()
-                self._send_json({"ip": ip_q or "all", "history": state.storage.get_ip_history(ip_q)})
+                with state.lock:
+                    tgt = state.resolved_target
+                    gw = state.gateway_ip
+                    scanned = bool(state.last_scan_at)
+                hist = state.storage.get_ip_history(ip_q, target_range=tgt, gateway_ip=gw)
+                if not hist and not scanned:
+                    hist = state.storage.get_ip_history(ip_q)
+                self._send_json({"ip": ip_q or "all", "history": hist})
             elif path == "/api/ip-conflicts":
-                self._send_json(state.storage.detect_ip_conflicts(24))
+                with state.lock:
+                    tgt = state.resolved_target
+                    gw = state.gateway_ip
+                    scanned = bool(state.last_scan_at)
+                confs = state.storage.detect_ip_conflicts(24, target_range=tgt, gateway_ip=gw)
+                if not confs and not scanned:
+                    confs = state.storage.detect_ip_conflicts(24)
+                self._send_json(confs)
             elif path == "/manifest.json":
                 self._send_json({
                     "name": f"{__app_name__} 24/7 Hub",

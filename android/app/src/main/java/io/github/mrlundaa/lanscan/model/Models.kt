@@ -66,7 +66,8 @@ data class RememberedNetwork(
     val gatewayIp: String = "",
     val lastUpdated: String = "",
     val scanCount: Int = 1,
-    val hosts: List<BaselineHost> = emptyList()
+    val hosts: List<BaselineHost> = emptyList(),
+    val scanMode: String = ""
 )
 
 enum class DiscoveryTag(val key: String, val shortLabel: String, val fullLabel: String) {

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ..dhcp_monitor import fetch_dhcp_pool_status
 from ..models import DEFAULT_COLORS, HostRecord
+from ..network_env import parse_target_ips
 from ..storage import StorageManager
 from .workers import cleanup_qthread as _cleanup_qthread
 
@@ -50,6 +51,8 @@ class IpamDialog(QDialog):
         category_colors: dict[str, str] | None = None,
         on_select_host: Callable[[str], None] | None = None,
         storage: StorageManager | None = None,
+        gateway_ip: str = "",
+        last_scan_target_range: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -59,11 +62,20 @@ class IpamDialog(QDialog):
         self._cat_colors = category_colors or DEFAULT_COLORS["categories"]
         self._on_select = on_select_host
         self._storage = storage
+        self._target_range = (last_scan_target_range or target_range or "").strip()
+        self._gateway_ip = (gateway_ip or "").strip()
+        try:
+            self._scanned_ips: set[str] = set(parse_target_ips(last_scan_target_range or target_range)) if (last_scan_target_range or target_range).strip() else set()
+        except Exception:
+            self._scanned_ips = set()
         self._by_ip: dict[str, HostRecord] = {h.ip: h for h in self._hosts}
         self._dhcp_leases: dict[str, dict[str, str]] = {}
         self._dhcp_worker: _DhcpWorker | None = None
         self._conflicts: dict[str, dict] = {
-            c["ip"]: c for c in (self._storage.detect_ip_conflicts(24) if self._storage else [])
+            c["ip"]: c for c in (
+                self._storage.detect_ip_conflicts(24, target_range=self._target_range, gateway_ip=self._gateway_ip)
+                if self._storage else []
+            )
         }
 
         # Discover all /24 prefixes present across hosts and target_range
@@ -100,7 +112,7 @@ class IpamDialog(QDialog):
         top.addWidget(self.prefix_combo)
 
         top.addSpacing(14)
-        top.addWidget(QLabel("Suggest free IP starting at:"))
+        top.addWidget(QLabel("Suggest candidate IP starting at:"))
         self.offset_spin = QSpinBox()
         self.offset_spin.setRange(1, 254)
         self.offset_spin.setValue(10)
@@ -112,7 +124,7 @@ class IpamDialog(QDialog):
         self.suggest_lbl.setStyleSheet("padding: 4px 10px; border-radius: 6px; background: #0f291e; color: #4ade80; font-family: monospace;")
         top.addWidget(self.suggest_lbl)
 
-        self.copy_suggest_btn = QPushButton("Copy Free IP")
+        self.copy_suggest_btn = QPushButton("Copy Candidate IP")
         self.copy_suggest_btn.clicked.connect(self._copy_suggested)
         top.addWidget(self.copy_suggest_btn)
         top.addStretch(1)
@@ -161,8 +173,9 @@ class IpamDialog(QDialog):
             "<span style='color:#38bdf8;'>■</span> Online (Category Color) &nbsp;&nbsp; "
             "<span style='color:#64748b;'>■</span> Offline Baseline &nbsp;&nbsp; "
             "<span style='color:#ef4444;'>▢</span> Security Risk Border &nbsp;&nbsp; "
-            "<span style='color:#1e293b;'>■</span> Free / Available &nbsp;&nbsp; "
-            "<span style='color:#94a3b8;'>(Click any occupied cell to inspect host)</span>"
+            "<span style='color:#334155;'>■</span> No Reply (Scanned Candidate) &nbsp;&nbsp; "
+            "<span style='color:#0f172a;'>■</span> Not Scanned &nbsp;&nbsp; "
+            "<span style='color:#94a3b8;'>(Verify DHCP leases/reservations before assigning)</span>"
         )
         layout.addWidget(legend)
 
@@ -269,17 +282,41 @@ class IpamDialog(QDialog):
                 btn.setToolTip(tip)
                 btn.clicked.connect(lambda _=False, target_ip=ip: self._inspect_cell_history(target_ip))
             else:
-                btn.setStyleSheet(
-                    "QPushButton { background: #111827; color: #4b5563; border: 1px solid #1f2937; border-radius: 5px; }"
-                    "QPushButton:hover { border: 1px solid #38bdf8; color: #cbd5e1; }"
-                )
-                btn.setToolTip(f"{ip} — FREE / Available (click to copy IP & check lease history)")
-                btn.clicked.connect(lambda _=False, free_ip=ip: self._click_free_cell(free_ip))
+                in_scan = (not self._scanned_ips) or (ip in self._scanned_ips)
+                lease = self._dhcp_leases.get(ip)
+                if lease:
+                    btn.setStyleSheet(
+                        "QPushButton { background: #1e293b; color: #fbbf24; border: 1px solid #f59e0b; border-radius: 5px; }"
+                        "QPushButton:hover { border: 1px solid #ffffff; }"
+                    )
+                    btn.setToolTip(
+                        f"{ip} — DHCP Lease Active ({lease.get('hostname') or '—'}, {lease.get('expires') or 'active'})"
+                    )
+                    btn.clicked.connect(lambda _=False, target_ip=ip: self._inspect_cell_history(target_ip))
+                elif in_scan:
+                    btn.setStyleSheet(
+                        "QPushButton { background: #111827; color: #64748b; border: 1px solid #1f2937; border-radius: 5px; }"
+                        "QPushButton:hover { border: 1px solid #38bdf8; color: #cbd5e1; }"
+                    )
+                    btn.setToolTip(f"{ip} — No reply in last scan (candidate only; verify DHCP before assigning)")
+                    btn.clicked.connect(lambda _=False, free_ip=ip: self._click_free_cell(free_ip))
+                else:
+                    btn.setEnabled(False)
+                    btn.setStyleSheet(
+                        "QPushButton { background: #0b1120; color: #334155; border: 1px dashed #1e293b; border-radius: 5px; }"
+                    )
+                    btn.setToolTip(f"{ip} — Not included in last scan range")
 
             self.grid_layout.addWidget(btn, r, c)
 
         used_total = online_cnt + offline_cnt
-        free_cnt = max(0, 254 - used_total)
+        no_reply_cnt = sum(
+            1
+            for o in range(1, 255)
+            if f"{prefix}.{o}" not in self._by_ip
+            and f"{prefix}.{o}" not in self._dhcp_leases
+            and ((not self._scanned_ips) or (f"{prefix}.{o}" in self._scanned_ips))
+        )
         util_pct = (used_total / 254.0) * 100.0
         conf_in_prefix = sum(1 for cip in self._conflicts if cip.startswith(prefix + "."))
         conf_html = (
@@ -288,9 +325,9 @@ class IpamDialog(QDialog):
         )
         self.kpi_lbl.setText(
             f"<b>{prefix}.0/24</b> &nbsp;|&nbsp; "
-            f"<span style='color:#4ade80;'><b>Online:</b> {online_cnt}</span> &nbsp;|&nbsp; "
+            f"<span style='color:#4ade80;'><b>Responding:</b> {online_cnt}</span> &nbsp;|&nbsp; "
             f"<span style='color:#94a3b8;'><b>Offline Baseline:</b> {offline_cnt}</span> &nbsp;|&nbsp; "
-            f"<span style='color:#38bdf8;'><b>Free Usable:</b> {free_cnt}</span> &nbsp;|&nbsp; "
+            f"<span style='color:#38bdf8;'><b>No Reply (Scanned):</b> {no_reply_cnt}</span> &nbsp;|&nbsp; "
             f"<b>Utilization:</b> {util_pct:.1f}% &nbsp;|&nbsp; "
             f"<span style='color:{'#ef4444' if risk_cnt else '#22c55e'};'><b>Hosts w/ Risk:</b> {risk_cnt}</span>{conf_html}"
         )
@@ -302,11 +339,11 @@ class IpamDialog(QDialog):
         found = ""
         for o in list(range(start, 255)) + list(range(1, start)):
             cand = f"{prefix}.{o}"
-            if cand not in self._by_ip:
+            if cand not in self._by_ip and cand not in self._dhcp_leases and ((not self._scanned_ips) or (cand in self._scanned_ips)):
                 found = cand
                 break
         self._suggested_ip = found
-        self.suggest_lbl.setText(f"<b>{found or 'Subnet Full'}</b>")
+        self.suggest_lbl.setText(f"<b>{found or 'No scanned candidate'}</b>")
         self.copy_suggest_btn.setEnabled(bool(found))
 
     def _copy_suggested(self) -> None:
@@ -355,7 +392,10 @@ class IpamDialog(QDialog):
         self._selected_ip = ip
         has_host = ip in self._by_ip
         self.open_host_btn.setVisible(has_host and self._on_select is not None)
-        entries = self._storage.get_ip_history(ip) if self._storage else []
+        entries = (
+            self._storage.get_ip_history(ip, target_range=self._target_range, gateway_ip=self._gateway_ip)
+            if self._storage else []
+        )
         if not isinstance(entries, list):
             entries = []
         conf = self._conflicts.get(ip)

@@ -480,11 +480,13 @@ class HostDetailPanel(QWidget):
         self.body.setVisible(False)
 
     def set_busy(self, deep_busy: bool = False, audit_busy: bool = False) -> None:
+        self._deep_busy = bool(deep_busy)
+        self._audit_busy = bool(audit_busy)
         active = self._host is not None and self._host.diff_status != "offline"
-        self.deep_btn.setEnabled(active and not deep_busy and not audit_busy)
-        self.deep_btn.setText("Deep Scanning..." if deep_busy else "Deep Scan (1–65535)")
-        self.audit_btn.setEnabled(active and not deep_busy and not audit_busy)
-        self.audit_btn.setText("Auditing (NSE)..." if audit_busy else "Security Audit (NSE)")
+        self.deep_btn.setEnabled(active and not self._deep_busy and not self._audit_busy)
+        self.deep_btn.setText("Deep Scanning..." if self._deep_busy else "Deep Scan (1–65535)")
+        self.audit_btn.setEnabled(active and not self._deep_busy and not self._audit_busy)
+        self.audit_btn.setText("Auditing (NSE)..." if self._audit_busy else "Security Audit (NSE)")
 
     def set_ping_busy(self, busy: bool) -> None:
         self.ping_btn.setEnabled(not busy)
@@ -634,8 +636,9 @@ class HostDetailPanel(QWidget):
         self.ping_btn.setEnabled(True)
         self.ping_btn.setText("Ping (5×)")
         self.wol_btn.setEnabled(bool(host.mac))
-        self.deep_btn.setEnabled(online)
-        self.audit_btn.setEnabled(online)
+        busy_any = bool(getattr(self, "_deep_busy", False) or getattr(self, "_audit_busy", False))
+        self.deep_btn.setEnabled(online and not busy_any)
+        self.audit_btn.setEnabled(online and not busy_any)
         self.copy_mac_btn.setEnabled(bool(host.mac))
         self.ping_result_banner.setVisible(False)
 

@@ -251,14 +251,14 @@ def evaluate_host_security(
 
     if 50050 in open_ports:
         add(
-            "critical",
+            "medium",
             "Suspicious / C2 Threat",
-            "Potential Cobalt Strike C2 Team Server port open (:50050)",
-            "TCP 50050 is open on this host (default Cobalt Strike Team Server port).",
+            "Unverified listener on TCP :50050",
+            "TCP 50050 is open; this is also a default Cobalt Strike Team Server port, but the service was not confirmed.",
             50050,
-            explanation="TCP port 50050 is the default management port for Cobalt Strike Team Server, an offensive C2 framework.",
-            impact="Unless this is an authorized red-team lab machine, an open port 50050 is a strong indicator of compromise.",
-            recommendation="Verify immediately whether this host is authorized for security testing. Otherwise isolate it and perform incident response.",
+            explanation="TCP port 50050 is associated with Cobalt Strike Team Server, but unrelated software can use the same port.",
+            impact="An unknown service may be misconfigured or unauthorized; the port number alone does not establish compromise.",
+            recommendation="Identify the owning service and verify its purpose before treating this as a C2 indicator.",
         )
 
     if 4444 in open_ports:
@@ -266,14 +266,14 @@ def evaluate_host_security(
         h4444 = (s4444.http or {}) if s4444 else {}
         if not any(k in f"{h4444.get('title', '')} {h4444.get('server', '')}".lower() for k in ("selenium", "webdriver", "i2p")):
             add(
-                "high",
+                "medium",
                 "Suspicious / Backdoor",
-                "Suspicious listener on TCP :4444 (Metasploit / shell default)",
-                "TCP 4444 is open without a recognized Selenium/I2P web signature.",
+                "Unverified listener on TCP :4444",
+                "TCP 4444 is open without a recognized Selenium/I2P web signature; the service is not confirmed.",
                 4444,
-                explanation="TCP port 4444 is the default listener port for Metasploit Meterpreter and many reverse-shell or trojan tools.",
-                impact="Could indicate an unauthorized backdoor, reverse shell handler, or rogue proxy.",
-                recommendation="Check which process owns TCP port 4444 on this host ('ss -tulpn' / netstat) and investigate immediately if unrecognized.",
+                explanation="TCP port 4444 is used by some security tools and reverse-shell handlers, but is also used by unrelated applications.",
+                impact="An unknown service may be misconfigured or unauthorized; the port number alone does not establish compromise.",
+                recommendation="Identify the owning service ('ss -tulpn' / netstat) and verify its purpose before treating this as a backdoor indicator.",
             )
 
     if 53 in open_ports and known_dns_servers and host.ip != gateway_ip and host.ip not in known_dns_servers:

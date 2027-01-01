@@ -3,11 +3,87 @@
 from __future__ import annotations
 
 import datetime
+import ipaddress
 import json
 import time
+import urllib.parse
 import urllib.request
 
 from .models import HostRecord
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _is_local_or_private_host(host: str) -> bool:
+    h = (host or "").strip().strip("[]").lower()
+    if not h:
+        return False
+    if h == "localhost" or h.endswith((".local", ".lan", ".internal")):
+        return True
+    try:
+        addr = ipaddress.ip_address(h)
+        if addr.version == 4:
+            # RFC1918, loopback, link-local, or CGNAT/Tailscale 100.64.0.0/10
+            return bool(
+                addr.is_private
+                or addr.is_loopback
+                or addr.is_link_local
+                or addr in ipaddress.IPv4Network("100.64.0.0/10")
+            )
+        return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+    except ValueError:
+        return False
+
+
+def validate_remote_http_url(raw_url: str, label: str = "URL") -> str | None:
+    """Allow HTTPS anywhere and HTTP only for private LAN/VPN/local hosts; reject embedded credentials."""
+    url = (raw_url or "").strip()
+    if not url:
+        return None
+    if any(ch in url for ch in ("\r", "\n")):
+        return f"{label} contains invalid line breaks."
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return f"Invalid {label}."
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return f"{label} must use HTTP or HTTPS."
+    if parsed.username is not None or parsed.password is not None:
+        return f"{label} must not embed credentials in the URL."
+    host = (parsed.hostname or "").strip()
+    if not host:
+        return f"{label} must contain a host."
+    if scheme == "https":
+        return None
+    if _is_local_or_private_host(host):
+        return None
+    return f"Remote {label}s must use HTTPS. HTTP is allowed only for a local/private LAN or VPN address."
+
+
+def build_watchdog_snapshot(hosts: list[HostRecord]) -> dict[str, list[str]]:
+    """Build a deduplication snapshot of currently active hosts and HIGH/CRITICAL finding keys."""
+    host_keys: set[str] = set()
+    finding_keys: set[str] = set()
+    for h in hosts:
+        if h.diff_status == "offline":
+            continue
+        hkey = (h.mac or h.ip).strip().lower()
+        if hkey:
+            host_keys.add(hkey)
+        for f in h.security_findings:
+            sev = str(f.get("severity", "")).lower()
+            if sev in ("critical", "high"):
+                cat = str(f.get("category", "")).strip().lower()
+                title = str(f.get("title", "")).strip().lower()
+                finding_keys.add(f"{hkey}|{cat}|{title}")
+    return {
+        "hosts": sorted(host_keys),
+        "findings": sorted(finding_keys),
+    }
 
 
 def _parse_hhmm(hhmm: str) -> int | None:
@@ -67,21 +143,27 @@ def evaluate_watchdog_alerts(
     quiet_end: str = "",
     quiet_enabled: bool = False,
     now_dt: datetime.datetime | None = None,
+    previous_snapshot: dict[str, list[str]] | None = None,
+    report_new_hosts: bool | None = None,
 ) -> list[dict[str, str]]:
-    """Detect actionable Watchdog alerts, respecting per-host maintenance snoozes & global quiet hours."""
+    """Detect actionable Watchdog alerts, respecting snoozes, quiet hours, and deduplication snapshots."""
     if quiet_enabled and is_in_quiet_hours(quiet_start, quiet_end, now_dt=now_dt):
         return []
     alerts: list[dict[str, str]] = []
     online = [h for h in current_hosts if h.diff_status != "offline"]
     prev_by_ip = {h.ip: h for h in (previous_hosts or []) if h.diff_status != "offline"}
     prev_macs = {h.mac.lower() for h in (previous_hosts or []) if h.mac}
+    seen_hosts = {str(x).lower() for x in (previous_snapshot or {}).get("hosts", []) if x}
+    seen_findings = {str(x).lower() for x in (previous_snapshot or {}).get("findings", []) if x}
+    should_report_new = bool(previous_hosts) if report_new_hosts is None else bool(report_new_hosts)
     now_ts = (now_dt.timestamp() if now_dt else time.time())
 
     for h in online:
         if is_host_snoozed(h.ip, h.mac, snoozed_hosts, now_ts=now_ts):
             continue
+        hkey = (h.mac or h.ip).strip().lower()
         # 1) New unknown host joined
-        if previous_hosts and h.ip not in prev_by_ip and (not h.mac or h.mac.lower() not in prev_macs):
+        if should_report_new and h.ip not in prev_by_ip and (not h.mac or h.mac.lower() not in prev_macs) and hkey not in seen_hosts:
             alerts.append({
                 "severity": "medium",
                 "title": f"New device joined: {h.display_name()} ({h.ip})",
@@ -99,6 +181,11 @@ def evaluate_watchdog_alerts(
         for f in h.security_findings:
             sev = str(f.get("severity", "")).lower()
             if sev in ("critical", "high"):
+                cat = str(f.get("category", "")).strip().lower()
+                title = str(f.get("title", "")).strip().lower()
+                fkey = f"{hkey}|{cat}|{title}"
+                if fkey in seen_findings:
+                    continue
                 alerts.append({
                     "severity": sev,
                     "title": f"[{sev.upper()}] {f.get('title', 'Security alert')} on {h.ip}",
@@ -117,6 +204,9 @@ def send_webhook_alert(
     url = (webhook_url or "").strip()
     if not url or not url.startswith(("http://", "https://")):
         return False, "Invalid webhook URL (must start with http:// or https://)"
+    err = validate_remote_http_url(url, label="Webhook URL")
+    if err:
+        return False, err
 
     body_text = "\n".join(lines[:15])
     url_l = url.lower()
@@ -193,7 +283,8 @@ def send_webhook_alert(
             headers["Content-Type"] = "application/json"
 
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=6.0) as resp:
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        with opener.open(req, timeout=6.0) as resp:
             return (200 <= resp.status < 300), f"HTTP {resp.status}"
     except Exception as exc:
         return False, str(exc)

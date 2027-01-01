@@ -21,7 +21,9 @@ import io.github.mrlundaa.lanscan.engine.WatchdogAlertEvaluator
 import io.github.mrlundaa.lanscan.engine.WatchdogJobService
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
 import io.github.mrlundaa.lanscan.engine.WifiHeatmap
+import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.DeviceCategory
+import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
 import io.github.mrlundaa.lanscan.model.RiskLevel
@@ -29,6 +31,7 @@ import io.github.mrlundaa.lanscan.model.ScanMode
 import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.ServiceInfo
 import io.github.mrlundaa.lanscan.model.TlsCertInfo
+import io.github.mrlundaa.lanscan.ui.BaselineDiff
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1155,6 +1158,159 @@ class LanScanUnitTests {
         assertNotNull(LanTlsHelper.createLanProbeSslContext("192.168.1.1"))
         assertNotNull(LanTlsHelper.createLanProbeSslContext("example.com"))
         assertNotNull(LanTlsHelper.createLanHostnameVerifier("192.168.1.1"))
+    }
+
+    @Test
+    fun modeAwareBaselineDiff_avoidsFalseAlertsAcrossScanModeSwitches() {
+        val fullBaseline = listOf(
+            BaselineHost(
+                ip = "10.10.0.10",
+                mac = "aa:bb:cc:11:22:33",
+                bestName = "nas",
+                openPorts = listOf(22, 445, 8006),
+                riskLevelKey = "high"
+            ),
+            BaselineHost(
+                ip = "10.10.0.20",
+                mac = "aa:bb:cc:11:22:44",
+                bestName = "phone",
+                openPorts = listOf(62078),
+                riskLevelKey = "clean"
+            )
+        )
+
+        // 1) FULL baseline -> QUICK scan: no false -ports diffs
+        val quickCurrent = listOf(
+            HostRecord(ip = "10.10.0.10", mac = "aa:bb:cc:11:22:33", bestName = "nas"),
+            HostRecord(ip = "10.10.0.20", mac = "aa:bb:cc:11:22:44", bestName = "phone")
+        )
+        val diffQuick = BaselineDiff.computeDiff(
+            current = quickCurrent,
+            baseline = fullBaseline,
+            includeOffline = true,
+            currentMode = ScanMode.QUICK.name,
+            baselineMode = ScanMode.FULL.name
+        )
+        assertTrue(diffQuick.all { it.diffStatus == DiffStatus.ONLINE })
+
+        // 2) FULL baseline -> OT-Safe scan: non-OT ports, fallback vendor name, and unseen stealth host NOT flagged
+        val otCurrent = listOf(
+            HostRecord(
+                ip = "10.10.0.10",
+                mac = "aa:bb:cc:11:22:33",
+                bestName = "Proxmox VM / LXC",
+                services = listOf(ServiceInfo(port = 22))
+            )
+        )
+        val diffOt = BaselineDiff.computeDiff(
+            current = otCurrent,
+            baseline = fullBaseline,
+            includeOffline = true,
+            currentMode = ScanMode.OT_SAFE.name,
+            baselineMode = ScanMode.FULL.name
+        )
+        assertEquals(1, diffOt.size)
+        assertEquals(DiffStatus.ONLINE, diffOt.single().diffStatus)
+
+        // 3) Watchdog QUICK baseline -> foreground FULL scan: no false +ports or Risk escalated
+        val quickBaseline = listOf(
+            BaselineHost(ip = "10.10.0.10", mac = "aa:bb:cc:11:22:33", bestName = "nas", openPorts = emptyList(), riskLevelKey = "clean")
+        )
+        val fullCurrent = listOf(
+            HostRecord(
+                ip = "10.10.0.10",
+                mac = "aa:bb:cc:11:22:33",
+                bestName = "nas",
+                services = listOf(ServiceInfo(port = 22), ServiceInfo(port = 445)),
+                riskLevel = RiskLevel.HIGH
+            )
+        )
+        val diffQuickToFull = BaselineDiff.computeDiff(
+            current = fullCurrent,
+            baseline = quickBaseline,
+            includeOffline = true,
+            currentMode = ScanMode.FULL.name,
+            baselineMode = ScanMode.QUICK.name
+        )
+        assertEquals(DiffStatus.ONLINE, diffQuickToFull.single().diffStatus)
+
+        // 4) DEEP baseline with non-curated port 53317 -> FULL scan: no false -ports 53317
+        val deepBaseline = listOf(
+            BaselineHost(ip = "10.10.0.10", mac = "aa:bb:cc:11:22:33", bestName = "nas", openPorts = listOf(22, 53317))
+        )
+        val diffDeepToFull = BaselineDiff.computeDiff(
+            current = listOf(HostRecord(ip = "10.10.0.10", mac = "aa:bb:cc:11:22:33", bestName = "nas", services = listOf(ServiceInfo(port = 22)))),
+            baseline = deepBaseline,
+            includeOffline = true,
+            currentMode = ScanMode.FULL.name,
+            baselineMode = ScanMode.DEEP.name
+        )
+        assertEquals(DiffStatus.ONLINE, diffDeepToFull.single().diffStatus)
+
+        // 5) Genuine change inside OT-Safe port set (:502 added) IS still detected
+        val otNewPort = BaselineDiff.computeDiff(
+            current = listOf(
+                HostRecord(
+                    ip = "10.10.0.10",
+                    mac = "aa:bb:cc:11:22:33",
+                    bestName = "nas",
+                    services = listOf(ServiceInfo(port = 22), ServiceInfo(port = 502))
+                )
+            ),
+            baseline = fullBaseline,
+            includeOffline = true,
+            currentMode = ScanMode.OT_SAFE.name,
+            baselineMode = ScanMode.FULL.name
+        )
+        assertEquals(DiffStatus.CHANGED, otNewPort.single().diffStatus)
+        assertTrue("+ports 502" in otNewPort.single().diffDetails)
+
+        // 6) Legacy pre-v2.0.11 baseline (blank scanMode) -> OT-Safe scan still suppresses false offline/name/port diffs
+        val diffLegacyOt = BaselineDiff.computeDiff(
+            current = otCurrent,
+            baseline = fullBaseline,
+            includeOffline = true,
+            currentMode = ScanMode.OT_SAFE.name,
+            baselineMode = ""
+        )
+        assertEquals(1, diffLegacyOt.size)
+        assertEquals(DiffStatus.ONLINE, diffLegacyOt.single().diffStatus)
+    }
+
+    @Test
+    fun speedTestDownloadCommand_usesUsDecimalUnderCommaLocale() {
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("da-DK"))
+            assertEquals("DN 3.0\n", SpeedTest.formatDownloadCommand(3.0))
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+    }
+
+    @Test
+    fun snmpV3AuthDigest_rejectsTruncatedDigests() {
+        val engineId = byteArrayOf(0x80.toByte(), 0x00, 0x1F, 0x88.toByte(), 0x11, 0x22, 0x33, 0x44)
+        val sha256Msg = ByteArray(64) { it.toByte() }
+        val validSha256 = SnmpTelemetry.computeUsmAuthDigest(sha256Msg, 10, 24, engineId, "AuthPass123", "SHA256")
+        val signedSha256 = sha256Msg.copyOf().also { validSha256.copyInto(it, 10) }
+        assertTrue(SnmpTelemetry.verifyUsmAuthDigest(signedSha256, 10, validSha256, engineId, "AuthPass123", "SHA256"))
+        assertFalse(
+            "Truncated 1-byte SHA-256 auth digest must be rejected",
+            SnmpTelemetry.verifyUsmAuthDigest(signedSha256, 10, validSha256.copyOf(1), engineId, "AuthPass123", "SHA256")
+        )
+        assertFalse(
+            "Truncated 12-byte SHA-256 auth digest must be rejected",
+            SnmpTelemetry.verifyUsmAuthDigest(signedSha256, 10, validSha256.copyOf(12), engineId, "AuthPass123", "SHA256")
+        )
+
+        val validSha1 = SnmpTelemetry.computeUsmAuthDigest(sha256Msg, 10, 12, engineId, "AuthPass123", "SHA1")
+        val signedSha1 = sha256Msg.copyOf().also { validSha1.copyInto(it, 10) }
+        assertTrue(SnmpTelemetry.verifyUsmAuthDigest(signedSha1, 10, validSha1, engineId, "AuthPass123", "SHA1"))
+        assertFalse(
+            "Truncated 11-byte SHA-1 auth digest must be rejected",
+            SnmpTelemetry.verifyUsmAuthDigest(signedSha1, 10, validSha1.copyOf(11), engineId, "AuthPass123", "SHA1")
+        )
     }
 
     @Test

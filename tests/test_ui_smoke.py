@@ -109,7 +109,7 @@ class TestUiSmokeAndLiveWiring(unittest.TestCase):
         assert r_eol is not None
         eol_payload = json.loads(r_eol["result"]["content"][0]["text"])
         self.assertEqual(len(eol_payload), 1)
-        self.assertEqual(eol_payload[0]["grade"], "D")
+        self.assertEqual(eol_payload[0]["grade"], "B")
 
         r_plug = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_plugins", "arguments": {}}}, storage=st)
         assert r_plug is not None

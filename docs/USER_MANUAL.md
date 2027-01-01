@@ -49,7 +49,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Quick** | Desktop, CLI, Android | Fast "who is online?" check | ~5–10s | Host discovery, naming, MAC/OUI vendor lookup, and baseline diffing (skips full port scan). |
 | **Full Smart** *(Default)* | Desktop, CLI, Android | Everyday homelab & office audits | ~15–35s | Discovery + naming + ~206 curated ports + HTTP/TLS/SNMP/Game/Shadow-AI/CVE fingerprinting. |
-| **OT-Safe (Low-Impact)** | Desktop, CLI (`--mode ot_safe`), Android | Fragile PLCs, RTUs, medical devices, legacy IoT & sensitive printers | ~10–25s | Strictly caps concurrency & packet rate, probes only 13 conservative ports (`22, 80, 102, 161, 443, 502, 1883, 2404, 4840, 8080, 8443, 20000, 44818`), excludes printer spoolers (`515, 9100–9107`), and runs strictly read-only **Modbus TCP (`:502` MEI 43/14)**, **OPC UA (`:4840` HEL/ACK)**, **EtherNet/IP CIP (`UDP 44818` ListIdentity)**, and **BACnet/IP (`UDP 47808` Who-Is/I-Am)** probes. |
+| **OT-Safe (Low-Impact)** | Desktop, CLI (`--mode ot_safe`), Android | Fragile PLCs, RTUs, medical devices, legacy IoT & sensitive printers | ~10–25s | Strictly caps targets at `1,024` addresses, skips LAN-wide multicast/broadcast storms, disables `pkexec` elevation, excludes printer spoolers (`515, 9100–9107`), and scans only 13 conservative ports (`22, 80, 102, 161, 443, 502, 1883, 2404, 4840, 8080, 8443, 20000, 44818`). Desktop runs strictly read-only **Modbus TCP (`:502` MEI 43/14)**, **OPC UA (`:4840` HEL/ACK)**, **EtherNet/IP CIP (`UDP 44818` ListIdentity)**, and **BACnet/IP (`UDP 47808` Who-Is/I-Am)** probes; Android uses an even more conservative profile limited to ICMP + 5 OT discovery ports and skips application-layer service fingerprinting. |
 | **Aggressive (Privileged)** | Desktop, CLI (`--privileged`) | Deep Linux/macOS sysadmin audits | ~30–60s | Adds Layer-2 ARP sweep, TCP SYN (`-sS`), OS kernel fingerprinting, top LAN UDP services, Rogue DHCP detection, and passive LLDP/CDP switch listening (single `pkexec` elevation prompt on Linux). |
 | **Security Audit** | Desktop, CLI | Hardening & compliance checks | ~45–90s | Full Smart + optional Nmap NSE vulnerability & TLS cipher audits (if `nmap` is installed). |
 | **Deep (All 65,535 Ports)** | Desktop, CLI, Android | Investigating a single suspicious or unknown host | Slow | Scans every TCP port `1–65535` (still excluding `515` & `9100–9107`). Best triggered per-host via **Deep Scan** inside Host Details. |
@@ -66,15 +66,16 @@
 
 ## 4. Per-Network Memory, Watch Mode, Timeline & Uptime
 
-- **Isolated Per-Network Baselines:** LANsCAN automatically keys each scanned network by `(target_range + gateway_ip)` so switching between home, office, and client VLANs never mixes baselines.
+- **Isolated Per-Network & Mode-Aware Baselines:** LANsCAN keys each saved network strictly by exact `(target_range + gateway_ip)` and remembers the scan mode used to create it, so switching between home/office VLANs never mixes baselines and switching scan modes (e.g. `Full Smart` ↔ `Quick` or `OT-Safe`) compares only overlapping discovery/port scopes instead of firing false `-ports`, `Name changed`, or `OFFLINE` alerts.
 - **Intruder & Change Diffing:** Every scan compares against the saved baseline and highlights:
   - **NEW** (amber — possible unknown/intruder device)
   - **CHANGED** (blue — IP/MAC swap, hostname change, `±ports`, or risk escalation)
   - **OFFLINE** (muted — previously seen baseline device currently unreachable)
   - Click **Accept Baseline** once you've verified legitimate changes.
 - **Scheduled Watch Mode (Desktop) & Wi-Fi Watchdog (Android):**
-  - Desktop: Enable **Watch** (`2 / 5 / 15 / 30 min`) for automatic rescans and native desktop/tray intruder notifications.
-  - Android: Configure **Settings → Wi-Fi Watchdog & Alerts** (`15m / 30m / 1h / 3h`) with optional webhook alerts (Discord, Slack, ntfy, Gotify, Telegram, Pushover, Teams).
+  - Desktop: Enable **Watch** (`2 / 5 / 15 / 30 min`) for automatic rescans, persistent per-network alert deduplication, quiet-hours / host-snooze filtering, and native desktop/tray or webhook notifications.
+  - Android: Configure **Settings → Wi-Fi Watchdog & Alerts** (`15m / 30m / 1h / 3h`), optional **Quiet Hours**, and optional webhook alerts (Discord, Slack, ntfy, Gotify, Telegram, Pushover, Teams). Android uses `JobScheduler`, so intervals are best-effort minimums requiring Wi-Fi connectivity (not exact-time alarms). Its first populated scan establishes the network baseline while still alerting on high/critical findings, deduplicating repeat alerts per network, and deferring alerts during quiet hours.
+  - **Transport & Secret Hygiene:** Remote Hub and webhook URLs require **HTTPS** (cleartext `HTTP` is restricted to private LAN/VPN/local addresses). Android encrypts stored Hub tokens and webhook URLs locally with `AndroidKeyStore` AES-GCM; Desktop restricts `settings.json` to owner-only permissions (`0600`) on POSIX systems.
 - **Event Timeline & Per-Host Uptime %:** Open **Tools → Network Event Timeline & Uptime** (Desktop) to inspect a chronological log of every join, departure, IP/MAC change, quarantine action, and risk escalation alongside each host's cumulative Uptime %.
 - **Subnet / VLAN Profiles (Desktop):** Save named VLAN/subnet presets and switch between them in one click.
 
@@ -112,7 +113,7 @@ Managed switches disable SNMP by default. Enable **read-only SNMP (UDP 161)** on
 
 ### Features Included
 - **Live Rack Faceplate:** Port UP/DOWN LEDs, speeds (`100M` / `1G` / `2.5G` / `10G`), `⚡` PoE active Watts (`POWER-ETHERNET-MIB`), RX/TX traffic counters, VLAN tags, and mapped scanned devices per port.
-- **Pure-Stdlib SNMPv3 `authPriv`:** SHA-256 / SHA-1 authentication + RFC 3826 FIPS-197 AES-128-CFB encryption (zero external SNMP libraries required).
+- **Pure-Stdlib SNMPv3 `authPriv`:** SHA-256 / SHA-1 authentication with strict RFC 3414/7860 response HMAC/engineID/timeliness verification + RFC 3826 FIPS-197 AES-128-CFB encryption (zero external SNMP libraries required; SNMPv3 refuses silent fallback to SNMPv2c and SNMPv2c requires an explicit community string).
 - **Switch Health & OID Explorer:** Displays CPU %, Temperature °C, Fan RPM, PSU status, SFP optical power (dBm), and lets you walk any SNMP OID subtree interactively.
 
 ---
@@ -121,8 +122,8 @@ Managed switches disable SNMP by default. Enable **read-only SNMP (UDP 161)** on
 
 Open via **Tools → Visual /24 IPAM Utilization Grid** (Desktop) or **Tools → IPAM Grid** (Android).
 
-- **Color-Coded Utilization Heatmap:** Displays `.0`–`.255` color-coded by device category, red/amber outlines for security risks, and dark cells for free IPs. Android defaults to finger-friendly **Large (`8×32`)** cells with a 1-tap **Compact (`16×16`)** toggle.
-- **Suggest Next Free Static IP:** Pick a starting offset (`.10`, `.50`, `.100`, `.200`) and click **Copy Free IP** to reserve an unused static address instantly.
+- **Color-Coded Utilization Heatmap:** Displays `.0`–`.255` color-coded by device category, red/amber outlines for security risks, and distinguishes **No Reply (Scanned Candidate)** cells from **Not Scanned** cells (plus active **DHCP Lease** cells when Desktop DHCP Pool Sync is enabled). Android defaults to finger-friendly **Large (`8×32`)** cells with a 1-tap **Compact (`16×16`)** toggle.
+- **Suggest Next Unobserved Candidate IP:** Pick a starting offset (`.10`, `.50`, `.100`, `.200`) and copy a scanned no-response candidate address. A no-response address is only a candidate, not proof of an available lease — always verify DHCP leases and reservations before assigning a static IP.
 - **Live DHCP Pool Sync (Desktop):** Query local **AdGuard Home**, **Pi-hole v6**, **OPNsense**, or **UniFi** read-only APIs to visualize pool utilization (warns at high exhaustion) and DHCP lease hostnames directly on the grid.
 - **Per-IP Lease History & Live IP-Conflict Audit:** Click any cell in the Desktop IPAM Grid (or use CLI `--ip-history <ip>` / `--ip-conflicts`, Web `/api/ip-history`, MCP `get_ip_history`) to view every historical MAC/hostname/vendor that held that IP and highlight 24-hour multi-MAC IP conflicts (`IP_CONFLICT`).
 

@@ -199,6 +199,7 @@ class ScanConfig:
     local_mac: str = ""
     local_hostname: str = ""
     gateway_ip: str = ""
+    prefixlen: int = 24
     dns_servers: list[str] = field(default_factory=list)
     dns_domain: str = ""
     mode: str = "full"                    # "quick" | "full" | "aggressive" | "audit" | "deep"

@@ -189,7 +189,7 @@ object SnmpTelemetry {
             "SHA", "SHA1" -> "HmacSHA1" to 12
             else -> "HmacSHA256" to 24
         }
-        require(authLength <= maxLength)
+        require(authLength == maxLength)
         val unsigned = message.copyOf()
         unsigned.fill(0, authOffset, authOffset + authLength)
         val key = localizeUsmKey(authPassword, engineId, authProto)
@@ -386,12 +386,17 @@ object SnmpTelemetry {
                     } else if (aT.value.isNotEmpty()) {
                         break
                     }
-                    val sc = if (scRaw.tag == 0x04 && v3PrivPass.isNotEmpty()) {
-                        if (pT.value.size != 8) break
+                    val sc = if (v3PrivPass.isNotEmpty()) {
+                        if (scRaw.tag != 0x04) {
+                            throw SecurityException("SNMPv3 response ScopedPDU was not encrypted.")
+                        }
+                        if (pT.value.size != 8) {
+                            throw SecurityException("SNMPv3 response privacy salt was invalid.")
+                        }
                         val pKey = localizeUsmKey(v3PrivPass, eT.value, v3Proto).copyOf(16)
                         val iv = ByteBuffer.allocate(16).putInt(rBoots).putInt(rTime).put(pT.value).array()
                         val plain = aes128Cfb(pKey, iv, scRaw.value, encrypt = false)
-                        readTlv(plain, 0) ?: break
+                        readTlv(plain, 0) ?: throw SecurityException("SNMPv3 response ScopedPDU decryption failed.")
                     } else scRaw
                     val cEid = readTlv(sc.value, 0) ?: break
                     val cName = readTlv(sc.value, cEid.next) ?: break

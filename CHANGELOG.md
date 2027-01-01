@@ -7,6 +7,27 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.11] - 2027-01-01
+
+### Cross-Platform Security Hardening, Mode-Aware Baselines, SNMPv3 Verification & Release Signing Safeguards
+- **Android Hardening, Stability & Locale Fixes (`android/`):**
+  - Encrypted local storage of Hub Bearer tokens and Watchdog webhook URLs via Android Keystore (`AES-256-GCM`) with graceful recovery and auto-clearing if unreadable keystore data is encountered on startup.
+  - Enforced strict Hub/webhook transport validation (HTTPS required for remote URLs; HTTP restricted to local/private LAN/VPN addresses with embedded credentials and redirect credential-leaks blocked).
+  - Hardened scan scope, CIDR handling, OT-Safe restrictions, bounded deep scans, responsive cancellation, topology interaction, tool state retention, and Android HTML report sharing via `FileProvider`.
+  - Fixed cold-start Compose crash (`BringIntoViewRequester` on hidden `ToolsScreen`) with lazy mounting + focus/semantics suppression, and fixed Danish/comma-decimal locale formatting in LAN SpeedTest (`DN 3.0\n`).
+- **Desktop, CLI, Web Hub & MCP Hardening Parity (`netscan/`):**
+  - Enforced OT-Safe target caps (`MAX_TARGET_HOSTS`), passive-only discovery, and non-privileged execution (disabling `pkexec` elevation in OT-Safe mode), plus bounded chunked Deep Scan port probing with responsive cancellation and safe CIDR/local `/24` discovery scope.
+  - Scoped baselines, uptime samples, IP history/conflicts, and Watchdog deduplication snapshots by network + gateway across Desktop, CLI, Web Hub, Timeline, Prometheus `/metrics`, and MCP tools; fixed Desktop Watch Mode to honor host snoozes and persisted deduplication snapshots for both desktop alerts and webhooks.
+  - Aligned EOL lifecycle rules (LTSC/IoT split, Windows 8/8.1, calibrated grades), hidden-camera verdict thresholds (unverified RTSP port alone -> `REVIEW RECOMMENDED`), unverified `:4444`/`:50050` risk calibration, IPAM scanned-range candidate bounds, executive HTML SVG accessibility (`aria-label`), and comma-decimal tolerance in `LanSpeedTestServer`.
+- **Mode-Aware Baselines (Desktop & Android):**
+  - Stored `scan_mode` with remembered baselines (defaulting legacy pre-v2.0.11 baselines to `full`) and constrained cross-mode diffs to comparable port sets while suppressing misleading offline, name-change, and risk-escalation noise when switching between `Full`, `Quick`, `OT-Safe`, and `Deep` scans.
+- **SNMPv3 Strict Authentication & Privacy Verification (Desktop & Android):**
+  - Enforced strict SNMPv3 USM response verification (`msgID`, username, engine ID, timeliness window, exact full-length HMAC digest — rejecting truncated `authParams` — and mandatory encrypted `ScopedPDU` + 8-byte salt when privacy is configured) and refused silent fallback to SNMPv2c.
+  - Masked SNMPv2c community strings by default, escaped SNMP error banners in `SwitchPanelDialog`, and propagated SNMP auth/validation errors cleanly across hardware and front-panel walks.
+- **CI, Documentation & Release Signing Safeguards (`android/app/build.gradle.kts`, `.github/workflows/`, `CODE_SIGNING_POLICY.md`, `docs/USER_MANUAL.md`):**
+  - Blocked unsigned debug-key fallback for **both** Android release APKs (`package*Release`) and Play App Bundles (`sign*ReleaseBundle`).
+  - Added `:app:lintPlayRelease` to `ci.yml`, added a `verify-release-gates` job and exact-path APK/AAB signing verification with `chmod 600` + `trap` keystore cleanup to `release.yml`, and synced `docs/USER_MANUAL.md` & `CODE_SIGNING_POLICY.md`.
+
 ## [2.0.10] - 2026-12-31
 
 ### Hardening, Qt6 Shutdown Stability, Web Hub Security & Test Suite Isolation

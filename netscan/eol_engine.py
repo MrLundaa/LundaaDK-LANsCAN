@@ -16,7 +16,8 @@ from .models import HostRecord
 # Clean-room curated facts (dates are non-copyrightable historical facts)
 BUILTIN_EOL_RULES: list[dict[str, str]] = [
     {"product": "Windows 7", "pattern": r"\bwindows\s*7\b|build\s*760[01]", "eol": "2020-01-14", "upgrade": "Upgrade to Windows 11 or isolate on an offline VLAN."},
-    {"product": "Windows 8 / 8.1", "pattern": r"\bwindows\s*8(\.1)?\b|build\s*9[26]00", "eol": "2023-01-10", "upgrade": "Upgrade to Windows 11."},
+    {"product": "Windows 8.1", "pattern": r"\bwindows\s*8\.1\b|build\s*9600", "eol": "2023-01-10", "upgrade": "Upgrade to a supported Windows release."},
+    {"product": "Windows 8", "pattern": r"\bwindows\s*8(?!\.1)\b|build\s*9200", "eol": "2016-01-12", "upgrade": "Upgrade to a supported Windows release."},
     {"product": "Windows 10 (Home/Pro)", "pattern": r"\bwindows\s*10\b|build\s*1904[1-5]", "eol": "2025-10-14", "upgrade": "Upgrade to Windows 11 or enroll in Extended Security Updates (ESU)."},
     {"product": "Windows Server 2012 / R2", "pattern": r"server\s*2012", "eol": "2023-10-10", "upgrade": "Migrate workloads to Windows Server 2022/2025."},
     {"product": "Windows Server 2016", "pattern": r"server\s*2016", "eol": "2027-01-12", "upgrade": "Plan migration to Windows Server 2022/2025."},
@@ -65,8 +66,14 @@ def evaluate_eol_and_packages(
     penalty = 0
 
     seen_prod: set[str] = set()
+    win10_ltsc = bool(
+        re.search(r"\bwindows\s*10\b|build\s*1904[1-5]", combined, re.IGNORECASE)
+        and re.search(r"\b(?:LTSC|LTSB|IoT(?:\s+Enterprise)?)\b", combined, re.IGNORECASE)
+    )
     for rule in BUILTIN_EOL_RULES:
         if rule["product"] in seen_prod:
+            continue
+        if rule["product"].startswith("Windows 10") and win10_ltsc:
             continue
         if re.search(rule["pattern"], combined, re.IGNORECASE):
             seen_prod.add(rule["product"])
@@ -130,7 +137,7 @@ def evaluate_eol_and_packages(
     elif pending_update_count >= 5:
         penalty += 10
 
-    grade = "A" if penalty == 0 else ("B" if penalty <= 15 else ("C" if penalty <= 30 else ("D" if penalty <= 50 else "F")))
+    grade = "A" if penalty == 0 else ("B" if penalty <= 35 else ("C" if penalty <= 70 else ("D" if penalty <= 105 else "F")))
     return {
         "grade": grade,
         "penalty": penalty,

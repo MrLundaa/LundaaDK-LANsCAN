@@ -31,6 +31,7 @@ TIMELINE_PATH = os.path.join(CONFIG_DIR, "timeline.json")
 UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
 SITES_PATH = os.path.join(CONFIG_DIR, "remote_sites.json")
 IP_HISTORY_PATH = os.path.join(CONFIG_DIR, "ip_history.json")
+WATCHDOG_SNAPSHOTS_PATH = os.path.join(CONFIG_DIR, "watchdog_snapshots.json")
 HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
 PORTABLE_MODE = False
 PORTABLE_MARKER_NAME = "lanscan_portable.marker"
@@ -39,7 +40,7 @@ PORTABLE_MARKER_NAME = "lanscan_portable.marker"
 def _apply_config_dir(new_dir: str) -> None:
     """Update CONFIG_DIR and all derived storage paths atomically (used by Portable USB Mode)."""
     global CONFIG_DIR, SETTINGS_PATH, ANNOTATIONS_PATH, NETWORKS_PATH
-    global TIMELINE_PATH, UPTIME_PATH, SITES_PATH, IP_HISTORY_PATH, HISTORY_DIR
+    global TIMELINE_PATH, UPTIME_PATH, SITES_PATH, IP_HISTORY_PATH, WATCHDOG_SNAPSHOTS_PATH, HISTORY_DIR
     CONFIG_DIR = os.path.abspath(new_dir)
     SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
     ANNOTATIONS_PATH = os.path.join(CONFIG_DIR, "annotations.json")
@@ -48,6 +49,7 @@ def _apply_config_dir(new_dir: str) -> None:
     UPTIME_PATH = os.path.join(CONFIG_DIR, "uptime.json")
     SITES_PATH = os.path.join(CONFIG_DIR, "remote_sites.json")
     IP_HISTORY_PATH = os.path.join(CONFIG_DIR, "ip_history.json")
+    WATCHDOG_SNAPSHOTS_PATH = os.path.join(CONFIG_DIR, "watchdog_snapshots.json")
     HISTORY_DIR = os.path.join(CONFIG_DIR, "history")
 
 
@@ -94,7 +96,7 @@ def _ensure_dirs() -> None:
     os.makedirs(HISTORY_DIR, exist_ok=True)
 
 
-def _atomic_write_json(path: str, data: Any, ensure_ascii: bool = False) -> None:
+def _atomic_write_json(path: str, data: Any, ensure_ascii: bool = False, mode: int | None = None) -> None:
     """Crash-safe atomic JSON write via sibling temp file + os.replace()."""
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
@@ -102,6 +104,11 @@ def _atomic_write_json(path: str, data: Any, ensure_ascii: bool = False) -> None
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=ensure_ascii)
+        if mode is not None and os.name == "posix":
+            try:
+                os.chmod(tmp_path, mode)
+            except OSError:
+                pass
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -190,7 +197,7 @@ class StorageManager:
 
     def save_settings(self) -> None:
         _ensure_dirs()
-        _atomic_write_json(SETTINGS_PATH, self.settings, ensure_ascii=True)
+        _atomic_write_json(SETTINGS_PATH, self.settings, ensure_ascii=True, mode=0o600)
 
     def get_colors(self) -> dict[str, dict[str, str]]:
         return self.settings["colors"]
@@ -485,16 +492,9 @@ class StorageManager:
         _atomic_write_json(NETWORKS_PATH, self.networks)
 
     def get_network_baseline(self, target_range: str, gateway_ip: str = "") -> tuple[dict[str, Any], list[HostRecord]] | None:
-        """Find a remembered network baseline matching target_range (+ gateway if present)."""
+        """Find a remembered network baseline matching the exact (target_range, gateway_ip) network ID."""
         nid = self.make_network_id(target_range, gateway_ip)
         entry = self.networks.get(nid)
-        if entry is None:
-            # Fallback: match by target_range alone if gateway was empty/changed
-            rng = re.sub(r"\s+", "", (target_range or "").strip().lower())
-            for candidate in self.networks.values():
-                if re.sub(r"\s+", "", str(candidate.get("target_range", "")).strip().lower()) == rng:
-                    entry = candidate
-                    break
         if not isinstance(entry, dict):
             return None
         hosts = [HostRecord.from_dict(d) for d in entry.get("hosts", []) if isinstance(d, dict)]
@@ -507,16 +507,19 @@ class StorageManager:
         gateway_ip: str,
         hosts: list[HostRecord],
         name: str = "",
+        scan_mode: str = "full",
     ) -> dict[str, Any]:
         nid = self.make_network_id(target_range, gateway_ip)
         now = datetime.datetime.now().isoformat(timespec="seconds")
         existing = self.networks.get(nid, {})
         active = [h.to_dict() for h in hosts if h.diff_status != "offline"]
+        clean_mode = (scan_mode or existing.get("scan_mode") or "full").strip().lower()
         entry = {
             "id": nid,
             "name": name.strip() or existing.get("name") or target_range.strip(),
             "target_range": target_range.strip(),
             "gateway_ip": gateway_ip.strip(),
+            "scan_mode": clean_mode,
             "first_seen": existing.get("first_seen") or now,
             "last_updated": now,
             "scan_count": int(existing.get("scan_count", 0)) + 1,
@@ -639,17 +642,61 @@ class StorageManager:
         if os.path.exists(path):
             os.remove(path)
 
+    @staticmethod
+    def _comparable_ports_for_modes(baseline_mode: str, current_mode: str) -> set[int] | None:
+        """Return the set of ports safely comparable across two scan modes, or None if all ports are comparable."""
+        bm = (baseline_mode or "").strip().lower()
+        cm = (current_mode or "").strip().lower()
+        if not bm and not cm:
+            return None
+        if bm == "quick" or cm == "quick":
+            return set()
+        if bm == "ot_safe" or cm == "ot_safe":
+            from .passive_ot import OT_SAFE_PORTS
+            return set(OT_SAFE_PORTS)
+        if bm and cm and ((bm == "deep") != (cm == "deep")):
+            from .engine import HOMELAB_PORTS
+            return set(HOMELAB_PORTS)
+        return None
+
+    @staticmethod
+    def _has_narrower_discovery(baseline_mode: str, current_mode: str) -> bool:
+        """Return True if current_mode intentionally uses narrower host discovery than baseline_mode."""
+        bm = (baseline_mode or "").strip().lower()
+        cm = (current_mode or "").strip().lower()
+        if not bm or not cm or bm == cm:
+            return False
+        if cm == "ot_safe" and bm in ("quick", "full", "aggressive", "audit", "deep"):
+            return True
+        if bm == "aggressive" and cm in ("quick", "ot_safe", "full", "audit", "deep"):
+            return True
+        return False
+
     def compute_diff(
         self,
         current_hosts: list[HostRecord],
         baseline_hosts: list[HostRecord],
+        include_offline: bool = True,
+        current_mode: str = "",
+        baseline_mode: str = "",
+        compare_ports: bool = True,
     ) -> list[HostRecord]:
-        """Compare current scan against a baseline snapshot and append offline ghost entries."""
+        """Compare current scan against a baseline snapshot, respecting scan-mode scope differences."""
         if not baseline_hosts:
             for h in current_hosts:
                 h.diff_status = "online"
                 h.diff_details = ""
             return current_hosts
+
+        bm = (baseline_mode or "").strip().lower()
+        cm = (current_mode or "").strip().lower()
+        # Treat legacy pre-v2.0.11 baselines (empty scan_mode) as 'full' when current_mode is known.
+        if not bm and cm:
+            bm = "full"
+        comparable_ports = self._comparable_ports_for_modes(bm, cm) if compare_ports else set()
+        skip_risk_escalation = (bm in ("quick", "ot_safe")) or (cm in ("quick", "ot_safe") and bm and bm != cm)
+        skip_name_diff = bool(bm and cm and bm != cm and ("ot_safe" in (bm, cm)))
+        allow_offline = bool(include_offline) and not self._has_narrower_discovery(bm, cm)
 
         base_by_mac: dict[str, HostRecord] = {}
         base_by_ip: dict[str, HostRecord] = {}
@@ -682,19 +729,23 @@ class StorageManager:
                     changes.append(f"MAC changed ({prev.mac} → {h.mac})")
                 prev_name = (prev.best_name or "").strip()
                 curr_name = (h.best_name or "").strip()
-                if prev_name and curr_name and prev_name.lower() != curr_name.lower():
+                if not skip_name_diff and prev_name and curr_name and prev_name.lower() != curr_name.lower():
                     changes.append(f"Name changed ({prev_name} → {curr_name})")
-                prev_ports = set(prev.open_ports_list())
-                curr_ports = set(h.open_ports_list())
-                if (prev_ports or curr_ports) and prev_ports != curr_ports:
-                    added = sorted(curr_ports - prev_ports)
-                    removed = sorted(prev_ports - curr_ports)
-                    if added:
-                        changes.append(f"+ports {','.join(map(str, added[:6]))}")
-                    if removed:
-                        changes.append(f"-ports {','.join(map(str, removed[:6]))}")
+                if comparable_ports is None or len(comparable_ports) > 0:
+                    prev_ports = set(prev.open_ports_list())
+                    curr_ports = set(h.open_ports_list())
+                    if comparable_ports is not None:
+                        prev_ports &= comparable_ports
+                        curr_ports &= comparable_ports
+                    if (prev_ports or curr_ports) and prev_ports != curr_ports:
+                        added = sorted(curr_ports - prev_ports)
+                        removed = sorted(prev_ports - curr_ports)
+                        if added:
+                            changes.append(f"+ports {','.join(map(str, added[:6]))}")
+                        if removed:
+                            changes.append(f"-ports {','.join(map(str, removed[:6]))}")
                 from .models import RISK_ORDER
-                if RISK_ORDER.get(h.risk_level, 0) > RISK_ORDER.get(prev.risk_level, 0):
+                if not skip_risk_escalation and RISK_ORDER.get(h.risk_level, 0) > RISK_ORDER.get(prev.risk_level, 0):
                     changes.append(f"Risk escalated ({prev.risk_level.upper()} → {h.risk_level.upper()})")
                 if changes:
                     h.diff_status = "changed"
@@ -705,16 +756,17 @@ class StorageManager:
             result.append(h)
 
         # Add offline hosts that were in baseline but not in current scan
-        curr_ips = {h.ip for h in current_hosts}
-        for bh in baseline_hosts:
-            if bh.diff_status == "offline":
-                continue
-            if bh.ip not in matched_base_ips and bh.ip not in curr_ips:
-                ghost = copy.deepcopy(bh)
-                ghost.diff_status = "offline"
-                ghost.diff_details = "Present in baseline scan, not seen now"
-                ghost.alive_probe = False
-                result.append(ghost)
+        if allow_offline:
+            curr_ips = {h.ip for h in current_hosts}
+            for bh in baseline_hosts:
+                if bh.diff_status == "offline":
+                    continue
+                if bh.ip not in matched_base_ips and bh.ip not in curr_ips:
+                    ghost = copy.deepcopy(bh)
+                    ghost.diff_status = "offline"
+                    ghost.diff_details = "Present in baseline scan, not seen now"
+                    ghost.alive_probe = False
+                    result.append(ghost)
 
         result.sort(key=lambda h: int(ipaddress.IPv4Address(h.ip)))
         return result
@@ -827,15 +879,17 @@ class StorageManager:
         target_range: str,
         diffed_hosts: list[HostRecord],
         baseline_hosts: list[HostRecord],
+        gateway_ip: str = "",
     ) -> list[dict[str, Any]]:
         """Persist chronological events for new joins, offline departures, MAC/port changes & risk escalations."""
         now = datetime.datetime.now().isoformat(timespec="seconds")
+        net_id = self.make_network_id(target_range, gateway_ip) or target_range
         new_events: list[dict[str, Any]] = []
         for h in diffed_hosts:
             if h.diff_status == "new":
                 new_events.append({
                     "timestamp": now,
-                    "network": target_range,
+                    "network": net_id,
                     "event_type": "HOST_JOINED",
                     "severity": "high" if h.risk_level in ("high", "critical") else "medium",
                     "ip": h.ip,
@@ -846,7 +900,7 @@ class StorageManager:
             elif h.diff_status == "offline":
                 new_events.append({
                     "timestamp": now,
-                    "network": target_range,
+                    "network": net_id,
                     "event_type": "HOST_OFFLINE",
                     "severity": "low",
                     "ip": h.ip,
@@ -866,7 +920,7 @@ class StorageManager:
                     etype, sev = "HOST_CHANGED", "low"
                 new_events.append({
                     "timestamp": now,
-                    "network": target_range,
+                    "network": net_id,
                     "event_type": etype,
                     "severity": sev,
                     "ip": h.ip,
@@ -879,7 +933,7 @@ class StorageManager:
             self._save_timeline(new_events + existing)
         return new_events
 
-    def record_uptime_sample(self, target_range: str, hosts: list[HostRecord]) -> None:
+    def record_uptime_sample(self, target_range: str, hosts: list[HostRecord], gateway_ip: str = "") -> None:
         """Track cumulative scans & online counts per host MAC/IP to compute Uptime %."""
         data: dict[str, Any] = {}
         if os.path.exists(UPTIME_PATH):
@@ -890,11 +944,12 @@ class StorageManager:
                     data = loaded
             except Exception:
                 pass
-        net_key = re.sub(r"\s+", "", (target_range or "default").strip().lower())
+        net_key = self.make_network_id(target_range, gateway_ip) or "default"
         net_rec = data.setdefault(net_key, {"total_scans": 0, "hosts": {}})
         net_rec["total_scans"] = int(net_rec.get("total_scans", 0)) + 1
         hmap = net_rec.setdefault("hosts", {})
         now = datetime.datetime.now().isoformat(timespec="seconds")
+        net_rec["_updated"] = now
         for h in hosts:
             if h.diff_status == "offline":
                 continue
@@ -904,10 +959,15 @@ class StorageManager:
             entry["last_seen"] = now
             entry["ip"] = h.ip
             entry["name"] = h.display_name()
+        while len(data) > 32:
+            oldest = min((k for k in data if k != net_key), key=lambda k: str((data.get(k) or {}).get("_updated", "")), default=None)
+            if oldest is None:
+                break
+            data.pop(oldest, None)
         _ensure_dirs()
         _atomic_write_json(UPTIME_PATH, data)
 
-    def get_host_uptime_map(self, target_range: str) -> dict[str, float]:
+    def get_host_uptime_map(self, target_range: str, gateway_ip: str = "") -> dict[str, float]:
         """Return {host_id_lower: uptime_pct} for the given target network."""
         if not os.path.exists(UPTIME_PATH):
             return {}
@@ -916,7 +976,7 @@ class StorageManager:
                 data = json.load(f)
         except Exception:
             return {}
-        net_key = re.sub(r"\s+", "", (target_range or "default").strip().lower())
+        net_key = self.make_network_id(target_range, gateway_ip) or "default"
         net_rec = data.get(net_key)
         if not isinstance(net_rec, dict):
             return {}
@@ -926,6 +986,47 @@ class StorageManager:
             seen = int(rec.get("seen", 0))
             out[hid] = min(100.0, round((seen / total) * 100.0, 1))
         return out
+
+    # ------------------------------------------------------------------
+    # Per-Network Watchdog Alert Deduplication Snapshots
+    # ------------------------------------------------------------------
+    def _load_watchdog_snapshots(self) -> dict[str, dict[str, Any]]:
+        if os.path.exists(WATCHDOG_SNAPSHOTS_PATH):
+            try:
+                with open(WATCHDOG_SNAPSHOTS_PATH, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    return raw
+            except Exception:
+                pass
+        return {}
+
+    def get_watchdog_snapshot(self, target_range: str, gateway_ip: str = "") -> dict[str, list[str]]:
+        nid = self.make_network_id(target_range, gateway_ip) or "default"
+        entry = self._load_watchdog_snapshots().get(nid)
+        if not isinstance(entry, dict):
+            return {"hosts": [], "findings": []}
+        return {
+            "hosts": [str(x) for x in (entry.get("hosts") or []) if x],
+            "findings": [str(x) for x in (entry.get("findings") or []) if x],
+        }
+
+    def save_watchdog_snapshot(self, target_range: str, gateway_ip: str, snapshot: dict[str, list[str]]) -> None:
+        nid = self.make_network_id(target_range, gateway_ip) or "default"
+        data = self._load_watchdog_snapshots()
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        data[nid] = {
+            "updated": now,
+            "hosts": sorted({str(x).lower() for x in (snapshot.get("hosts") or []) if x}),
+            "findings": sorted({str(x).lower() for x in (snapshot.get("findings") or []) if x}),
+        }
+        while len(data) > 32:
+            oldest = min((k for k in data if k != nid), key=lambda k: str((data.get(k) or {}).get("updated", "")), default=None)
+            if oldest is None:
+                break
+            data.pop(oldest, None)
+        _ensure_dirs()
+        _atomic_write_json(WATCHDOG_SNAPSHOTS_PATH, data)
 
     # ------------------------------------------------------------------
     # Custom Post-Scan / Host Action Commands
@@ -1093,7 +1194,7 @@ class StorageManager:
     # ------------------------------------------------------------------
     # Per-IP Lease / Holder History Audit Trail & IP-Conflict Detector
     # ------------------------------------------------------------------
-    def _load_ip_history(self) -> dict[str, list[dict[str, Any]]]:
+    def _load_ip_history(self) -> dict[str, Any]:
         if os.path.exists(IP_HISTORY_PATH):
             try:
                 with open(IP_HISTORY_PATH, "r", encoding="utf-8") as f:
@@ -1104,22 +1205,42 @@ class StorageManager:
                 pass
         return {}
 
-    def _save_ip_history(self, data: dict[str, list[dict[str, Any]]]) -> None:
+    def _save_ip_history(self, data: dict[str, Any]) -> None:
         _ensure_dirs()
         _atomic_write_json(IP_HISTORY_PATH, data)
 
-    def record_ip_history(self, hosts: list[HostRecord]) -> list[dict[str, Any]]:
-        """Update per-IP lease/holder history for all online hosts and return any detected IP conflicts."""
-        hist = self._load_ip_history()
+    def record_ip_history(
+        self,
+        hosts: list[HostRecord],
+        target_range: str = "",
+        gateway_ip: str = "",
+    ) -> list[dict[str, Any]]:
+        """Update per-IP lease/holder history (scoped by network ID when provided) and return IP conflicts."""
+        raw = self._load_ip_history()
         now = datetime.datetime.now().isoformat(timespec="seconds")
         today_cut = (datetime.datetime.now() - datetime.timedelta(hours=24)).isoformat(timespec="seconds")
         conflicts: list[dict[str, Any]] = []
+
+        nid = self.make_network_id(target_range, gateway_ip)
+        if nid:
+            nets = raw.setdefault("_networks", {})
+            if not isinstance(nets, dict):
+                nets = {}
+                raw["_networks"] = nets
+            bucket = nets.setdefault(nid, {})
+            if not isinstance(bucket, dict):
+                bucket = {}
+                nets[nid] = bucket
+        else:
+            bucket = raw
 
         for h in hosts:
             if h.diff_status == "offline" or not h.ip:
                 continue
             mac_l = (h.mac or "").strip().lower()
-            entries = hist.get(h.ip) or []
+            entries = bucket.get(h.ip)
+            if not isinstance(entries, list):
+                entries = []
             matched = None
             for e in entries:
                 if mac_l and (e.get("mac") or "").lower() == mac_l:
@@ -1145,7 +1266,7 @@ class StorageManager:
                     "seen_count": 1,
                 })
             entries.sort(key=lambda x: str(x.get("last_seen", "")), reverse=True)
-            hist[h.ip] = entries[:25]
+            bucket[h.ip] = entries[:25]
 
             # Detect IP conflict: >= 2 distinct real MACs observed on the same IP within last 24h
             recent_macs = sorted({
@@ -1161,19 +1282,74 @@ class StorageManager:
                     "detail": f"Multiple MACs held {h.ip} within 24h: {', '.join(recent_macs)}",
                 })
 
-        self._save_ip_history(hist)
+        if nid:
+            bucket["_updated"] = now
+            ip_keys = [k for k in bucket if k != "_updated"]
+            if len(ip_keys) > 4096:
+                oldest_ips = sorted(
+                    ip_keys,
+                    key=lambda k: str((bucket[k][0] if isinstance(bucket.get(k), list) and bucket[k] else {}).get("last_seen", "")),
+                )
+                for old_ip in oldest_ips[: len(ip_keys) - 4096]:
+                    bucket.pop(old_ip, None)
+            nets = raw["_networks"]
+            while len(nets) > 32:
+                oldest_net = min(
+                    (k for k in nets if k != nid),
+                    key=lambda k: str((nets.get(k) or {}).get("_updated", "")),
+                    default=None,
+                )
+                if oldest_net is None:
+                    break
+                nets.pop(oldest_net, None)
+
+        self._save_ip_history(raw)
         return conflicts
 
-    def get_ip_history(self, ip: str = "") -> dict[str, list[dict[str, Any]]] | list[dict[str, Any]]:
+    def _ip_history_bucket(self, target_range: str = "", gateway_ip: str = "") -> dict[str, list[dict[str, Any]]]:
+        raw = self._load_ip_history()
+        nid = self.make_network_id(target_range, gateway_ip)
+        if nid:
+            nets = raw.get("_networks")
+            if isinstance(nets, dict) and isinstance(nets.get(nid), dict):
+                return {k: v for k, v in nets[nid].items() if k != "_updated" and isinstance(v, list)}
+            return {}
+        # Global / legacy view: merge top-level legacy IP entries with scoped networks
+        merged: dict[str, list[dict[str, Any]]] = {}
+        for k, v in raw.items():
+            if k != "_networks" and isinstance(v, list):
+                merged[k] = list(v)
+        nets = raw.get("_networks")
+        if isinstance(nets, dict):
+            for net_bucket in nets.values():
+                if not isinstance(net_bucket, dict):
+                    continue
+                for ip, entries in net_bucket.items():
+                    if ip == "_updated" or not isinstance(entries, list):
+                        continue
+                    merged.setdefault(ip, []).extend(entries)
+        return merged
+
+    def get_ip_history(
+        self,
+        ip: str = "",
+        target_range: str = "",
+        gateway_ip: str = "",
+    ) -> dict[str, list[dict[str, Any]]] | list[dict[str, Any]]:
         """Return historical MAC/hostname holders for a single IP (list) or all IPs (dict)."""
-        hist = self._load_ip_history()
+        hist = self._ip_history_bucket(target_range=target_range, gateway_ip=gateway_ip)
         if ip:
             return list(hist.get(ip.strip()) or [])
         return hist
 
-    def detect_ip_conflicts(self, window_hours: int = 24) -> list[dict[str, Any]]:
+    def detect_ip_conflicts(
+        self,
+        window_hours: int = 24,
+        target_range: str = "",
+        gateway_ip: str = "",
+    ) -> list[dict[str, Any]]:
         """Return all IPs where >= 2 distinct MAC addresses were seen within `window_hours`."""
-        hist = self._load_ip_history()
+        hist = self._ip_history_bucket(target_range=target_range, gateway_ip=gateway_ip)
         cutoff = (datetime.datetime.now() - datetime.timedelta(hours=max(1, int(window_hours)))).isoformat(timespec="seconds")
         out: list[dict[str, Any]] = []
         for ip, entries in hist.items():

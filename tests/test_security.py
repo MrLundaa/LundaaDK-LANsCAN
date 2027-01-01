@@ -192,7 +192,8 @@ class TestSecurityEvaluation(unittest.TestCase):
         )
         evaluate_host_security(c2_host)
         self.assertEqual(c2_host.risk_level, "critical")
-        self.assertTrue(any("Cobalt Strike" in f["title"] for f in c2_host.security_findings))
+        self.assertTrue(any("50050" in f["title"] and f["severity"] == "medium" for f in c2_host.security_findings))
+        self.assertTrue(any("Cobalt Strike" in f["detail"] for f in c2_host.security_findings))
         self.assertTrue(any("offensive/C2 TLS" in f["title"] for f in c2_host.security_findings))
         self._assert_all_findings_explained(c2_host)
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.core.content.edit
 import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
@@ -32,6 +33,14 @@ data class HostAnnotation(
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("lanscan_prefs", Context.MODE_PRIVATE)
     private val secretKeyAlias = "lanscan_local_secrets_v1"
+
+    fun consumeSecretRecoveryReset(): Boolean {
+        val had = prefs.getBoolean("secret_recovery_notice", false)
+        if (had) {
+            prefs.edit { remove("secret_recovery_notice") }
+        }
+        return had
+    }
 
     var themeMode: ThemeMode
         get() = ThemeMode.fromKey(prefs.getString("theme_mode", ThemeMode.SYSTEM.key))
@@ -110,7 +119,8 @@ class AppPreferences(context: Context) {
         val stored = prefs.getString(key, "").orEmpty()
         if (stored.isBlank()) return ""
         if (!stored.startsWith("enc:v1:")) {
-            putSecret(key, stored)
+            runCatching { putSecret(key, stored) }
+                .onFailure { Log.w("LanScanPrefs", "Could not re-encrypt legacy secret for $key.", it) }
             return stored
         }
         return try {
@@ -122,7 +132,12 @@ class AppPreferences(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, loadOrCreateSecretKey(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
         } catch (e: Exception) {
-            throw IllegalStateException("Unable to decrypt locally stored LANsCAN secret.", e)
+            Log.w("LanScanPrefs", "Stored secret for $key could not be decrypted; clearing so app can recover.", e)
+            prefs.edit {
+                remove(key)
+                putBoolean("secret_recovery_notice", true)
+            }
+            ""
         }
     }
 
@@ -131,14 +146,32 @@ class AppPreferences(context: Context) {
             prefs.edit { remove(key) }
             return
         }
-        try {
+        fun encryptOnce(resetKey: Boolean): String {
+            if (resetKey) deleteSecretKey()
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, loadOrCreateSecretKey())
             val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            val encoded = "enc:v1:${Base64.encodeToString(cipher.iv, Base64.NO_WRAP)}:${Base64.encodeToString(ciphertext, Base64.NO_WRAP)}"
-            prefs.edit { putString(key, encoded) }
-        } catch (e: Exception) {
-            throw IllegalStateException("Unable to encrypt LANsCAN secret for local storage.", e)
+            return "enc:v1:${Base64.encodeToString(cipher.iv, Base64.NO_WRAP)}:${Base64.encodeToString(ciphertext, Base64.NO_WRAP)}"
+        }
+        val encoded = try {
+            encryptOnce(resetKey = false)
+        } catch (firstErr: Exception) {
+            try {
+                Log.w("LanScanPrefs", "Keystore encryption failed for $key; regenerating key and retrying once.", firstErr)
+                encryptOnce(resetKey = true)
+            } catch (e: Exception) {
+                throw IllegalStateException("Unable to encrypt LANsCAN secret for local storage.", e)
+            }
+        }
+        prefs.edit { putString(key, encoded) }
+    }
+
+    private fun deleteSecretKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (keyStore.containsAlias(secretKeyAlias)) {
+                keyStore.deleteEntry(secretKeyAlias)
+            }
         }
     }
 
@@ -312,7 +345,8 @@ class AppPreferences(context: Context) {
                         gatewayIp = obj.optString("gw", ""),
                         lastUpdated = obj.optString("updated", ""),
                         scanCount = obj.optInt("scans", 1),
-                        hosts = bHosts
+                        hosts = bHosts,
+                        scanMode = obj.optString("mode", "")
                     )
                 )
             }
@@ -333,7 +367,8 @@ class AppPreferences(context: Context) {
         gatewayIp: String,
         hosts: List<HostRecord>,
         customIds: Set<String> = emptySet(),
-        name: String = ""
+        name: String = "",
+        scanMode: String = ""
     ): RememberedNetwork {
         val raw = prefs.getString("remembered_networks_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
@@ -341,6 +376,7 @@ class AppPreferences(context: Context) {
         val prev = root.optJSONObject(id)
         val prevScans = prev?.optInt("scans", 0) ?: 0
         val label = name.trim().ifBlank { prev?.optString("name", "").orEmpty().ifBlank { targetRange.trim() } }
+        val cleanMode = scanMode.trim().ifBlank { prev?.optString("mode", "").orEmpty() }
         val updated = nowIso()
 
         val active = hosts.filter { it.diffStatus != DiffStatus.OFFLINE }
@@ -368,6 +404,7 @@ class AppPreferences(context: Context) {
             .put("name", label)
             .put("range", targetRange.trim())
             .put("gw", gatewayIp.trim())
+            .put("mode", cleanMode)
             .put("updated", updated)
             .put("scans", prevScans + 1)
             .put("hosts", hostsArr)
@@ -381,7 +418,8 @@ class AppPreferences(context: Context) {
             gatewayIp = gatewayIp.trim(),
             lastUpdated = updated,
             scanCount = prevScans + 1,
-            hosts = baselineHosts
+            hosts = baselineHosts,
+            scanMode = cleanMode
         )
     }
 

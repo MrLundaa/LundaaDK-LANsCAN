@@ -356,10 +356,12 @@ class ToolboxDialog(QDialog):
         cgnat_box.setFrameShape(QFrame.Shape.StyledPanel)
         cg_lay = QVBoxLayout(cgnat_box)
         cg_row = QHBoxLayout()
+        self.cgnat_wan_input = QLineEdit()
+        self.cgnat_wan_input.setPlaceholderText("Optional Router WAN IPv4 (auto-queries UPnP if blank)")
+        cg_row.addWidget(self.cgnat_wan_input, 1)
         self.cgnat_btn = QPushButton("Check Public IP & Detect CGNAT / Double-NAT (Opt-in)")
         self.cgnat_btn.clicked.connect(self._run_cgnat)
         cg_row.addWidget(self.cgnat_btn)
-        cg_row.addStretch(1)
         cg_lay.addLayout(cg_row)
         self.cgnat_lbl = QLabel("<small style='opacity:0.75;'>Offline by default. Click to compare your router's UPnP WAN IP against your public internet IP.</small>")
         self.cgnat_lbl.setWordWrap(True)
@@ -384,10 +386,11 @@ class ToolboxDialog(QDialog):
 
     def _run_cgnat(self) -> None:
         self.cgnat_btn.setEnabled(False)
-        self.cgnat_lbl.setText("Checking UPnP WAN IP and public IP...")
+        manual_wan = self.cgnat_wan_input.text().strip()
+        self.cgnat_lbl.setText("Checking Router WAN IP and public IP...")
 
         def _do():
-            wan_ip = get_upnp_external_ip(self._gateway_ip)
+            wan_ip = manual_wan or get_upnp_external_ip(self._gateway_ip)
             return check_public_ip_and_cgnat(router_wan_ip=wan_ip)
 
         self._run_bg(_do, self._on_cgnat_done)

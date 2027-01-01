@@ -178,7 +178,8 @@ class WatchdogJobService : JobService() {
                         env.rangeStr,
                         env.gatewayIp,
                         hosts,
-                        prefs.getCustomCategories().map { it.id }.toSet()
+                        prefs.getCustomCategories().map { it.id }.toSet(),
+                        scanMode = ScanMode.QUICK.name
                     )
                 }
                 if (alerts.isNotEmpty()) {

@@ -125,6 +125,6 @@ jobs:
 
           print("Google Play compliance guardrails PASSED!")
           EOF
-      - name: Run Android unit tests & compile FOSS & Play flavors
+      - name: Run Android unit tests, Play release lint & compile FOSS & Play flavors
         working-directory: android
-        run: ./gradlew testFossDebugUnitTest testPlayDebugUnitTest assembleFossDebug assemblePlayDebug --no-daemon
+        run: ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPlayRelease assembleFossDebug assemblePlayDebug --no-daemon

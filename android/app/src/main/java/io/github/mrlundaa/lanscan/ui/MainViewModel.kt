@@ -163,6 +163,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     init {
+        if (prefs.consumeSecretRecoveryReset()) {
+            _state.update {
+                it.copy(toastMessage = "Saved Hub token or webhook could not be decrypted and was cleared. Re-enter it in Settings.")
+            }
+        }
         refreshNetworkEnv()
         if (BuildConfig.ALLOW_SELF_UPDATE && prefs.autoCheckUpdates) {
             checkForUpdatesIfStale(initialDelayMs = 800L)
@@ -240,8 +245,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = error) }
             return
         }
+        try {
+            prefs.watchdogWebhookUrl = cleanUrl
+        } catch (e: Exception) {
+            _state.update { it.copy(toastMessage = e.message ?: "Unable to store webhook securely.") }
+            return
+        }
         prefs.watchdogIntervalMin = cleanInterval
-        prefs.watchdogWebhookUrl = cleanUrl
         WatchdogJobService.schedule(getApplication(), cleanInterval)
         _state.update {
             it.copy(
@@ -324,7 +334,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             targetRange = st.targetRange,
             gatewayIp = st.env?.gatewayIp.orEmpty(),
             hosts = active,
-            customIds = st.validCustomIds()
+            customIds = st.validCustomIds(),
+            scanMode = st.scanMode.name
         )
         _state.update {
             it.copy(
@@ -496,7 +507,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     onHostsUpdate = { partial ->
                         val annotated = partial.map { applySingleAnnotation(it, annotations, supKeys) }
-                        val diffed = if (remembered != null) computeDiff(annotated, remembered.hosts, includeOffline = false) else annotated
+                        val diffed = if (remembered != null) {
+                            computeDiff(
+                                annotated,
+                                remembered.hosts,
+                                includeOffline = false,
+                                currentMode = cur.scanMode.name,
+                                baselineMode = remembered.scanMode,
+                                comparePorts = false
+                            )
+                        } else annotated
                         _state.update { it.copy(hosts = diffed) }
                     }
                 )
@@ -506,7 +526,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val statusMsg: String
 
                 if (remembered != null) {
-                    finalHosts = computeDiff(annotated, remembered.hosts, includeOffline = true)
+                    finalHosts = computeDiff(
+                        annotated,
+                        remembered.hosts,
+                        includeOffline = true,
+                        currentMode = cur.scanMode.name,
+                        baselineMode = remembered.scanMode
+                    )
                     prefs.recordTimelineEvents(cur.targetRange, finalHosts, gw)
                     val newCnt = finalHosts.count { it.diffStatus == DiffStatus.NEW }
                     val chgCnt = finalHosts.count { it.diffStatus == DiffStatus.CHANGED }
@@ -522,7 +548,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     finalHosts = annotated
                     activeBaseline = if (annotated.isNotEmpty()) {
-                        prefs.saveNetworkBaseline(cur.targetRange, gw, annotated, _state.value.validCustomIds())
+                        prefs.saveNetworkBaseline(
+                            cur.targetRange,
+                            gw,
+                            annotated,
+                            _state.value.validCustomIds(),
+                            scanMode = cur.scanMode.name
+                        )
                     } else null
                     statusMsg = "Found ${annotated.size} active hosts — network remembered for future change monitoring."
                 }
@@ -680,80 +712,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun computeDiff(
         current: List<HostRecord>,
         baseline: List<BaselineHost>,
-        includeOffline: Boolean
-    ): List<HostRecord> {
-        if (baseline.isEmpty()) return current
-        val baseByMac = baseline.filter { it.mac.isNotBlank() }.associateBy { it.mac.lowercase() }
-        val baseByIp = baseline.associateBy { it.ip }
-        val matchedBaseIps = mutableSetOf<String>()
-        val result = mutableListOf<HostRecord>()
-
-        for (h in current) {
-            val prev = if (h.mac.isNotBlank()) {
-                baseByMac[h.mac.lowercase()] ?: baseByIp[h.ip]
-            } else {
-                baseByIp[h.ip]
-            }
-            if (prev == null) {
-                result.add(
-                    h.copy(
-                        diffStatus = DiffStatus.NEW,
-                        diffDetails = "Newly joined this network since baseline"
-                    )
-                )
-            } else {
-                matchedBaseIps.add(prev.ip)
-                val changes = mutableListOf<String>()
-                if (prev.ip != h.ip) changes.add("IP changed (${prev.ip} → ${h.ip})")
-                if (prev.mac.isNotBlank() && h.mac.isNotBlank() && !prev.mac.equals(h.mac, ignoreCase = true)) {
-                    changes.add("MAC changed (${prev.mac} → ${h.mac})")
-                }
-                if (prev.bestName.isNotBlank() && h.bestName.isNotBlank() && !prev.bestName.equals(h.bestName, ignoreCase = true)) {
-                    changes.add("Name changed (${prev.bestName} → ${h.bestName})")
-                }
-                val prevPorts = prev.openPorts.toSet()
-                val currPorts = h.openPorts().toSet()
-                if ((prevPorts.isNotEmpty() || currPorts.isNotEmpty()) && prevPorts != currPorts) {
-                    val added = (currPorts - prevPorts).sorted()
-                    val removed = (prevPorts - currPorts).sorted()
-                    if (added.isNotEmpty()) changes.add("+ports ${added.take(6).joinToString(",")}")
-                    if (removed.isNotEmpty()) changes.add("-ports ${removed.take(6).joinToString(",")}")
-                }
-                val prevRiskOrder = RiskLevel.entries.firstOrNull { it.key == prev.riskLevelKey }?.order ?: 0
-                if (h.riskLevel.order > prevRiskOrder) {
-                    changes.add("Risk escalated (${prev.riskLevelKey.uppercase()} → ${h.riskLevel.label.uppercase()})")
-                }
-                if (changes.isNotEmpty()) {
-                    result.add(h.copy(diffStatus = DiffStatus.CHANGED, diffDetails = changes.joinToString("; ")))
-                } else {
-                    result.add(h.copy(diffStatus = DiffStatus.ONLINE, diffDetails = ""))
-                }
-            }
-        }
-
-        if (includeOffline) {
-            val currIps = current.map { it.ip }.toSet()
-            for (bh in baseline) {
-                if (bh.ip !in matchedBaseIps && bh.ip !in currIps) {
-                    val ghost = applySingleAnnotation(
-                        HostRecord(
-                            ip = bh.ip,
-                            aliveProbe = false,
-                            mac = bh.mac,
-                            vendor = bh.vendor,
-                            bestName = bh.bestName,
-                            category = DeviceCategory.fromKey(bh.categoryKey),
-                            categoryOverride = if (bh.categoryKey.startsWith("custom_")) bh.categoryKey else "",
-                            diffStatus = DiffStatus.OFFLINE,
-                            diffDetails = "Known host on this network did not respond"
-                        )
-                    )
-                    result.add(ghost.copy(diffStatus = DiffStatus.OFFLINE, diffDetails = "Known host on this network did not respond"))
-                }
-            }
-        }
-        return result.sortedBy { it.ipNumeric() }
-    }
+        includeOffline: Boolean,
+        currentMode: String = "",
+        baselineMode: String = "",
+        comparePorts: Boolean = true
+    ): List<HostRecord> = BaselineDiff.computeDiff(
+        current = current,
+        baseline = baseline,
+        includeOffline = includeOffline,
+        currentMode = currentMode,
+        baselineMode = baselineMode,
+        comparePorts = comparePorts,
+        transformOffline = ::applySingleAnnotation
+    )
 
     fun clearTimeline() {
         prefs.clearTimelineEvents()
@@ -767,8 +738,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = error) }
             return
         }
+        try {
+            prefs.hubToken = cleanToken
+        } catch (e: Exception) {
+            _state.update { it.copy(toastMessage = e.message ?: "Unable to store Hub token securely.") }
+            return
+        }
         prefs.hubUrl = cleanUrl
-        prefs.hubToken = cleanToken
         _state.update {
             it.copy(
                 hubUrl = cleanUrl,
@@ -788,8 +764,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = error) }
             return
         }
+        try {
+            prefs.hubToken = cleanToken
+        } catch (e: Exception) {
+            _state.update { it.copy(toastMessage = e.message ?: "Unable to store Hub token securely.") }
+            return
+        }
         prefs.hubUrl = cleanUrl
-        prefs.hubToken = cleanToken
         _state.update { it.copy(hubUrl = cleanUrl, hubToken = cleanToken, hubSyncing = true, errorMessage = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val snap = HubSyncClient.fetchHubSnapshot(cleanUrl, cleanToken)
@@ -892,5 +873,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             base
         }
+    }
+}
+
+internal object BaselineDiff {
+
+    private fun comparablePortsForModes(baselineMode: String, currentMode: String): Set<Int>? {
+        val bm = baselineMode.trim().uppercase()
+        val cm = currentMode.trim().uppercase()
+        if (bm.isBlank() && cm.isBlank()) return null
+        if (bm == ScanMode.QUICK.name || cm == ScanMode.QUICK.name) return emptySet()
+        if (bm == ScanMode.OT_SAFE.name || cm == ScanMode.OT_SAFE.name) return LanScanner.OT_SAFE_PORTS.toSet()
+        if (bm.isNotBlank() && cm.isNotBlank() && ((bm == ScanMode.DEEP.name) != (cm == ScanMode.DEEP.name))) {
+            return LanScanner.CURATED_PORTS.toSet()
+        }
+        return null
+    }
+
+    private fun hasNarrowerDiscovery(baselineMode: String, currentMode: String): Boolean {
+        val bm = baselineMode.trim().uppercase()
+        val cm = currentMode.trim().uppercase()
+        if (bm.isBlank() || cm.isBlank() || bm == cm) return false
+        return cm == ScanMode.OT_SAFE.name && bm != ScanMode.OT_SAFE.name
+    }
+
+    fun computeDiff(
+        current: List<HostRecord>,
+        baseline: List<BaselineHost>,
+        includeOffline: Boolean,
+        currentMode: String = "",
+        baselineMode: String = "",
+        comparePorts: Boolean = true,
+        transformOffline: (HostRecord) -> HostRecord = { it }
+    ): List<HostRecord> {
+        if (baseline.isEmpty()) return current
+        val cm = currentMode.trim().uppercase()
+        // Treat legacy pre-v2.0.11 baselines (blank scanMode) as FULL when currentMode is known.
+        val bm = baselineMode.trim().uppercase().ifBlank { if (cm.isNotBlank()) ScanMode.FULL.name else "" }
+        val comparablePorts = if (comparePorts) comparablePortsForModes(bm, cm) else emptySet()
+        val skipRiskEscalation = bm == ScanMode.QUICK.name ||
+            bm == ScanMode.OT_SAFE.name ||
+            ((cm == ScanMode.QUICK.name || cm == ScanMode.OT_SAFE.name) && bm.isNotBlank() && bm != cm)
+        val skipNameDiff = bm.isNotBlank() && cm.isNotBlank() && bm != cm &&
+            (bm == ScanMode.OT_SAFE.name || cm == ScanMode.OT_SAFE.name)
+        val allowOffline = includeOffline && !hasNarrowerDiscovery(bm, cm)
+
+        val baseByMac = baseline.filter { it.mac.isNotBlank() }.associateBy { it.mac.lowercase() }
+        val baseByIp = baseline.associateBy { it.ip }
+        val matchedBaseIps = mutableSetOf<String>()
+        val result = mutableListOf<HostRecord>()
+
+        for (h in current) {
+            val prev = if (h.mac.isNotBlank()) {
+                baseByMac[h.mac.lowercase()] ?: baseByIp[h.ip]
+            } else {
+                baseByIp[h.ip]
+            }
+            if (prev == null) {
+                result.add(
+                    h.copy(
+                        diffStatus = DiffStatus.NEW,
+                        diffDetails = "Newly joined this network since baseline"
+                    )
+                )
+            } else {
+                matchedBaseIps.add(prev.ip)
+                val changes = mutableListOf<String>()
+                if (prev.ip != h.ip) changes.add("IP changed (${prev.ip} → ${h.ip})")
+                if (prev.mac.isNotBlank() && h.mac.isNotBlank() && !prev.mac.equals(h.mac, ignoreCase = true)) {
+                    changes.add("MAC changed (${prev.mac} → ${h.mac})")
+                }
+                if (!skipNameDiff && prev.bestName.isNotBlank() && h.bestName.isNotBlank() && !prev.bestName.equals(h.bestName, ignoreCase = true)) {
+                    changes.add("Name changed (${prev.bestName} → ${h.bestName})")
+                }
+                if (comparablePorts == null || comparablePorts.isNotEmpty()) {
+                    val prevPorts = prev.openPorts.toSet().let { if (comparablePorts != null) it.intersect(comparablePorts) else it }
+                    val currPorts = h.openPorts().toSet().let { if (comparablePorts != null) it.intersect(comparablePorts) else it }
+                    if ((prevPorts.isNotEmpty() || currPorts.isNotEmpty()) && prevPorts != currPorts) {
+                        val added = (currPorts - prevPorts).sorted()
+                        val removed = (prevPorts - currPorts).sorted()
+                        if (added.isNotEmpty()) changes.add("+ports ${added.take(6).joinToString(",")}")
+                        if (removed.isNotEmpty()) changes.add("-ports ${removed.take(6).joinToString(",")}")
+                    }
+                }
+                val prevRiskOrder = RiskLevel.entries.firstOrNull { it.key == prev.riskLevelKey }?.order ?: 0
+                if (!skipRiskEscalation && h.riskLevel.order > prevRiskOrder) {
+                    changes.add("Risk escalated (${prev.riskLevelKey.uppercase()} → ${h.riskLevel.label.uppercase()})")
+                }
+                if (changes.isNotEmpty()) {
+                    result.add(h.copy(diffStatus = DiffStatus.CHANGED, diffDetails = changes.joinToString("; ")))
+                } else {
+                    result.add(h.copy(diffStatus = DiffStatus.ONLINE, diffDetails = ""))
+                }
+            }
+        }
+
+        if (allowOffline) {
+            val currIps = current.map { it.ip }.toSet()
+            for (bh in baseline) {
+                if (bh.ip !in matchedBaseIps && bh.ip !in currIps) {
+                    val ghost = transformOffline(
+                        HostRecord(
+                            ip = bh.ip,
+                            aliveProbe = false,
+                            mac = bh.mac,
+                            vendor = bh.vendor,
+                            bestName = bh.bestName,
+                            category = DeviceCategory.fromKey(bh.categoryKey),
+                            categoryOverride = if (bh.categoryKey.startsWith("custom_")) bh.categoryKey else "",
+                            diffStatus = DiffStatus.OFFLINE,
+                            diffDetails = "Known host on this network did not respond"
+                        )
+                    )
+                    result.add(ghost.copy(diffStatus = DiffStatus.OFFLINE, diffDetails = "Known host on this network did not respond"))
+                }
+            }
+        }
+        return result.sortedBy { it.ipNumeric() }
     }
 }

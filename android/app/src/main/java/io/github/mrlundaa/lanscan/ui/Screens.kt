@@ -83,7 +83,11 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.zIndex
 import java.io.File
 import java.io.IOException
 import androidx.compose.material3.AlertDialog
@@ -190,6 +194,12 @@ fun LanScanApp(vm: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Hosts, 1 = Health & Security, 2 = Tools, 3 = Settings
+    var toolsMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(activeTab) {
+        if (activeTab == 2 && !toolsMounted) {
+            toolsMounted = true
+        }
+    }
     var preferredDetailTab by remember { mutableIntStateOf(0) }
     var showTopology by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -603,48 +613,62 @@ fun LanScanApp(vm: MainViewModel) {
                 }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ToolsScreen(
-                        state = state,
-                        modifier = if (activeTab == 2) Modifier.fillMaxSize() else Modifier.size(0.dp),
-                        isVisible = activeTab == 2,
-                        onSelectHost = { h ->
-                            preferredDetailTab = 0
-                            vm.selectHost(h.ip)
-                            activeTab = 0
-                        },
-                        onOpenTopology = { showTopology = true },
-                        onClearTimeline = { vm.clearTimeline() },
-                        onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
-                    )
-                    when (activeTab) {
-                        0 -> HostsWorkspace(
+                    if (toolsMounted) {
+                        val toolsVisible = activeTab == 2
+                        val toolsMod = if (toolsVisible) {
+                            Modifier.fillMaxSize().zIndex(1f)
+                        } else {
+                            Modifier.fillMaxSize().zIndex(-1f).graphicsLayer { alpha = 0f }.focusProperties { canFocus = false }.clearAndSetSemantics {}
+                        }
+                        ToolsScreen(
                             state = state,
-                            vm = vm,
-                            isTablet = isTablet,
-                            context = context,
-                            preferredDetailTab = preferredDetailTab,
-                            onSelectHostFromList = { ip ->
+                            modifier = toolsMod,
+                            isVisible = toolsVisible,
+                            onSelectHost = { h ->
                                 preferredDetailTab = 0
-                                vm.selectHost(ip)
-                            }
-                        )
-                        1 -> HealthDashboardScreen(
-                            state = state,
-                            vm = vm,
-                            onJumpToHost = { ip, focusSecurity ->
-                                preferredDetailTab = if (focusSecurity) 1 else 0
-                                vm.selectHost(ip)
+                                vm.selectHost(h.ip)
                                 activeTab = 0
                             },
+                            onOpenTopology = { showTopology = true },
+                            onClearTimeline = { vm.clearTimeline() },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
                         )
-                        2 -> Unit
-                        3 -> SettingsAndSupportScreen(
-                            state = state,
-                            vm = vm,
-                            onOpenUrl = { openUrl(context, it) },
-                            onShareMd = { showExportDialog = true }
-                        )
+                    }
+                    if (activeTab != 2) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize().zIndex(1f),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            when (activeTab) {
+                                0 -> HostsWorkspace(
+                                    state = state,
+                                    vm = vm,
+                                    isTablet = isTablet,
+                                    context = context,
+                                    preferredDetailTab = preferredDetailTab,
+                                    onSelectHostFromList = { ip ->
+                                        preferredDetailTab = 0
+                                        vm.selectHost(ip)
+                                    }
+                                )
+                                1 -> HealthDashboardScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onJumpToHost = { ip, focusSecurity ->
+                                        preferredDetailTab = if (focusSecurity) 1 else 0
+                                        vm.selectHost(ip)
+                                        activeTab = 0
+                                    },
+                                    onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
+                                )
+                                3 -> SettingsAndSupportScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onOpenUrl = { openUrl(context, it) },
+                                    onShareMd = { showExportDialog = true }
+                                )
+                            }
+                        }
                     }
                 }
             }
