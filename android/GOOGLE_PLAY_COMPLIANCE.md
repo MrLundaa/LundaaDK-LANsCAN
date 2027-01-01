@@ -55,7 +55,7 @@ cd android
 ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPlayRelease :app:lintFossRelease
 ```
 
-CI (`verify-android` in `.github/workflows/ci.yml`) currently runs the unit tests and `:app:lintPlayRelease` only, so run `:app:lintFossRelease` locally until CI covers it.
+CI (`verify-android` in `.github/workflows/ci.yml`) runs the unit tests plus both `:app:lintPlayRelease` and `:app:lintFossRelease`.
 
 Verify:
 - All FOSS & Play unit tests pass (`googlePlayComplianceGuardrails_mustNeverRegress` included).
