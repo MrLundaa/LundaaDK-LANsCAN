@@ -1397,6 +1397,8 @@ private fun SpyCheckTab(
                 Button(
                     enabled = !probing && state.hosts.isNotEmpty() && !state.showsHubResults(),
                     onClick = {
+                        // Demo addresses are invented; never send real probes to them.
+                        if (state.demoData) return@Button
                         probing = true
                         val ips = state.hosts.filter { it.diffStatus != DiffStatus.OFFLINE && it.ip != state.env?.localIp }.map { it.ip }
                         scope.launch {

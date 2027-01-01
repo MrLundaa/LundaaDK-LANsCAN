@@ -127,8 +127,10 @@ class Device:
         time.sleep(0.8)
 
     def size(self) -> tuple[int, int]:
-        m = re.search(r"Override size: (\d+)x(\d+)", self.shell("wm size")) or re.search(
-            r"Physical size: (\d+)x(\d+)", self.shell("wm size"))
+        out = self.shell("wm size")
+        m = re.search(r"Override size: (\d+)x(\d+)", out) or re.search(r"Physical size: (\d+)x(\d+)", out)
+        if m is None:
+            raise RuntimeError(f"Could not parse 'wm size' output: {out.strip()!r}")
         w, h = int(m.group(1)), int(m.group(2))
         rot = self.shell("dumpsys input | grep -m1 SurfaceOrientation", check=False)
         return (h, w) if re.search(r"SurfaceOrientation: [13]", rot) else (w, h)
@@ -242,7 +244,8 @@ def capture_profile(dev: Device, profile: Profile, version: str, out_dir: Path) 
 
     dev.tap("Choose Tools")
     dev.tap("IPAM Grid", exact=True)
-    dev.swipe_up(0.2 if tablet else 0.4)
+    # The 7" landscape viewport is short; a smaller scroll keeps the first candidate card whole.
+    dev.swipe_up({"tablet-7in": 0.1, "tablet-10in": 0.2}.get(profile.name, 0.4))
     dev.screenshot(files["05-ipam"], size)
 
     dev.tap("Choose Tools")

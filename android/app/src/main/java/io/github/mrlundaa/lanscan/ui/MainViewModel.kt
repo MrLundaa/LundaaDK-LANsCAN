@@ -59,6 +59,8 @@ internal fun refreshedScanTarget(
 }
 
 data class MainUiState(
+    /** True only in debug builds showing the store-screenshot demo network; disables live probes. */
+    val demoData: Boolean = false,
     val env: NetworkEnvInfo? = null,
     val targetRange: String = "192.168.1.1-192.168.1.254",
     val targetRangeUserEdited: Boolean = false,
@@ -201,6 +203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(
         MainUiState(
+            demoData = demoSource != null,
             themeMode = prefs.themeMode,
             palettePreset = prefs.palettePreset,
             subtleRowTint = prefs.subtleRowTint,
@@ -455,6 +458,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun checkForUpdates(manual: Boolean = true, initialDelayMs: Long = 0L) {
         if (!BuildConfig.ALLOW_SELF_UPDATE) return
         if (_state.value.checkingUpdates) return
+        if (manual && blockedInDemo()) return
         lastUpdateCheckAttemptMs = System.currentTimeMillis()
         _state.update { it.copy(checkingUpdates = true) }
         viewModelScope.launch(Dispatchers.IO) {

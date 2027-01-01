@@ -57,6 +57,32 @@ object CveEngine {
     private fun inRange(v: List<Int>, lo: List<Int>, hi: List<Int>): Boolean =
         cmpVer(v, lo) >= 0 && cmpVer(v, hi) < 0
 
+    internal enum class DistroPatch { FIXED, UNVERIFIED, NO_DISTRO }
+
+    /** First fixed Ubuntu package revision per OpenSSH version for CVE-2024-6387 (USN-6859-1). */
+    private val UBUNTU_REGRESSHION_FIXED = mapOf(
+        "8.9p1" to listOf(3, 0, 10),
+        "9.3p1" to listOf(1, 3, 6),
+        "9.6p1" to listOf(3, 13, 3)
+    )
+
+    /**
+     * Distro builds keep the upstream version string when they backport fixes, so the
+     * package revision decides. Debian 12 fixed CVE-2024-6387 in 1:9.2p1-2+deb12u3 (DSA-5724-1).
+     */
+    internal fun regreSSHionDistroPatch(banner: String): DistroPatch {
+        val low = banner.lowercase()
+        Regex("openssh_9\\.2p1 debian-\\S*\\+deb12u(\\d+)").find(low)?.let { m ->
+            return if ((m.groupValues[1].toIntOrNull() ?: 0) >= 3) DistroPatch.FIXED else DistroPatch.UNVERIFIED
+        }
+        Regex("openssh_(\\d+\\.\\d+p\\d+) ubuntu-(\\d+)ubuntu(\\d+)\\.(\\d+)").find(low)?.let { m ->
+            val fixed = UBUNTU_REGRESSHION_FIXED[m.groupValues[1]] ?: return DistroPatch.UNVERIFIED
+            val rev = m.groupValues.drop(2).map { it.toIntOrNull() ?: 0 }
+            return if (cmpVer(rev, fixed) >= 0) DistroPatch.FIXED else DistroPatch.UNVERIFIED
+        }
+        return if ("debian" in low || "ubuntu" in low) DistroPatch.UNVERIFIED else DistroPatch.NO_DISTRO
+    }
+
     fun evaluateOfflineCves(host: HostRecord): List<SecurityFinding> {
         val out = mutableListOf<SecurityFinding>()
         val seen = mutableSetOf<Pair<String, Int?>>()
@@ -86,7 +112,18 @@ object CveEngine {
                 val p = m.groupValues[3].toIntOrNull() ?: 0
                 val ver = listOf(maj, min, p)
                 val verS = "$maj.$min" + if (m.groupValues[3].isNotBlank()) "p$p" else ""
-                if (inRange(ver, listOf(8, 5, 0), listOf(9, 8, 0))) {
+                val distroPatch = regreSSHionDistroPatch(combined)
+                if (inRange(ver, listOf(8, 5, 0), listOf(9, 8, 0)) && distroPatch == DistroPatch.UNVERIFIED) {
+                    add(
+                        RiskLevel.MEDIUM,
+                        "OpenSSH $verS distro build may be vulnerable to regreSSHion (CVE-2024-6387)",
+                        "SSH banner reported a distro build of OpenSSH $verS on port ${s.port} ('${s.banner.take(70)}').",
+                        s.port,
+                        "OpenSSH 8.5p1–9.7p1 is affected by CVE-2024-6387 (regreSSHion), but Debian and Ubuntu backport the fix without changing the version string. This build's revision is not a known fixed one.",
+                        "If the host has not installed the distro security update, remote attackers may achieve unauthenticated root RCE.",
+                        "Install the distro's OpenSSH security update (Debian 12: 1:9.2p1-2+deb12u3 or newer; Ubuntu: see USN-6859-1) and restrict SSH to trusted admin VLANs."
+                    )
+                } else if (inRange(ver, listOf(8, 5, 0), listOf(9, 8, 0)) && distroPatch == DistroPatch.NO_DISTRO) {
                     add(
                         RiskLevel.HIGH,
                         "OpenSSH $verS potentially vulnerable to regreSSHion (CVE-2024-6387)",
@@ -107,7 +144,8 @@ object CveEngine {
                         "Upgrade OpenSSH or the host OS to a currently supported release."
                     )
                 }
-                if (Regex("ubuntu-.*(14\\.04|16\\.04|18\\.04)|debian-[56789]\\b|debian-10\\b").containsMatchIn(low)) {
+                // In "Debian-10+deb10u2" the "-10" is the package revision; only the +debNu suffix names the release.
+                if (Regex("ubuntu-.*(14\\.04|16\\.04|18\\.04)|\\+deb(?:[5-9]|10)u\\d").containsMatchIn(low)) {
                     add(
                         RiskLevel.MEDIUM,
                         "End-of-Life Linux distribution banner detected via SSH",

@@ -1273,6 +1273,36 @@ class LanScanUnitTests {
     }
 
     @Test
+    fun sshBanner_debianRevisionAndDistroBackports_matchSharedDesktopRules() {
+        // Banner -> (expected EOL product or null, expected regreSSHion severity or null). Shared with desktop.
+        val cases = listOf(
+            "SSH-2.0-OpenSSH_10.0p2 Debian-7" to (null to null),
+            "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3" to (null to null),
+            "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u2" to (null to RiskLevel.MEDIUM),
+            "SSH-2.0-OpenSSH_7.9p1 Debian-10+deb10u2" to ("Debian 10" to null),
+            "SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3" to ("Debian 11" to null),
+            "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10" to (null to null),
+            "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6" to (null to RiskLevel.MEDIUM),
+            "SSH-2.0-OpenSSH_9.6p1" to (null to RiskLevel.HIGH)
+        )
+        for ((banner, expected) in cases) {
+            val (eolProduct, regreSSHion) = expected
+            val host = HostRecord(ip = "10.10.0.30", services = listOf(ServiceInfo(port = 22, banner = banner)))
+            val eol = EolEngine.evaluateHost(host, todayIso = "2026-12-31").findings.map { it.title }
+            if (eolProduct == null) assertTrue("$banner EOL: $eol", eol.isEmpty())
+            else assertEquals("$banner EOL: $eol", 1, eol.count { eolProduct in it })
+
+            val cves = CveEngine.evaluateOfflineCves(host)
+            assertEquals(banner, regreSSHion, cves.firstOrNull { "CVE-2024-6387" in it.title }?.severity)
+            val legacyEol = cves.any { it.title == "End-of-Life Linux distribution banner detected via SSH" }
+            assertEquals(banner, eolProduct == "Debian 10", legacyEol)
+        }
+        // Debian 11 is still supported before its 2026-08-31 EOL.
+        val bullseye = HostRecord(ip = "10.10.0.31", services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3")))
+        assertTrue(EolEngine.evaluateHost(bullseye, todayIso = "2026-08-30").findings.isEmpty())
+    }
+
+    @Test
     fun hardening_eolFalsePositiveImmunity_andCveEolTlsDeduplication() {
         // 1) Friendly hostnames containing distro codenames must NEVER trigger false-positive EOL alerts
         for (friendly in listOf("buster-iphone", "focal-speaker", "stretch-band")) {
