@@ -1,5 +1,8 @@
 # Copilot instructions for LANsCAN
 
+Shared rules for all agents (ownership, git, review, handoffs, release checklist) are in
+[`AGENTS.md`](../AGENTS.md). This file only adds Copilot-specific instructions.
+
 ## Google Play screenshots
 
 - `packaging/android/play-store/screenshots/` holds the Play Store screenshots (phone, 7-inch and 10-inch tablet).
