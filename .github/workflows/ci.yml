@@ -10,10 +10,10 @@ jobs:
   verify-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -24,25 +24,7 @@ jobs:
           python3 -m pip install --quiet PySide6
 
       - name: Check version consistency across packaging files
-        run: |
-          python3 - <<'EOF'
-          import re
-          ver = open("VERSION").read().strip()
-          assert re.fullmatch(r"\d+\.\d+\.\d+", ver), f"Bad SemVer: {ver}"
-          checks = [
-              ("netscan/__init__.py", f'__version__ = "{ver}"'),
-              ("pyproject.toml", f'version = "{ver}"'),
-              ("packaging/arch/PKGBUILD", f"pkgver={ver}"),
-              ("packaging/deb/control.in", f"Version: {ver}"),
-              ("packaging/rpm/lanscan.spec", f"Version:        {ver}"),
-              ("packaging/windows/installer.iss", f'#define MyAppVersion "{ver}"'),
-              ("android/app/build.gradle.kts", f'versionName = "{ver}"'),
-          ]
-          for path, expected in checks:
-              txt = open(path).read()
-              assert expected in txt, f"{path} missing {expected!r}"
-          print(f"All packaging files match VERSION {ver}")
-          EOF
+        run: python3 scripts/check_version_consistency.py
 
       - name: Compile check, CLI version & Python unit tests
         env:
@@ -62,10 +44,10 @@ jobs:
   verify-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -84,12 +66,12 @@ jobs:
   verify-android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Enforce Google Play Compliance Guardrails
         run: |
           python3 - <<'EOF'

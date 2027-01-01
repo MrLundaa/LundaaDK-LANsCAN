@@ -1,0 +1,10 @@
+include LICENSE
+include PRIVACY.md
+include THIRD_PARTY_LICENSES.md
+include SECURITY.md
+include CHANGELOG.md
+include README.md
+include VERSION
+include docs/USER_MANUAL.md
+include packaging/lanscan.desktop
+include assets/netscan.svg

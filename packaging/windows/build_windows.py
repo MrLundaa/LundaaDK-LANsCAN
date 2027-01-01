@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,58 @@ SVG_PATH = os.path.join(ROOT, "assets", "netscan.svg")
 ICO_PATH = os.path.join(ROOT, "netscan", "assets", "lanscan.ico")
 OUI_PATH = os.path.join(ROOT, "netscan", "assets", "oui.txt")
 ISS_PATH = os.path.join(ROOT, "packaging", "windows", "installer.iss")
+VERSION_PATH = os.path.join(ROOT, "VERSION")
+VERSION_INFO_PATH = os.path.join(ROOT, "build", "pyinstaller", "version_info.txt")
+
+
+def read_version() -> tuple[str, tuple[int, int, int, int]]:
+    """Read SemVer from VERSION and return (ver_str, (major, minor, patch, 0))."""
+    with open(VERSION_PATH, "r", encoding="utf-8") as f:
+        ver = f.read().strip()
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", ver)
+    if not m:
+        raise ValueError(f"Invalid VERSION {ver!r}; expected MAJOR.MINOR.PATCH")
+    return ver, (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0)
+
+
+def generate_version_file(output_path: str = VERSION_INFO_PATH) -> str:
+    """Generate a PyInstaller VSVersionInfo file so LANsCAN.exe embeds PE version metadata."""
+    ver, ver_tuple = read_version()
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    content = f"""# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={ver_tuple},
+    prodvers={ver_tuple},
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+      StringTable(
+        '040904B0',
+        [StringStruct('CompanyName', 'MrLundaa (LundaaDK)'),
+         StringStruct('FileDescription', 'LANsCAN - Multi-Layer Local Network Scanner & Security Auditor'),
+         StringStruct('FileVersion', '{ver}.0'),
+         StringStruct('InternalName', 'LANsCAN'),
+         StringStruct('LegalCopyright', 'Copyright (C) MrLundaa (LundaaDK) - GPL-3.0-or-later'),
+         StringStruct('OriginalFilename', 'LANsCAN.exe'),
+         StringStruct('ProductName', 'LANsCAN'),
+         StringStruct('ProductVersion', '{ver}')])
+      ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    print(f"Generated Windows PE version info ({ver}): {output_path}")
+    return output_path
 
 
 def build_ico() -> None:
@@ -68,7 +121,7 @@ def fetch_oui_table() -> None:
         print(f"Warning: could not fetch IEEE OUI table ({e}); continuing without bundled OUI.")
 
 
-def run_pyinstaller() -> None:
+def run_pyinstaller(version_file: str) -> None:
     sep = ";" if sys.platform == "win32" else ":"
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -78,6 +131,7 @@ def run_pyinstaller() -> None:
         "--windowed",
         "--name", "LANsCAN",
         "--icon", ICO_PATH,
+        "--version-file", version_file,
         "--add-data", f"{os.path.join(ROOT, 'netscan', 'assets')}{sep}netscan/assets",
         "--add-data", f"{os.path.join(ROOT, 'docs', 'USER_MANUAL.md')}{sep}docs",
         "--hidden-import", "zeroconf",
@@ -113,7 +167,8 @@ def run_inno_setup() -> None:
 def main() -> int:
     build_ico()
     fetch_oui_table()
-    run_pyinstaller()
+    version_file = generate_version_file()
+    run_pyinstaller(version_file)
     run_inno_setup()
     print("Windows build complete! Output in dist/:")
     for fn in os.listdir(os.path.join(ROOT, "dist")):

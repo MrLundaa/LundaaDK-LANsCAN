@@ -26,6 +26,11 @@ modules:
       - install -Dm644 packaging/lanscan.desktop /app/share/applications/io.github.mrlundaa.LANsCAN.desktop
       - install -Dm644 assets/netscan.svg /app/share/icons/hicolor/scalable/apps/io.github.mrlundaa.LANsCAN.svg
       - install -Dm644 packaging/flatpak/io.github.mrlundaa.LANsCAN.metainfo.xml /app/share/metainfo/io.github.mrlundaa.LANsCAN.metainfo.xml
+      - install -Dm644 docs/USER_MANUAL.md /app/lib/lanscan/docs/USER_MANUAL.md
+      - install -Dm644 docs/USER_MANUAL.md /app/share/doc/lanscan/USER_MANUAL.md
+      - install -Dm644 PRIVACY.md /app/share/doc/lanscan/PRIVACY.md
+      - install -Dm644 SECURITY.md /app/share/doc/lanscan/SECURITY.md
+      - install -Dm644 README.md /app/share/doc/lanscan/README.md
       - install -Dm644 LICENSE /app/share/licenses/lanscan/LICENSE
       - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/lanscan/THIRD_PARTY_LICENSES.md
     sources:

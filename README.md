@@ -149,15 +149,17 @@ cd LundaaDK-LANsCAN
 # or: sudo ./install.sh --system
 ```
 
-### Python (`pipx` / `pip`), Flatpak & AppImage
+### Python (`pipx` / `pip`), Flatpak & AppImage *(local build)*
+> **Note:** Flatpak and AppImage are currently built locally from the repository scripts below rather than hosted on Flathub or GitHub Releases.
+
 ```bash
-# pipx:
+# pipx (from the GitHub Release wheel):
 pipx install lanscan-2.0.12-py3-none-any.whl
 
-# Flatpak:
+# Flatpak (build & install locally from a cloned repo):
 flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.mrlundaa.LANsCAN.yml
 
-# AppImage (requires appimagetool):
+# AppImage (build locally from a cloned repo; requires appimagetool):
 ./packaging/appimage/build_appimage.sh
 ```
 

@@ -12,7 +12,7 @@
       posture analysis, TLS certificate expiry tracking, and security auditing.
     </p>
   </description>
-  <launchable type="desktop-id">lanscan.desktop</launchable>
+  <launchable type="desktop-id">io.github.mrlundaa.LANsCAN.desktop</launchable>
   <developer id="io.github.mrlundaa">
     <name>MrLundaa (LundaaDK)</name>
   </developer>

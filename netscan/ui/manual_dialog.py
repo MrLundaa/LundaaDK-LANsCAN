@@ -58,6 +58,9 @@ def load_user_manual_markdown() -> str:
     pkg_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     candidates.extend([
         os.path.join(pkg_root, "docs", "USER_MANUAL.md"),
+        os.path.join(sys.prefix, "share", "doc", "lanscan", "USER_MANUAL.md"),
+        "/app/lib/lanscan/docs/USER_MANUAL.md",
+        "/app/share/doc/lanscan/USER_MANUAL.md",
         "/usr/lib/lanscan/docs/USER_MANUAL.md",
         "/usr/share/doc/lanscan/USER_MANUAL.md",
         os.path.join(os.getcwd(), "docs", "USER_MANUAL.md"),

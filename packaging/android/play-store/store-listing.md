@@ -41,7 +41,7 @@ DEFENSIVE SECURITY, OFFLINE CVE/EOL & PRIVACY AUDIT
 
 VISUAL SYSADMIN TOOLS & 24/7 HUB COMPANION
 • Interactive Editable Network Topology Map (assign switches/APs, Wired vs. Wi-Fi links, and port labels).
-• Visual /24 IPAM Utilization Grid with 1-tap free static IP picker.
+• Visual /24 IPAM Utilization Grid with unobserved-IP candidate copy helper (verify DHCP leases before assigning static IPs).
 • Visual Switch Front-Panel (SNMPv2c & SNMPv3) showing port link LEDs, speeds, PoE watts, and connected hosts.
 • 2D Wi-Fi Floorplan Signal Heatmap painter, Internet (WAN) Speed & Bufferbloat grade, Local LAN Speed Test, Ping/Traceroute, DNS/WHOIS, Subnet Calculator, and Wake-on-LAN.
 • Optional Zero-Cloud 24/7 Hub Companion Sync: connect directly over LAN, WireGuard, or Tailscale to your self-hosted LANsCAN server.
@@ -114,10 +114,10 @@ LANsCAN audits TLS certificates on local private RFC1918 LAN devices (e.g. route
 
 ```text
 <en-US>
-• Initial Google Play release of LANsCAN v2.0.6 (targeting Android 16 / API 36).
+• LANsCAN v<VERSION> (targeting Android 16 / API 36).
 • Multi-layer local Wi-Fi discovery (mDNS, SSDP, WS-Discovery/ONVIF, Ubiquiti, MikroTik MNDP, NetBIOS, SNMPv2c/v3, safe IPP, multi-resolver DNS, Smart Home & BMC probes).
 • Defensive Security Dashboard with X.509 TLS certificate expiry auditing, offline CISA KEV & OS EOL checks, and DNS fix generator.
-• Interactive Editable Topology Map, Visual /24 IPAM Grid, Switch Front-Panel, 2D Wi-Fi Heatmap, WAN Speed/Bufferbloat test, and optional 24/7 self-hosted Hub sync.
+• Interactive Editable Topology Map, adaptive Visual /24 IPAM Grid, Switch Front-Panel, 2D Wi-Fi Heatmap, WAN Speed/Bufferbloat test, and optional 24/7 self-hosted Hub sync.
 • 100% free, open-source (GPLv3), ad-free, and zero-telemetry.
 </en-US>
 ```
