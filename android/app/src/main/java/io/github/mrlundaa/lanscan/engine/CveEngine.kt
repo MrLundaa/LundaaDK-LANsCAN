@@ -72,15 +72,17 @@ object CveEngine {
      */
     internal fun regreSSHionDistroPatch(banner: String): DistroPatch {
         val low = banner.lowercase()
-        Regex("openssh_9\\.2p1 debian-\\S*\\+deb12u(\\d+)").find(low)?.let { m ->
+        // Some sshd builds drop the "Debian"/"Ubuntu" word (e.g. "OpenSSH_9.2p1 -2+deb12u10"), so match the revision alone.
+        Regex("openssh_9\\.2p1\\b.*\\+deb12u(\\d+)").find(low)?.let { m ->
             return if ((m.groupValues[1].toIntOrNull() ?: 0) >= 3) DistroPatch.FIXED else DistroPatch.UNVERIFIED
         }
-        Regex("openssh_(\\d+\\.\\d+p\\d+) ubuntu-(\\d+)ubuntu(\\d+)\\.(\\d+)").find(low)?.let { m ->
+        Regex("openssh_(\\d+\\.\\d+p\\d+) (?:ubuntu)?-(\\d+)ubuntu(\\d+)\\.(\\d+)").find(low)?.let { m ->
             val fixed = UBUNTU_REGRESSHION_FIXED[m.groupValues[1]] ?: return DistroPatch.UNVERIFIED
             val rev = m.groupValues.drop(2).map { it.toIntOrNull() ?: 0 }
             return if (cmpVer(rev, fixed) >= 0) DistroPatch.FIXED else DistroPatch.UNVERIFIED
         }
-        return if ("debian" in low || "ubuntu" in low) DistroPatch.UNVERIFIED else DistroPatch.NO_DISTRO
+        val distroMarker = Regex("\\b(?:debian|ubuntu)\\b|\\+deb\\d+u\\d+|\\d+ubuntu\\d+").containsMatchIn(low)
+        return if (distroMarker) DistroPatch.UNVERIFIED else DistroPatch.NO_DISTRO
     }
 
     /** CVE-2024-6387 affects upstream OpenSSH 8.5p1 through 9.7p1. */
