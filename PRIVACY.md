@@ -1,6 +1,6 @@
 # Privacy Policy — LANsCAN
 
-**Effective Date:** 2026-12-31  
+**Effective Date:** 2027-01-01  
 **Developer:** MrLundaa (LundaaDK)
 
 ## Zero Data Collection
@@ -20,7 +20,9 @@ By default, LANsCAN sends packets **only** to the local network range or host ex
 - **Internet Speed & Bufferbloat Test (Tools → Net Tools):** When tapped by the user, downloads a temporary test payload over HTTPS from `speed.cloudflare.com` to measure throughput and latency.
 - **DNS / WHOIS / Traceroute Diagnostics (Tools → Net Tools):** Queries the domain, IP, or DNS resolver explicitly entered by the user.
 - **Optional Self-Hosted 24/7 LANsCAN Hub Sync (Settings):** Connects only to the user's own self-hosted LANsCAN server URL (e.g., over local LAN, WireGuard, or Tailscale) when manually configured.
-- **Optional Wi-Fi Watchdog Webhooks (Settings):** Sends local alert summaries only to a webhook URL manually entered by the user (e.g., Discord, Slack, ntfy, or Gotify).
+- **Optional Wi-Fi Watchdog Webhooks (Settings):** Sends local alert summaries only to a webhook URL manually entered by the user (e.g., Discord, Slack, ntfy, Gotify, Telegram, Pushover, or Teams).
+- **Optional Offline CISA KEV Pack Updater (Desktop & CLI):** When explicitly triggered by the user (*Update Offline CISA KEV Pack* or `--update-cve-db`), downloads the public-domain U.S. CISA Known Exploited Vulnerabilities JSON catalog over HTTPS from `www.cisa.gov` into local cache (`~/.config/netscan/cve_pack.json`).
+- **Optional Self-Hosted Infrastructure Integrations (Desktop & CLI):** Opt-in read-only connectors (Proxmox VE, TrueNAS SCALE, UniFi, MikroTik, AdGuard Home, Pi-hole, OPNsense, NetBox, Active Directory/LDAP, Home Assistant MQTT, SMTP alerting) connect strictly to host addresses explicitly configured by the user.
 - **Optional Update Checks (Desktop & Android FOSS GitHub builds only; disabled in Google Play builds):** Performs a read-only HTTPS GET request to GitHub's public Releases API to check whether a newer version is available.
 
 ## Permissions (Android)

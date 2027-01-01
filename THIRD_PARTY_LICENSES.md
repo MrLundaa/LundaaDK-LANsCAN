@@ -10,7 +10,7 @@ LANsCAN is engineered to operate **completely independently** without requiring 
 
 - **Headless CLI, 24/7 Web Hub (`--web`), Passive Sensor, SNMPv2c/v3, MQTT 3.1.1, Proxmox/UniFi/MikroTik Connectors, PCAP/JA4/p0f Decoder, OT-Safe Modbus/OPC UA Probes & Local MCP Server (`--mcp`):** Require **only the Python 3.10+ Standard Library** — zero third-party networking libraries (`scapy`, `python-nmap`, `paramiko`, `pysnmp`, `requests`, `flask`, etc. are not used).
 - **Android App (FOSS & Google Play):** 100% original clean-room Kotlin stdlib networking engine using only standard Google AndroidX / Jetpack Compose / Kotlin Coroutines libraries (Apache-2.0). Zero third-party scanning SDKs, zero analytics, zero ads.
-- **Open Standards Only:** Every wire protocol and export format implemented in LANsCAN (TCP/UDP/ICMP/ARP, RFC 1035 DNS, RFC 6762 mDNS, RFC 1001/1002 NetBIOS, SSDP/UPnP, OASIS WS-Discovery, RFC 1157/1905/3414/3826 SNMPv1/v2c/v3 + FIPS-197 AES-128, IEEE 802.1D/Q/AB MIBs, RFC 8011 IPP, RFC 3954 NetFlow v5, sFlow v5, RFC 3164/5424 Syslog, RFC 4511 LDAPv3, OASIS MQTT 3.1.1, TLS ClientHello, Modbus TCP MEI 43/14, OPC UA HEL/ACK, libpcap, mxGraph XML, Mermaid, OOXML `.vsdx`) is an open, public specification implemented from scratch.
+- **Open Standards Only:** Every wire protocol and export format implemented in LANsCAN (TCP/UDP/ICMP/ARP, RFC 1035 DNS, RFC 6762 mDNS, RFC 1001/1002 NetBIOS, SSDP/UPnP, OASIS WS-Discovery, RFC 1157/1905/3414/3826 SNMPv1/v2c/v3 + FIPS-197 AES-128, IEEE 802.1D/Q/AB MIBs, RFC 8011 IPP, RFC 3954 NetFlow v5, sFlow v5, RFC 3164/5424 Syslog, RFC 4511 LDAPv3, OASIS MQTT 3.1.1, TLS ClientHello, Modbus TCP MEI 43/14, OPC UA HEL/ACK, BACnet/IP UDP 47808, EtherNet/IP CIP UDP 44818, libpcap, mxGraph XML, Mermaid, OOXML `.vsdx`) is an open, public specification implemented from scratch.
 
 ---
 
@@ -36,6 +36,15 @@ If LANsCAN is packaged into a standalone bundle (Windows `.exe`, macOS `.dmg`, A
 | **Kotlinx Coroutines** | Apache-2.0 | Structured asynchronous concurrency |
 | **Material Components for Android** | Apache-2.0 | Android base theme compatibility |
 | **JUnit 4** *(test-only)* | EPL-1.0 | Unit test runner (not shipped in APK/AAB) |
+
+### Build, Packaging & Screenshot Tooling (Not Runtime Dependencies)
+
+| Tool / Library | License | Usage |
+|---|---|---|
+| **setuptools / build** | MIT | Python wheel and source tarball packaging (`pyproject.toml`) |
+| **Pillow** | MIT-CMU | Build-time `.ico`/`.icns` icon generation and Play Store screenshot PNG conversion |
+| **PyInstaller** | GPL-2.0-or-later (with bootloader exception) | Standalone Windows and macOS release bundle packaging in CI |
+| **Inno Setup 6** | Inno Setup License | Windows `.exe` installer compilation in CI |
 
 ---
 

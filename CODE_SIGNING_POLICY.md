@@ -15,7 +15,7 @@ When enabled, Windows release signing applies exclusively to official release ar
 No third-party or closed-source binaries are submitted for signing outside of the standard open-source Python runtime dependencies bundled by PyInstaller as documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ### Build Provenance & Security Controls
-- **100% Public Source & Build:** All official releases are compiled exclusively on **GitHub-hosted runners** (`windows-latest`, `ubuntu-latest`) directly from signed/tagged commits on `main`.
+- **100% Public Source & Build:** All official releases are compiled exclusively on **GitHub-hosted runners** (`ubuntu-latest`, `windows-latest`, `macos-latest`, plus official `fedora:latest` and `archlinux:latest` build containers) directly from tagged commits on `main`.
 - **Two-Factor Authentication (2FA):** All repository maintainers and SignPath approvers enforce 2FA on both GitHub and SignPath.
 - **Manual Approval Gate:** Production signing requests submitted by GitHub Actions require explicit approval in SignPath before release signing completes.
 
@@ -25,9 +25,17 @@ No third-party or closed-source binaries are submitted for signing outside of th
 | **Committer / Maintainer** | `MrLundaa` (LundaaDK) | Source code authorship, dependency auditing, and release tagging |
 | **Reviewer / Approver** | `MrLundaa` (LundaaDK) | Verifying build provenance and approving signing requests in SignPath |
 
+## macOS App Bundle Signing
+
+Official macOS builds (`LANsCAN-<version>-macos.dmg`) are built on GitHub-hosted `macos-latest` runners. After patching `LANsCAN.app/Contents/Info.plist` with the release version and bundle identifier (`io.github.mrlundaa.lanscan`), CI re-signs the bundle with an ad-hoc signature (`codesign --force --deep --sign -`) and enforces `codesign --verify --deep --strict --verbose=2` before creating the DMG. Apple Developer ID signing and notarization are not yet configured, so macOS Gatekeeper may warn on first launch (always verify `SHA256SUMS.txt`).
+
 ## Android App Signing
 
 Official Android builds (`LANsCAN-<version>-android.apk` for FOSS / GitHub Releases and `LANsCAN-<version>-android-play.aab` for Google Play) are built on GitHub-hosted `ubuntu-latest` runners and signed with the maintainer's private release upload keystore stored exclusively in encrypted GitHub Actions Secrets (with Google Play App Signing managing Play Store distribution keys). Neither release APKs nor release bundles may fall back to unsigned outputs or the debug key. Gradle expects `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`; local release APK and bundle builds fail fast if any release signing credential is not configured.
+
+Every release build automatically runs `scripts/verify_android_signing.py` in CI (`apksigner verify` on the APK and `jarsigner -verify` + `keytool -printcert` on the Play AAB), failing the release immediately if either artifact is unsigned, debug-signed, mismatched, or does not match the pinned maintainer certificate:
+- **Certificate DN:** `CN=MrLundaa, O=LundaaDK, C=DK`
+- **Pinned SHA-256:** `5c33427858fb5c95b15f9925b29fb2ec7b5514232afc3a3a3d500eb3b7716f39`
 
 ## Privacy Policy
 
