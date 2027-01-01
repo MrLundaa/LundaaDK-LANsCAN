@@ -64,8 +64,11 @@ PRIVACY FIRST — 100% LOCAL & OPEN SOURCE
 |---|---|---|
 | **App icon** | `packaging/android/play-store/icon-512.png` | `512 × 512` PNG |
 | **Feature graphic** | `packaging/android/play-store/feature-graphic-1024x500.png` | `1024 × 500` PNG |
-| **Phone screenshots** | Capture 4–6 screenshots on your phone (Dark & Light mode, Host List, Host Detail Inspector, Security Dashboard, Topology / IPAM Grid, Settings) | Min 2 required |
-| **7" / 10" Tablet screenshots** | Optional (recommended — showcases the adaptive Split-View!) | 16:9 or 16:10 |
+| **Phone screenshots** | `packaging/android/play-store/screenshots/phone/` (8 files) | `1080 × 1920` PNG (9:16) |
+| **7-inch tablet screenshots** | `packaging/android/play-store/screenshots/tablet-7in/` (8 files) | `1920 × 1080` PNG (16:9) |
+| **10-inch tablet screenshots** | `packaging/android/play-store/screenshots/tablet-10in/` (8 files) | `2560 × 1440` PNG (16:9) |
+
+Screenshots use a fictional demo network that exists only in debug builds, and are regenerated for every app version with `capture_screenshots.py`. See `screenshots/README.md` for the app version they show and the alt text to paste into Play Console.
 
 ---
 

@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.mrlundaa.lanscan.demo.DemoHooks
 import io.github.mrlundaa.lanscan.ui.LanScanApp
 import io.github.mrlundaa.lanscan.ui.MainViewModel
 import io.github.mrlundaa.lanscan.ui.theme.LanScanTheme
@@ -18,6 +19,7 @@ import io.github.mrlundaa.lanscan.model.ThemeMode
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) DemoHooks.handleLaunchIntent(this, intent)
         enableEdgeToEdge()
         setContent {
             val vm: MainViewModel = viewModel()

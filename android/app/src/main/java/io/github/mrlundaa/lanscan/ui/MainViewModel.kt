@@ -6,12 +6,14 @@ import androidx.lifecycle.viewModelScope
 import io.github.mrlundaa.lanscan.BuildConfig
 import io.github.mrlundaa.lanscan.data.AppPreferences
 import io.github.mrlundaa.lanscan.data.TIMELINE_LIMIT
+import io.github.mrlundaa.lanscan.demo.DemoHooks
 import io.github.mrlundaa.lanscan.engine.HostClassifier
 import io.github.mrlundaa.lanscan.engine.HubSyncClient
 import io.github.mrlundaa.lanscan.engine.LanScanner
 import io.github.mrlundaa.lanscan.engine.NetworkEnv
 import io.github.mrlundaa.lanscan.engine.ProtocolProbes
 import io.github.mrlundaa.lanscan.engine.ReportExporter
+import io.github.mrlundaa.lanscan.engine.ScanDataSource
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.UpdateInfo
 import io.github.mrlundaa.lanscan.engine.WatchdogJobService
@@ -185,6 +187,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastUpdateCheckSuccessMs: Long = 0L
     private var lastUpdateCheckAttemptMs: Long = 0L
 
+    /** Non-null only in debug builds with the store-screenshot demo network switched on. */
+    private val demoSource: ScanDataSource? get() = DemoHooks.dataSource(getApplication())
+
+    private fun detectEnv(): NetworkEnvInfo? = demoSource?.detectEnv() ?: NetworkEnv.detectActiveNetwork(getApplication())
+
+    /** Keeps demo mode from sending real packets to invented addresses. */
+    private fun blockedInDemo(): Boolean {
+        if (demoSource == null) return false
+        _state.update { it.copy(toastMessage = "Not available with demo data.") }
+        return true
+    }
+
     private val _state = MutableStateFlow(
         MainUiState(
             themeMode = prefs.themeMode,
@@ -230,7 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         minSuccessIntervalMs: Long = 15L * 60L * 1000L,
         initialDelayMs: Long = 0L
     ) {
-        if (!BuildConfig.ALLOW_SELF_UPDATE) return
+        if (!BuildConfig.ALLOW_SELF_UPDATE || demoSource != null) return
         val now = System.currentTimeMillis()
         // Debounce rapid lifecycle events within 15 seconds
         if (now - lastUpdateCheckAttemptMs < 15_000L) return
@@ -240,7 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshNetworkEnv(forceTargetUpdate: Boolean = false) {
-        val env = NetworkEnv.detectActiveNetwork(getApplication())
+        val env = detectEnv()
         val previous = lastDetectedEnv
         _state.update {
             val target = refreshedScanTarget(it.targetRange, previous, env, forceTargetUpdate, it.scanning, it.targetRangeUserEdited)
@@ -543,8 +557,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         remoteHubScanJob?.cancel()
-        val envNow = NetworkEnv.detectActiveNetwork(getApplication())
+        val envNow = detectEnv()
         val cur = _state.value
+        val source = demoSource
         val gw = envNow?.gatewayIp.orEmpty()
         val remembered = prefs.findRememberedNetwork(cur.targetRange, gw)
         _state.update {
@@ -571,28 +586,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val supKeys = prefs.getSuppressedFindingKeys()
         scanJob = viewModelScope.launch {
             try {
-                val results = scanner.runScan(
-                    targetRange = cur.targetRange,
-                    env = envNow ?: cur.env,
-                    mode = cur.scanMode,
-                    onProgress = { pct, msg ->
-                        _state.update { it.copy(progressPct = pct, progressMessage = msg) }
-                    },
-                    onHostsUpdate = { partial ->
-                        val annotated = partial.map { applySingleAnnotation(it, annotations, supKeys) }
-                        val diffed = if (remembered != null) {
-                            computeDiff(
-                                annotated,
-                                remembered.hosts,
-                                includeOffline = false,
-                                currentMode = cur.scanMode.name,
-                                baselineMode = remembered.scanMode,
-                                comparePorts = false
-                            )
-                        } else annotated
-                        _state.update { it.copy(hosts = diffed) }
-                    }
-                )
+                val onProgress: (Int, String) -> Unit = { pct, msg ->
+                    _state.update { it.copy(progressPct = pct, progressMessage = msg) }
+                }
+                val onHostsUpdate: (List<HostRecord>) -> Unit = { partial ->
+                    val annotated = partial.map { applySingleAnnotation(it, annotations, supKeys) }
+                    val diffed = if (remembered != null) {
+                        computeDiff(
+                            annotated,
+                            remembered.hosts,
+                            includeOffline = false,
+                            currentMode = cur.scanMode.name,
+                            baselineMode = remembered.scanMode,
+                            comparePorts = false
+                        )
+                    } else annotated
+                    _state.update { it.copy(hosts = diffed) }
+                }
+                val results = source?.runScan(cur.targetRange, envNow ?: cur.env, cur.scanMode, onProgress, onHostsUpdate)
+                    ?: scanner.runScan(cur.targetRange, envNow ?: cur.env, cur.scanMode, onProgress, onHostsUpdate)
                 val annotated = results.map { applySingleAnnotation(it, annotations, supKeys) }
                 val finalHosts: List<HostRecord>
                 val activeBaseline: RememberedNetwork?
@@ -665,6 +677,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deepScanHost(host: HostRecord) {
         if (_state.value.deepScanningIp != null || _state.value.scanning || _state.value.hubSyncing) return
+        if (blockedInDemo()) return
         _state.update { it.copy(deepScanningIp = host.ip, progressPct = 10, progressMessage = "Deep scanning ${host.ip}...") }
         deepScanJob = viewModelScope.launch {
             try {
@@ -694,6 +707,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runPingDiagnostics(host: HostRecord) {
         if (_state.value.pingingIp != null) return
+        if (blockedInDemo()) return
         _state.update { it.copy(pingingIp = host.ip) }
         viewModelScope.launch(Dispatchers.IO) {
             val res = ProtocolProbes.runPingTest(host.ip, count = 5)
@@ -722,6 +736,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendWakeOnLan(host: HostRecord) {
+        if (blockedInDemo()) return
         viewModelScope.launch(Dispatchers.IO) {
             val ok = ProtocolProbes.sendWakeOnLan(host.mac)
             _state.update {
