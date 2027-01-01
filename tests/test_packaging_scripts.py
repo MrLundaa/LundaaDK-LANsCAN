@@ -28,7 +28,10 @@ class TestPackagingScripts(unittest.TestCase):
         self.assertEqual(errors, [], f"Unexpected consistency errors for {ver}: {errors}")
 
         _, tag_errors = mod.check_consistency(root=ROOT, expected_tag=f"v{ver}")
-        self.assertEqual(tag_errors, [])
+        # Screenshots may legitimately lag VERSION between a bump commit and emulator capture;
+        # tag-gate enforcement on screenshots is tested explicitly below.
+        non_ss_tag_errors = [e for e in tag_errors if "screenshots" not in e]
+        self.assertEqual(non_ss_tag_errors, [], f"Unexpected tag errors for {ver}: {non_ss_tag_errors}")
 
         _, bad_tag_errors = mod.check_consistency(root=ROOT, expected_tag="v9.9.9")
         self.assertTrue(any("does not match VERSION" in e for e in bad_tag_errors))
@@ -109,20 +112,42 @@ class TestPackagingScripts(unittest.TestCase):
             with open(os.path.join(tmp, "VERSION"), encoding="utf-8") as f:
                 ver = f.read().strip()
 
-            # Without --tag: warns, does NOT fail
+            # Without --tag (local env): warns on stderr, does NOT fail
+            from unittest import mock
+
             out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                rc = mod.main(["--root", tmp])
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = mod.main(["--root", tmp])
             self.assertEqual(rc, 0, f"Expected warning-only exit 0 without --tag; stderr={err.getvalue()}")
             self.assertIn("WARNING:", err.getvalue())
             self.assertIn("screenshots/README.md", err.getvalue())
 
-            # With --tag: hard fails
+            # Without --tag (GitHub Actions env): emits ::warning:: on stdout, does NOT fail
+            out_ga, err_ga = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                with redirect_stdout(out_ga), redirect_stderr(err_ga):
+                    rc_ga = mod.main(["--root", tmp])
+            self.assertEqual(rc_ga, 0, f"Expected warning-only exit 0 on Actions; stdout={out_ga.getvalue()}")
+            self.assertIn("::warning::", out_ga.getvalue())
+            self.assertIn("screenshots/README.md", out_ga.getvalue())
+
+            # With --tag: hard fails when screenshots are stale
             out2, err2 = io.StringIO(), io.StringIO()
-            with redirect_stdout(out2), redirect_stderr(err2):
-                rc_tag = mod.main(["--root", tmp, "--tag", f"v{ver}"])
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                with redirect_stdout(out2), redirect_stderr(err2):
+                    rc_tag = mod.main(["--root", tmp, "--tag", f"v{ver}"])
             self.assertEqual(rc_tag, 1, "Expected hard failure with --tag when screenshots are stale")
             self.assertIn("screenshots/README.md", err2.getvalue())
+
+            # With --tag: passes once screenshots/README.md matches VERSION
+            with open(os.path.join(ss_dir, "README.md"), "w", encoding="utf-8") as f:
+                f.write(f"# Google Play screenshots\n\n**App version:** `{ver}`\n")
+            out3, err3 = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                with redirect_stdout(out3), redirect_stderr(err3):
+                    rc_ok = mod.main(["--root", tmp, "--tag", f"v{ver}"])
+            self.assertEqual(rc_ok, 0, f"Expected pass with --tag when screenshots match: {err3.getvalue()}")
 
     def test_extract_release_notes_from_changelog(self) -> None:
         mod = _load_module("extract_release_notes", "scripts/extract_release_notes.py")

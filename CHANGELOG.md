@@ -7,6 +7,20 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.14] - 2027-01-01
+
+### Debian/Ubuntu SSH CVE & EOL Accuracy Parity + Automated Google Play Screenshot Pipeline
+- **Cross-Platform SSH Banner EOL & regreSSHion (`CVE-2024-6387`) Accuracy (`netscan/cve_engine.py`, `netscan/eol_engine.py`, `CveEngine.kt`, `EolEngine.kt`):**
+  - Stopped misinterpreting hyphenated Debian SSH package revisions (`Debian-N`, e.g. `OpenSSH_10.0p2 Debian-7`) as Debian OS release numbers; Debian releases are now inferred only from `+debNu` backport suffixes or explicit space/slash-separated release text.
+  - Aligned Debian EOL rules identically across Desktop and Android: Debian ≤10 is EOL, Debian 11 (Bullseye) is EOL from `2026-08-31`, and Debian 12/13 are supported; added Ubuntu `20.04` to the SSH-banner EOL hint.
+  - Scoped `CVE-2024-6387` (regreSSHion) strictly to OpenSSH `8.5p1–9.7p1` (excluding `8.4p1` and bare `OpenSSH_8.5`), suppressed false positives for verified fixed distro backports (Debian `9.2p1` `+deb12u3+`, Ubuntu `8.9p1` `3ubuntu0.10+`, `9.3p1` `1ubuntu3.6+`, `9.6p1` `3ubuntu13.3+` per Debian security tracker / USN-6859-1), downgraded other in-range Debian/Ubuntu builds to `MEDIUM` ("verify patch level"), and kept `HIGH` for in-range banners without a distro marker.
+  - Applied the same backport-aware regreSSHion assessment to Desktop deep `openssh-server=...` package inventory checks, and added an identical 8-banner shared test matrix across both platforms (`tests/test_ssh_debian_detection.py` and `LanScanUnitTests.kt`).
+- **Google Play Store Screenshot Pipeline & Debug-Only Demo Network (`android/app/src/debug/.../demo/`, `packaging/android/play-store/`):**
+  - Added a debug-only offline fictional home-lab demo network (`DemoNetwork.kt` + no-op `release/DemoHooks.kt` stubs + `ScanDataSource.kt`) with demo-mode guards blocking ping, deep scan, Wake-on-LAN, Spy-Cam deep probe, and update checks so real LAN data never leaks into public store assets.
+  - Added `packaging/android/play-store/capture_screenshots.py` and generated 24-bit RGB Play Store screenshots (8 phone `1080×1920`, 8 7-inch tablet `1920×1080`, 8 10-inch tablet `2560×1440`) plus `screenshots/README.md` with alt text.
+- **CI Screenshot-Version Gate (`scripts/check_version_consistency.py`, `tests/test_packaging_scripts.py`):**
+  - Added a Play Store screenshot version check that emits a non-fatal warning on normal CI runs and hard-fails when `--tag` is passed in `release.yml`, preventing stale screenshots from shipping in a tagged release.
+
 ## [2.0.13] - 2027-01-01
 
 ### Cross-Platform Packaging, CI/Release Pipeline, Signing Verification & Documentation
