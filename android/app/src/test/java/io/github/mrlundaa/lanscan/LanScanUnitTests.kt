@@ -326,6 +326,34 @@ class LanScanUnitTests {
     }
 
     @Test
+    fun enrich_powerVendorsClassifyAsPowerIot_matchingDesktop() {
+        // Expected categories come from desktop netscan.classifier.enrich_host_classification().
+        val demoUps = HostRecord(
+            ip = "192.168.1.90", mac = "00:20:85:78:90:90", vendor = "Eaton Corporation", ttl = 64,
+            snmpSysName = "rack-ups", snmpSysDescr = "Eaton 5P 1550 Network-M2",
+            services = listOf(
+                ServiceInfo(port = 161, proto = "udp", serviceName = "snmp"),
+                ServiceInfo(port = 443, serviceName = "https", http = HttpProbeInfo(scheme = "https", title = "Eaton Network-M2"))
+            )
+        )
+        assertEquals(DeviceCategory.POWER_IOT, HostClassifier.enrich(demoUps, gatewayIp = "192.168.1.1").category)
+
+        val cases = listOf(
+            "CyberPower Systems, Inc." to DeviceCategory.POWER_IOT,
+            "American Power Conversion Corp." to DeviceCategory.POWER_IOT,
+            "Fronius International GmbH" to DeviceCategory.POWER_IOT,
+            "Easee AS" to DeviceCategory.POWER_IOT,
+            "SolarEdge Technologies" to DeviceCategory.POWER_IOT
+        )
+        for ((vendor, expected) in cases) {
+            val h = HostRecord(ip = "10.0.0.9", mac = "00:11:22:33:44:55", vendor = vendor)
+            assertEquals(vendor, expected, HostClassifier.enrich(h, gatewayIp = "10.0.0.1").category)
+        }
+        val tesla = HostRecord(ip = "10.0.0.9", mac = "00:11:22:33:44:55", vendor = "Tesla, Inc.")
+        assertTrue(HostClassifier.enrich(tesla, gatewayIp = "10.0.0.1").category != DeviceCategory.POWER_IOT)
+    }
+
+    @Test
     fun enrich_genericTelnetIsHighRisk() {
         val enriched = HostClassifier.enrich(
             HostRecord(ip = "10.10.0.15", vendor = "Super Micro Computer", services = listOf(ServiceInfo(port = 23))),

@@ -335,6 +335,7 @@ object HostClassifier {
             5060 in openPorts ||
                 listOf("yealink", "polycom", "grandstream", "freepbx", "asterisk", "voip", "sip phone", "intercom").any { it in blob } -> DeviceCategory.VOIP_COMM
             3493 in openPorts || 502 in openPorts || 102 in openPorts || 44818 in openPorts ||
+                listOf("american power conversion", "apc ", "cyberpower", "eaton", "fronius", "sma solar", "solaredge", "enphase", "victron", "wallbox", "easee").any { it in vendorL } ||
                 listOf("nut ups", "modbus", "bacnet", "knx", "siemens s7", "inverter", "solar", "ev charger", "wallbox", "enphase", "victron", "apc ").any { it in blob } -> DeviceCategory.POWER_IOT
             kdeType in setOf("desktop", "laptop") -> DeviceCategory.WORKSTATION
             kdeType in setOf("phone", "tablet") -> DeviceCategory.MOBILE
