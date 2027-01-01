@@ -1292,14 +1292,23 @@ class LanScanUnitTests {
             if (eolProduct == null) assertTrue("$banner EOL: $eol", eol.isEmpty())
             else assertEquals("$banner EOL: $eol", 1, eol.count { eolProduct in it })
 
-            val cves = CveEngine.evaluateOfflineCves(host)
+            val cves = CveEngine.evaluateOfflineCves(host, todayIso = "2026-12-31")
             assertEquals(banner, regreSSHion, cves.firstOrNull { "CVE-2024-6387" in it.title }?.severity)
             val legacyEol = cves.any { it.title == "End-of-Life Linux distribution banner detected via SSH" }
-            assertEquals(banner, eolProduct == "Debian 10", legacyEol)
+            assertEquals(banner, eolProduct != null, legacyEol)
         }
         // Debian 11 is still supported before its 2026-08-31 EOL.
         val bullseye = HostRecord(ip = "10.10.0.31", services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3")))
         assertTrue(EolEngine.evaluateHost(bullseye, todayIso = "2026-08-30").findings.isEmpty())
+        assertTrue(CveEngine.evaluateOfflineCves(bullseye, todayIso = "2026-08-30").none { "End-of-Life Linux" in it.title })
+
+        // Desktop parity: Debian <= 8 and Ubuntu 20.04 are EOL; a bare "OpenSSH_8.5" predates 8.5p1.
+        val jessie = HostRecord(ip = "10.10.0.32", services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_6.7p1 Debian-5+deb8u8")))
+        assertEquals(1, EolEngine.evaluateHost(jessie, todayIso = "2026-12-31").findings.count { "Debian 8 or earlier" in it.title })
+        val focal = HostRecord(ip = "10.10.0.33", services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.13 Ubuntu-20.04")))
+        assertTrue(CveEngine.evaluateOfflineCves(focal, todayIso = "2026-12-31").any { "End-of-Life Linux" in it.title })
+        val bare85 = HostRecord(ip = "10.10.0.34", services = listOf(ServiceInfo(port = 22, banner = "SSH-2.0-OpenSSH_8.5")))
+        assertTrue(CveEngine.evaluateOfflineCves(bare85).none { "CVE-2024-6387" in it.title })
     }
 
     @Test

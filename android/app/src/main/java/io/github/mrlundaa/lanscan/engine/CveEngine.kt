@@ -83,7 +83,28 @@ object CveEngine {
         return if ("debian" in low || "ubuntu" in low) DistroPatch.UNVERIFIED else DistroPatch.NO_DISTRO
     }
 
-    fun evaluateOfflineCves(host: HostRecord): List<SecurityFinding> {
+    /** CVE-2024-6387 affects upstream OpenSSH 8.5p1 through 9.7p1. */
+    private val REGRESSHION_LO = listOf(8, 5, 1)
+    private val REGRESSHION_HI = listOf(9, 8, 0)
+    private const val DEBIAN_11_EOL = "2026-08-31"
+
+    /**
+     * Matches `+debNu` (N ≤ 11) or an explicit `Debian N` / `Debian/N` / codename; never `Debian-N`,
+     * which is the package revision. Group 1/2 = release number, group 3 = codename.
+     */
+    private val SSH_DEBIAN_RELEASE = Regex(
+        "\\+deb([1-9]|10|11)u\\d*\\b|\\bdebian(?:\\s+gnu/linux)?[\\s/]+(?:([1-9]|10|11)\\b|(lenny|squeeze|wheezy|jessie|stretch|buster|bullseye)\\b)"
+    )
+
+    internal fun sshBannerNamesEolDistro(low: String, todayIso: String): Boolean {
+        SSH_DEBIAN_RELEASE.find(low)?.let { m ->
+            val isDebian11 = m.groupValues[1] == "11" || m.groupValues[2] == "11" || m.groupValues[3] == "bullseye"
+            if (!isDebian11 || todayIso >= DEBIAN_11_EOL) return true
+        }
+        return Regex("ubuntu-.*(14\\.04|16\\.04|18\\.04|20\\.04)").containsMatchIn(low)
+    }
+
+    fun evaluateOfflineCves(host: HostRecord, todayIso: String = java.time.LocalDate.now().toString()): List<SecurityFinding> {
         val out = mutableListOf<SecurityFinding>()
         val seen = mutableSetOf<Pair<String, Int?>>()
 
@@ -113,7 +134,8 @@ object CveEngine {
                 val ver = listOf(maj, min, p)
                 val verS = "$maj.$min" + if (m.groupValues[3].isNotBlank()) "p$p" else ""
                 val distroPatch = regreSSHionDistroPatch(combined)
-                if (inRange(ver, listOf(8, 5, 0), listOf(9, 8, 0)) && distroPatch == DistroPatch.UNVERIFIED) {
+                val regreSSHionRange = inRange(ver, REGRESSHION_LO, REGRESSHION_HI)
+                if (regreSSHionRange && distroPatch == DistroPatch.UNVERIFIED) {
                     add(
                         RiskLevel.MEDIUM,
                         "OpenSSH $verS distro build may be vulnerable to regreSSHion (CVE-2024-6387)",
@@ -123,7 +145,7 @@ object CveEngine {
                         "If the host has not installed the distro security update, remote attackers may achieve unauthenticated root RCE.",
                         "Install the distro's OpenSSH security update (Debian 12: 1:9.2p1-2+deb12u3 or newer; Ubuntu: see USN-6859-1) and restrict SSH to trusted admin VLANs."
                     )
-                } else if (inRange(ver, listOf(8, 5, 0), listOf(9, 8, 0)) && distroPatch == DistroPatch.NO_DISTRO) {
+                } else if (regreSSHionRange && distroPatch == DistroPatch.NO_DISTRO) {
                     add(
                         RiskLevel.HIGH,
                         "OpenSSH $verS potentially vulnerable to regreSSHion (CVE-2024-6387)",
@@ -144,8 +166,7 @@ object CveEngine {
                         "Upgrade OpenSSH or the host OS to a currently supported release."
                     )
                 }
-                // In "Debian-10+deb10u2" the "-10" is the package revision; only the +debNu suffix names the release.
-                if (Regex("ubuntu-.*(14\\.04|16\\.04|18\\.04)|\\+deb(?:[5-9]|10)u\\d").containsMatchIn(low)) {
+                if (sshBannerNamesEolDistro(low, todayIso)) {
                     add(
                         RiskLevel.MEDIUM,
                         "End-of-Life Linux distribution banner detected via SSH",
