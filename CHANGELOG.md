@@ -7,6 +7,33 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.12] - 2027-01-01
+
+### Accessibility & Contrast Overhaul, Safe Timeline Undo, Hub/Local Result Separation & Data-Preservation Hardening
+- **Android — Hub vs. Local Result Separation (`MainViewModel.kt`, `Screens.kt`, `ToolsScreen.kt`, `TopologyScreen.kt`):**
+  - Hub snapshots no longer overwrite the phone's local scan target; Hub results are labeled (`Hub results` / `Disconnected Hub snapshot`) and tracked with their own target and gateway.
+  - Hub hosts are enriched against the Hub's gateway and never against the phone's DNS servers (no false "Unconfigured DNS server" or secondary-router alerts); Topology, Spy-Cam, DNS-fix export, IPAM, Markdown and executive HTML reports use Hub provenance.
+  - Hub results can never be saved as a local baseline, and starting a local scan clears Hub hosts, ping results and selection first, so a failed or stopped scan cannot leave Hub data masquerading as local results.
+  - Disconnecting cancels in-flight Hub syncs and pending Remote Scan follow-ups (credentials can no longer be re-saved after Clear); a manual Sync cancels a pending follow-up; deep scans, local scans and Hub syncs are mutually exclusive.
+  - Phone-measured ping, uptime and Spy-Cam probe results are cleared when switching between Hub and local results.
+- **Android — Safe Timeline Undo & Corruption Handling (`AppPreferences.kt`, `ToolsScreen.kt`):**
+  - Clearing the local timeline keeps an Undo copy; Undo merges newly recorded events and restores up to the 400-event limit, keeping any overflow in Undo.
+  - Clearing is refused (with explanation) rather than silently dropping history when current events plus Undo exceed 400; explicit, confirmed permanent-delete actions are provided for current events and Undo separately.
+  - Unreadable or structurally invalid stored timeline/Undo data is never silently overwritten; the error is shown with an explicit recovery action.
+  - All timeline reads/writes are synchronized and committed off the main thread; Timeline refreshes when it becomes visible.
+- **Android — Accessibility, Contrast & Large-Text Layout:**
+  - WCAG AA contrast fixes (dark-mode Stop button, swipe-action labels, theme semantic colors, risk pills with non-color symbols).
+  - Input + action rows, dialog button bars and IPAM candidate controls wrap or stack at large font scales; category picker no longer uses a fixed height.
+  - Switch Panel ports are announced as single TalkBack items; Topology has an accessible device list, centroid-anchored pinch zoom, measured/ellipsized labels and edge labels that don't cover devices.
+- **Android — Wi-Fi Heatmap Accuracy:** no estimated coverage grid until at least three readings; a non-map "Record current reading" option with position sliders and a list of recorded readings; stable tap handling and off-main-thread signal polling.
+- **Android — Scan State:** resuming the app during a scan preserves live progress and the active baseline; IPAM only suggests candidates from confirmed completed-scan coverage.
+- **Desktop — Accessibility & Contrast Overhaul (`netscan/ui/`):**
+  - New WCAG 2.1 color utilities (`color_utils.py`) and theme tokens meeting AA contrast in Light and Dark themes, with visible keyboard focus rings; `system` theme now resolves to the matching Light/Dark stylesheet.
+  - Responsive main-window action bar with overflow menu, accessible names across dialogs, non-color state markers in IPAM, sidebar navigation with search in the Enterprise monitor, and contrast-checked labels in Health, Heatmap, Wi-Fi, Switch Panel, Spy-Check, Toolbox and Host Detail.
+  - Topology: theme-aware canvas, pill-backed edge labels, zoom controls and a keyboard/screen-reader Hosts & Links side panel.
+  - Timeline: human-readable event labels, load-limit notice and safe Undo Clear that preserves events recorded after clearing (`storage.py`: `count_timeline_events`, `restore_timeline_events`).
+  - Added `tests/test_ui_accessibility.py`.
+
 ## [2.0.11] - 2027-01-01
 
 ### Cross-Platform Security Hardening, Mode-Aware Baselines, SNMPv3 Verification & Release Signing Safeguards

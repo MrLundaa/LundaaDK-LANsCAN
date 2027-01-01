@@ -1,5 +1,5 @@
 Name:           lanscan
-Version:        2.0.11
+Version:        2.0.12
 Release:        1%{?dist}
 Summary:        Multi-layer local network scanner, service fingerprinter, and security auditor
 License:        GPL-3.0-or-later
