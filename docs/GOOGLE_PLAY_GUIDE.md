@@ -24,7 +24,7 @@ Google Play **rejects** debug-signed bundles. Before uploading to Play Console, 
      - `ANDROID_KEY_ALIAS`
      - `ANDROID_KEY_PASSWORD`
 3. **Back up `~/.config/lanscan-signing/lanscan-upload.jks` and its password** into your password manager or encrypted backup drive immediately.
-4. Cut your first signed release (e.g. `v0.3.1` — see Part 4 below) so GitHub Actions builds a properly signed **`LANsCAN-0.3.1-android-play.aab`**!
+4. Cut a signed release (e.g. `v2.0.15` — see Part 4 below) so GitHub Actions builds and verifies **`LANsCAN-<ver>-android-play.aab`**!
 
 > **Play App Signing protection:** When you upload your first `.aab`, Google Play automatically enrolls LANsCAN in **Play App Signing**. Google holds the final Play Store distribution key securely in their vault, while your `.jks` acts as your *Upload Key* (meaning even if you ever lose it, Google Support can reset your upload key without forcing users to reinstall).
 
@@ -50,13 +50,11 @@ Google Play **rejects** debug-signed bundles. Before uploading to Play Console, 
    - Upload the ready-made graphics from `packaging/android/play-store/`:
      - **App icon:** `icon-512.png` (`512×512`)
      - **Feature graphic:** `feature-graphic-1024x500.png` (`1024×500`)
-   - Upload **4–6 screenshots from your Google Pixel 9 Pro**:
-     1. Main Host List (Dark Mode, Vibrant palette)
-     2. Main Host List (Light Mode)
-     3. Host Detail Inspector (with open ports, TLS cert & Deep Scan button)
-     4. Health & Security Dashboard (Security Findings & TLS Expiry)
-     5. Settings screen (Theme switcher & 4 color palettes)
-   - *(Optional bonus)* Take 2 landscape screenshots on an Android tablet (or Android Studio Tablet Emulator) to showcase the adaptive Split-View on the Play Store tablet tab.
+     - **Phone screenshots (8 × `1080×1920`, 9:16 24-bit RGB PNG):** `packaging/android/play-store/screenshots/phone/`
+     - **7-inch tablet screenshots (8 × `1920×1080`, 16:9):** `packaging/android/play-store/screenshots/tablet-7in/`
+     - **10-inch tablet screenshots (8 × `2560×1440`, 16:9):** `packaging/android/play-store/screenshots/tablet-10in/`
+     - Paste the matching alt text from [`packaging/android/play-store/screenshots/README.md`](../packaging/android/play-store/screenshots/README.md).
+     - *(All 24 store screenshots are captured automatically on an Android emulator via `packaging/android/play-store/capture_screenshots.py` using the debug-only fictional demo network — never real LAN data.)*
 
 ---
 
@@ -84,41 +82,58 @@ For new **personal** Play Console accounts, Google requires a **Closed Test** be
 
 ## Part 4 — How to Commit & Publish Future Updates to Google Play
 
-Every time you fix a bug or add a new feature to LANsCAN (desktop and/or Android), publishing an update to **all platforms including Google Play** takes **3 commands + 1 drag-and-drop**:
+Every time you fix a bug or add a new feature to LANsCAN (desktop and/or Android), follow this sequence to publish across all platforms including Google Play:
 
-### Step 1: Make Your Changes & Bump the Version
-Our version bumper automatically increments **both** `versionName` (e.g. `0.3.0 → 0.3.1`) **and** Android's mandatory strictly-increasing integer `versionCode` (e.g. `300 → 301`) across all 10 packaging files:
+### Step 1: Bump the Version & Update `CHANGELOG.md`
+Our version bumper automatically increments **both** `versionName` (e.g. `2.0.14 → 2.0.15`) **and** Android's mandatory strictly-increasing integer `versionCode` (e.g. `20014 → 20015`) across all 10 packaging files:
 
 ```bash
-# For bug fixes / small tweaks (0.3.0 -> 0.3.1, versionCode 301):
-python3 scripts/bump_version.py --patch
+# For bug fixes / small tweaks (2.0.14 -> 2.0.15, versionCode 20015):
+python3 scripts/bump_version.py --patch --no-changelog
 
-# For new features / protocols (0.3.0 -> 0.4.0, versionCode 400):
-python3 scripts/bump_version.py --minor
+# For new features / protocols (2.0.15 -> 2.1.0, versionCode 20100):
+python3 scripts/bump_version.py --minor --no-changelog
 ```
 
 > **Google Play rule:** Every new `.aab` uploaded to Google Play **must** have a strictly higher `versionCode` than any previous upload. `scripts/bump_version.py` guarantees this automatically (`MAJOR*10000 + MINOR*100 + PATCH`).
 
-### Step 2: Update `CHANGELOG.md`, Commit, Tag & Push
+Write the release notes under `## [<X.Y.Z>] - YYYY-MM-DD` in `CHANGELOG.md` (the release workflow publishes that exact section to GitHub Releases via `scripts/extract_release_notes.py`).
+
+### Step 2: Regenerate Play Store Screenshots for the New Version
+Before tagging, regenerate the 24 emulator screenshots so `packaging/android/play-store/screenshots/README.md` matches `VERSION` (enforced by `scripts/check_version_consistency.py --tag v<X.Y.Z>` in `release.yml`):
+
 ```bash
-# Edit CHANGELOG.md with what changed, then:
-git add -A
-git commit -m "Release v0.3.1: <short summary>"
-git tag v0.3.1
-git push origin main --tags
+python3 packaging/android/play-store/capture_screenshots.py --serial <emulator-serial> --build
 ```
 
-GitHub Actions automatically builds and signs:
-- All Linux packages (`.pkg.tar.zst`, `.deb`, `.rpm`, `.whl`, `.tar.gz`)
-- Windows 11 Installer (`LANsCAN-Setup-0.3.1-x64.exe`)
-- Signed Android FOSS sideload APK (`LANsCAN-0.3.1-android.apk`)
-- **Signed Google Play App Bundle (`LANsCAN-0.3.1-android-play.aab`)**
+### Step 3: Verify, Commit by Explicit Path, Tag & Push
+```bash
+# Pre-tag consistency & release-notes verification:
+python3 scripts/check_version_consistency.py --tag v<X.Y.Z>
+python3 scripts/extract_release_notes.py --version <X.Y.Z>
 
-### Step 3: Upload the New `.aab` to Google Play Console
-1. Download **`LANsCAN-0.3.1-android-play.aab`** from your GitHub Release page (`https://github.com/MrLundaa/LundaaDK-LANsCAN/releases`).
+# Stage modified files by explicit path (never `git add -A` so local untracked files stay out):
+git add VERSION CHANGELOG.md README.md ...
+git commit -m "Release v<X.Y.Z>"
+git push origin main
+
+# Once CI is green, create an annotated tag and push it:
+git tag -a v<X.Y.Z> -m "Release v<X.Y.Z>"
+git push origin v<X.Y.Z>
+```
+
+GitHub Actions (`.github/workflows/release.yml`) automatically builds, verifies, and publishes:
+- All Linux packages (`.pkg.tar.zst`, `.deb`, `.rpm`, `.whl`, `.tar.gz`)
+- Windows 11 Installer (`LANsCAN-Setup-<ver>-x64.exe`) & Portable USB ZIP (`LANsCAN-Portable-<ver>-win64.zip`)
+- macOS App Bundle DMG (`LANsCAN-<ver>-macos.dmg`, verified with `codesign --verify --deep --strict`)
+- Signed Android FOSS sideload APK (`LANsCAN-<ver>-android.apk`) & **Signed Google Play App Bundle (`LANsCAN-<ver>-android-play.aab`)** — verified against the pinned release certificate SHA-256 by `scripts/verify_android_signing.py`
+- `SHA256SUMS.txt` covering all 10 packages
+
+### Step 4: Upload the New `.aab` to Google Play Console
+1. Download **`LANsCAN-<ver>-android-play.aab`** from your GitHub Release page (`https://github.com/MrLundaa/LundaaDK-LANsCAN/releases`) and verify its SHA-256 against `SHA256SUMS.txt`.
 2. In **Google Play Console → Release → Production** *(or Closed testing during your 14-day test)* → click **Create new release**.
-3. Drag-and-drop `LANsCAN-0.3.1-android-play.aab` into the App Bundles box.
-4. Paste the changelog bullets into **Release notes**.
+3. Drag-and-drop `LANsCAN-<ver>-android-play.aab` into the App Bundles box.
+4. Paste the changelog bullets into **Release notes** (and update store screenshots if the UI changed).
 5. Click **Next → Save → Send for review**.
    - Subsequent Play Store update reviews are usually fast (a few hours to ~1 day), and every Play Store user updates automatically!
 

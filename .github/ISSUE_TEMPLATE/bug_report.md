@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug, crash, misidentified device, or distro packaging issue
+about: Report a bug, crash, misidentified device, false-positive finding, or packaging issue
 title: "[Bug] "
 labels: bug
 ---
@@ -9,11 +9,10 @@ labels: bug
 A clear and concise description of what happened.
 
 ### Environment
-- **LANsCAN version:** (`lanscan --version`)
-- **Linux distro & version:** (e.g. Arch/CachyOS, Ubuntu 24.04, Fedora 42)
-- **Desktop environment & display server:** (e.g. KDE Plasma Wayland, GNOME X11)
-- **Install method:** (`.pkg.tar.zst`, `.deb`, `.rpm`, `pipx`, `install.sh`, source)
-- **Scan mode:** (Full Smart Scan / Quick / Aggressive Root / Security Audit / Deep 1–65535)
+- **LANsCAN version:** (e.g. `2.0.15` — run `lanscan --version` or check the app header)
+- **Platform & OS version:** (e.g. Arch/CachyOS, Ubuntu 24.04, Fedora, Windows 11, macOS 15, Android 16 on Pixel 9 Pro, Docker / Web Hub)
+- **Install method / flavor:** (`.pkg.tar.zst`, `.deb`, `.rpm`, `.whl`, Windows Setup `.exe`, Portable `.zip`, macOS `.dmg`, Android FOSS `.apk`, Google Play, Flatpak, AppImage, source)
+- **Scan mode:** (Full Smart / Quick / OT-Safe / Aggressive / Security Audit / Deep 1–65535 / Hub Sync)
 
 ### Steps to reproduce
 1. ...
@@ -23,4 +22,4 @@ A clear and concise description of what happened.
 What you expected to happen.
 
 ### Additional context / logs
-Paste any terminal output or error messages (please redact any sensitive IPs/hostnames if needed).
+Paste any terminal output, redacted service banners, or error messages (please redact personal IPs, MACs, hostnames, and tokens).
