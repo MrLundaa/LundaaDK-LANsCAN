@@ -26,6 +26,12 @@ class TestDebianAndSshDetection(unittest.TestCase):
             ("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10", None, None),
             ("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", None, "medium"),
             ("SSH-2.0-OpenSSH_9.6p1", None, "high"),
+            # Real-world banners without the "Debian"/"Ubuntu" word (seen on a Debian 12 LAN host).
+            ("SSH-2.0-OpenSSH_9.2p1 -2+deb12u10", None, None),
+            ("SSH-2.0-OpenSSH_9.2p1 -2+deb12u2", None, "medium"),
+            ("SSH-2.0-OpenSSH_8.9p1 -3ubuntu0.10", None, None),
+            ("SSH-2.0-OpenSSH_8.9p1 -3ubuntu0.6", None, "medium"),
+            ("SSH-2.0-OpenSSH_9.6p1 vendor-build-1", None, "high"),
         ]
 
         for banner, exp_eol, exp_reg_sev in matrix:
