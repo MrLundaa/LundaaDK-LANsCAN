@@ -535,6 +535,57 @@ class TestClassification(unittest.TestCase):
         self.assertEqual(cisco_sw.best_name, "Core-SW1")
         self.assertIn("Managed Switch (24 ports · SNMP)", cisco_sw.summary)
 
+    def test_power_and_ups_vendors_classify_as_power_iot(self) -> None:
+        # Matches Android LanScanUnitTests.enrich_powerVendorsClassifyAsPowerIot_matchingDesktop (PR #5)
+        demo_ups = HostRecord(
+            ip="192.168.1.90",
+            mac="00:20:85:78:90:90",
+            vendor="Eaton Corporation",
+            ttl=64,
+            snmp={"sysName": "rack-ups", "sysDescr": "Eaton 5P 1550 Network-M2"},
+            services=[
+                ServiceInfo(port=161, proto="udp", nmap_svc="snmp"),
+                ServiceInfo(port=443, nmap_svc="https", http={"scheme": "https", "title": "Eaton Network-M2"}),
+            ],
+        )
+        enrich_host_classification(demo_ups, gateway_ip="192.168.1.1")
+        self.assertEqual(demo_ups.category, "power_iot")
+        self.assertEqual(demo_ups.auto_category, "power_iot")
+        self.assertEqual(demo_ups.best_name, "rack-ups")
+
+        power_vendors = (
+            "CyberPower Systems, Inc.",
+            "American Power Conversion Corp.",
+            "APC by Schneider Electric",
+            "Fronius International GmbH",
+            "SMA Solar Technology AG",
+            "SolarEdge Technologies",
+            "Enphase Energy, Inc.",
+            "Victron Energy B.V.",
+            "Wallbox Chargers, S.L.",
+            "Easee AS",
+        )
+        for vendor in power_vendors:
+            with self.subTest(vendor=vendor):
+                h = HostRecord(ip="10.0.0.9", mac="00:11:22:33:44:55", vendor=vendor)
+                enrich_host_classification(h, gateway_ip="10.0.0.1")
+                self.assertEqual(h.category, "power_iot")
+
+        # Tesla OUI alone is not unconditionally power_iot (could be a vehicle),
+        # while a Powerwall discovered via PTR/mDNS/SNMP classifies as power_iot.
+        tesla = HostRecord(ip="10.0.0.9", mac="00:11:22:33:44:55", vendor="Tesla, Inc.")
+        enrich_host_classification(tesla, gateway_ip="10.0.0.1")
+        self.assertNotEqual(tesla.category, "power_iot")
+
+        powerwall = HostRecord(
+            ip="10.0.0.10",
+            mac="00:11:22:33:44:56",
+            vendor="Tesla, Inc.",
+            ptr={"sys": ["powerwall-gateway.lan"]},
+        )
+        enrich_host_classification(powerwall, gateway_ip="10.0.0.1")
+        self.assertEqual(powerwall.category, "power_iot")
+
 
 if __name__ == "__main__":
     unittest.main()
