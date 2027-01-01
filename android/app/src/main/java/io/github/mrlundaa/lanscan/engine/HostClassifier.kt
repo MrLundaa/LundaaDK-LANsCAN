@@ -559,14 +559,14 @@ object HostClassifier {
         if (50050 in openPorts) {
             findings.add(
                 SecurityFinding(
-                    severity = RiskLevel.CRITICAL,
+                    severity = RiskLevel.MEDIUM,
                     category = "Suspicious / C2 Threat",
-                    title = "Potential Cobalt Strike C2 Team Server port open (:50050)",
-                    detail = "TCP 50050 is open on this host (default Cobalt Strike Team Server port).",
+                    title = "Unverified listener on TCP :50050",
+                    detail = "TCP 50050 is open; this is also a default Cobalt Strike Team Server port, but the service was not confirmed.",
                     port = 50050,
-                    explanation = "TCP port 50050 is the well-known default management port for Cobalt Strike Team Server, an offensive adversary-simulation / C2 framework.",
-                    impact = "Unless this is an authorized red-team lab machine, an open port 50050 is a strong indicator of compromise.",
-                    recommendation = "Verify immediately whether this host is an authorized security testing machine. If not, isolate it from the network and perform incident response."
+                    explanation = "TCP port 50050 is associated with Cobalt Strike Team Server, but unrelated software can use the same port.",
+                    impact = "An unknown service may be misconfigured or unauthorized; the port number alone does not establish compromise.",
+                    recommendation = "Identify the owning service and verify its purpose before treating this as a C2 indicator."
                 )
             )
         }
@@ -576,14 +576,14 @@ object HostClassifier {
             if (!isSeleniumOrI2p) {
                 findings.add(
                     SecurityFinding(
-                        severity = RiskLevel.HIGH,
+                        severity = RiskLevel.MEDIUM,
                         category = "Suspicious / Backdoor",
-                        title = "Suspicious listener on TCP :4444 (Metasploit / shell default)",
-                        detail = "TCP 4444 is open without a recognized Selenium/I2P web signature.",
+                        title = "Unverified listener on TCP :4444",
+                        detail = "TCP 4444 is open without a recognized Selenium/I2P web signature; the service is not confirmed.",
                         port = 4444,
-                        explanation = "TCP port 4444 is the default port used by Metasploit Meterpreter and many reverse-shell or trojan listeners.",
-                        impact = "Could indicate an unauthorized backdoor, reverse shell handler, or misconfigured local proxy.",
-                        recommendation = "Check which process owns TCP port 4444 on this host ('ss -tulpn' or Task Manager / netstat) and terminate/investigate if unrecognized."
+                        explanation = "TCP port 4444 is used by some security tools and reverse-shell handlers, but is also used by unrelated applications.",
+                        impact = "An unknown service may be misconfigured or unauthorized; the port number alone does not establish compromise.",
+                        recommendation = "Identify the owning service and verify its purpose before treating this as a backdoor indicator."
                     )
                 )
             }

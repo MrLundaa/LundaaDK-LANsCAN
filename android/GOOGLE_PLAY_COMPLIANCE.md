@@ -47,10 +47,14 @@
 
 ```bash
 cd android
-./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPlayRelease :app:bundlePlayRelease
+./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPlayRelease
 ```
 
 Verify:
 - All FOSS & Play unit tests pass (`googlePlayComplianceGuardrails_mustNeverRegress` included).
 - `app/build/reports/lint-results-playRelease.html` has **0** `TrustAllX509TrustManager`, **0** `BadHostnameVerifier`, **0** `MonochromeLauncherIcon`, and **0** `ObsoleteSdkInt` warnings.
-- `app/build/outputs/bundle/playRelease/app-play-release.aab` builds cleanly.
+- After configuring the release signing secrets listed in [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md), run `./gradlew :app:bundlePlayRelease` and verify `app/build/outputs/bundle/playRelease/app-play-release.aab`. Release bundles intentionally fail rather than use the debug key when signing secrets are absent.
+
+## Android Watchdog Scheduling
+
+The Android Watchdog uses `JobScheduler`, so its interval is a best-effort minimum and can be delayed by Android power management or unavailable Wi-Fi. Do not describe it as an exact-time or guaranteed 24/7 scheduler.

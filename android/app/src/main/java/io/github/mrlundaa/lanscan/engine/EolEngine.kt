@@ -27,7 +27,9 @@ object EolEngine {
 
     private val RULES = listOf(
         EolRule("Windows 7", Regex("\\bwindows\\s*7\\b|build\\s*760[01]", RegexOption.IGNORE_CASE), "2020-01-14", "Upgrade to Windows 11 or isolate on an offline VLAN."),
-        EolRule("Windows 10 (Home/Pro)", Regex("\\bwindows\\s*10\\b|build\\s*1904[1-5]", RegexOption.IGNORE_CASE), "2025-10-14", "Upgrade to Windows 11 or enroll in ESU."),
+        EolRule("Windows 8.1", Regex("\\bwindows\\s*8\\.1\\b", RegexOption.IGNORE_CASE), "2023-01-10", "Upgrade to a supported Windows release."),
+        EolRule("Windows 8", Regex("\\bwindows\\s*8(?!\\.1)\\b", RegexOption.IGNORE_CASE), "2016-01-12", "Upgrade to a supported Windows release."),
+        EolRule("Windows 10 (Home/Pro)", Regex("\\bwindows\\s*10\\b", RegexOption.IGNORE_CASE), "2025-10-14", "Upgrade to Windows 11 or enroll in ESU."),
         EolRule("Windows Server 2012 / R2", Regex("server\\s*2012", RegexOption.IGNORE_CASE), "2023-10-10", "Migrate to Windows Server 2022/2025."),
         EolRule("Ubuntu 18.04 LTS", Regex("ubuntu[\\s/-]*(?:18\\.04|bionic\\b)|\\bbionic\\s+beaver\\b", RegexOption.IGNORE_CASE), "2023-05-31", "Upgrade to Ubuntu 24.04 LTS."),
         EolRule("Ubuntu 20.04 LTS", Regex("ubuntu[\\s/-]*(?:20\\.04|focal\\b)|\\bfocal\\s+fossa\\b", RegexOption.IGNORE_CASE), "2025-05-31", "Upgrade to Ubuntu 24.04 LTS."),
@@ -57,8 +59,19 @@ object EolEngine {
         }
         val findings = mutableListOf<SecurityFinding>()
         var penalty = 0
+        val windows10Ltsc = sequenceOf(host.osGuess, host.snmpSysDescr, host.summary)
+            .plus(host.services.asSequence().flatMap { service ->
+                sequenceOf(service.banner, service.http?.server.orEmpty(), service.http?.title.orEmpty())
+            })
+            .any { text ->
+                text.contains("windows 10", ignoreCase = true) &&
+                    Regex("\\b(?:LTSC|LTSB|IoT(?:\\s+Enterprise)?)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            }
         for (r in RULES) {
-            if (r.regex.containsMatchIn(blob) && r.eolDate < todayIso) {
+            if (r.regex.containsMatchIn(blob) &&
+                r.eolDate < todayIso &&
+                !(r.product.startsWith("Windows 10") && windows10Ltsc)
+            ) {
                 penalty += 35
                 findings.add(
                     SecurityFinding(
@@ -75,9 +88,9 @@ object EolEngine {
         }
         val grade = when {
             penalty == 0 -> "A"
-            penalty <= 15 -> "B"
-            penalty <= 30 -> "C"
-            penalty <= 50 -> "D"
+            penalty <= 35 -> "B"
+            penalty <= 70 -> "C"
+            penalty <= 105 -> "D"
             else -> "F"
         }
         return EolResult(grade = grade, findings = findings)

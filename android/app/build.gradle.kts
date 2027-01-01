@@ -57,7 +57,7 @@ android {
                 "proguard-rules.pro"
             )
             val relSign = signingConfigs.findByName("release")
-            signingConfig = if (relSign?.storeFile != null) relSign else signingConfigs.getByName("debug")
+            signingConfig = relSign?.takeIf { it.storeFile != null }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -99,4 +99,14 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+tasks.configureEach {
+    if (name.startsWith("sign") && name.endsWith("ReleaseBundle")) {
+        doFirst {
+            if (android.signingConfigs.getByName("release").storeFile == null) {
+                throw GradleException("Release bundles require ANDROID_KEYSTORE_PATH and release signing credentials.")
+            }
+        }
+    }
 }

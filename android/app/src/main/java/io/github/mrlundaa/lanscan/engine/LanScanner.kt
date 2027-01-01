@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -58,6 +59,7 @@ class LanScanner(private val context: Context) {
             80, 443, 22, 8008, 8009, 8443, 8006, 445, 53, 8080, 62078, 135, 3389, 631, 554, 23, 9000, 8883, 1400
         )
         private val TURBO_DISCOVERY_PORTS = listOf(80, 443, 22, 445, 8008)
+        private val OT_SAFE_DISCOVERY_PORTS = listOf(102, 502, 1883, 4840, 44818)
 
         // Low-impact OT-Safe port subset for fragile PLCs, RTUs, medical & legacy IoT
         // Strictly excludes raw printer spooler ports (515, 9100-9107) and aggressive brute probes.
@@ -112,6 +114,19 @@ class LanScanner(private val context: Context) {
             { ip -> NetworkEnv.ipInRanges(ip, ranges) }
         }
         val emptyTargetSetForLarge = smallTargetSet
+        val localSubnetRange = env?.let {
+            try {
+                NetworkEnv.parseTargetRanges("${it.localIp}/${it.prefixLen}").singleOrNull()
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        val allowLanDiscovery = mode != ScanMode.OT_SAFE &&
+            localSubnetRange != null &&
+            ranges.any { it.first <= localSubnetRange.first && it.last >= localSubnetRange.last }
+        if (mode == ScanMode.OT_SAFE && totalTargetCount > 1024) {
+            throw IllegalArgumentException("OT-Safe mode is limited to 1,024 target addresses; narrow the target range.")
+        }
 
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val mlock = try { wifi?.createMulticastLock("lanscan_mdns")?.apply { setReferenceCounted(true); acquire() } } catch (_: Exception) { null }
@@ -119,12 +134,11 @@ class LanScanner(private val context: Context) {
         try {
             val hostMap = ConcurrentHashMap<String, HostRecord>()
 
-            // ---- Stage 0: Instant Passive & Multicast/Broadcast Discovery FIRST ----
-            // Run in two clean waves so Android's Wi-Fi multicast RX ring buffer doesn't drop
-            // mDNS/SSDP/UBNT replies under an 11-way simultaneous broadcast storm.
-            onProgress(4, "Phase 1/4: Passive LAN discovery (mDNS/Bonjour, SSDP, ONVIF, UniFi, MNDP)...")
             val arpMap = OuiLookup.readArpTable()
-            val passiveResults = coroutineScope {
+            val passiveResults = if (allowLanDiscovery) {
+                // Run in two waves to avoid overwhelming Android's Wi-Fi multicast receive queue.
+                onProgress(4, "Phase 1/4: LAN-wide discovery (mDNS/Bonjour, SSDP, ONVIF, UniFi, MNDP)...")
+                coroutineScope {
                 // Wave 0a: High-value naming & infrastructure protocols (mDNS, SSDP, WSDD, UBNT, MNDP)
                 val fMdns = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverMdns(emptyTargetSetForLarge, localIp) } }
                 val fSsdp = async { runPassiveProbe(emptyMap()) { ProtocolProbes.discoverSsdp(emptyTargetSetForLarge) } }
@@ -158,6 +172,10 @@ class LanScanner(private val context: Context) {
                     wave2 = fWave2.await().filterKeys(targetFilter),
                     upnpForwards = fUpnpFwd.await()
                 )
+                }
+            } else {
+                onProgress(4, "Skipping LAN-wide multicast/broadcast discovery for this target and scan mode.")
+                PassiveDiscoveryBundle.empty()
             }
 
             if (!isActive) return@withContext emptyList()
@@ -225,10 +243,10 @@ class LanScanner(private val context: Context) {
                                     doneIps.incrementAndGet()
                                     return@withPermit null
                                 }
-                                val res = if (isLargeSubnet) {
-                                    probeReachableFast(ip, localIp)
-                                } else {
-                                    probeReachableStandard(ip, localIp)
+                                val res = when {
+                                    mode == ScanMode.OT_SAFE -> probeReachableOtSafe(ip, localIp)
+                                    isLargeSubnet -> probeReachableFast(ip, localIp)
+                                    else -> probeReachableStandard(ip, localIp)
                                 }
                                 val c = doneIps.incrementAndGet()
                                 if (!isLargeSubnet && (c % 25 == 0 || c == totalTargetCount)) {
@@ -286,7 +304,7 @@ class LanScanner(private val context: Context) {
             // live stealth-firewalled hosts resolve ARP and stay open until SocketTimeoutException (4.3s).
             // Self-calibrated + 2nd-pass confirmed so empty IPs NEVER turn into ghost hosts!
             val isDirectLocalSubnet = localIp.isNotBlank() && targetFilter(localIp) && !isLargeSubnet && totalTargetCount <= 512
-            if (isActive && isDirectLocalSubnet) {
+            if (mode != ScanMode.OT_SAFE && isActive && isDirectLocalSubnet) {
                 val undetectedIps = chunks.flatten().filter { !hostMap.containsKey(it) }
                 if (undetectedIps.isNotEmpty()) {
                     onProgress(39, "Phase 2/4: Calibrated stealth-firewall sweep (${undetectedIps.size} quiet IPs)...")
@@ -389,6 +407,9 @@ class LanScanner(private val context: Context) {
             }
 
             // ---- Stage 2: Per-Host Multi-Protocol Naming, Unicast UBNT, Cast, SNMP, NetBIOS & LLMNR ----
+            if (mode == ScanMode.OT_SAFE) {
+                onProgress(42, "OT-Safe skips application-layer and multicast discovery.")
+            } else {
             onProgress(42, "Phase 3/4: Naming & probing ${hostMap.size} hosts (DNS PTR, mDNS, LLMNR, Cast, NetBIOS, UBNT, SNMP)...")
             val allHostIps = hostMap.keys.toList()
             val postArp = OuiLookup.readArpTable()
@@ -617,6 +638,7 @@ class LanScanner(private val context: Context) {
                     knownDnsServers = knownDnsSet
                 )
             }
+            }
 
             onHostsUpdate(hostMap.values.sortedBy { it.ipNumeric() })
 
@@ -632,7 +654,7 @@ class LanScanner(private val context: Context) {
                 ScanMode.OT_SAFE -> OT_SAFE_PORTS.filter { it !in ProtocolProbes.RAW_PRINTER_PORTS }
                 else -> CURATED_PORTS
             }
-            val modeLabel = if (mode == ScanMode.OT_SAFE) "OT-Safe low-impact" else "Scanning"
+            val modeLabel = if (mode == ScanMode.OT_SAFE) "OT-Safe TCP connect checks" else "Scanning"
             onProgress(60, "Phase 4/4: $modeLabel (${portsToScan.size} ports) & fingerprinting ${hostMap.size} hosts...")
             val fpDone = AtomicInteger(0)
             // Share ONE global socket budget across all hosts so Android's 64-thread Dispatchers.IO pool
@@ -653,7 +675,15 @@ class LanScanner(private val context: Context) {
                             if (!isActive) return@withPermit
                             val base = hostMap[ip] ?: return@withPermit
                             val updated = try {
-                                scanAndFingerprintHost(base, portsToScan, mode == ScanMode.DEEP, gatewayIp, knownDnsSet, globalPortSem)
+                                scanAndFingerprintHost(
+                                    base,
+                                    portsToScan,
+                                    mode == ScanMode.DEEP,
+                                    gatewayIp,
+                                    knownDnsSet,
+                                    globalPortSem,
+                                    fingerprint = mode != ScanMode.OT_SAFE
+                                )
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (_: Throwable) {
@@ -674,7 +704,7 @@ class LanScanner(private val context: Context) {
             // After Stage 3 TCP port/HTTP/TLS probing finishes, sleeping Wi-Fi devices & ARP caches are 100% warm
             // and the port-scan burst has drained. Re-query DNS PTR, NetBIOS, mDNS PTR, LLMNR, Cast & SNMP
             // strictly on the small handful of hosts still missing a real name so Scan #1 names them reliably!
-            if (isActive && !isLargeSubnet) {
+            if (mode != ScanMode.OT_SAFE && isActive && !isLargeSubnet) {
                 val stillUnnamed = hostMap.values.filter { h ->
                     h.ip != localIp && h.aliveProbe && (h.bestName.isBlank() || h.bestName == h.ip)
                 }.map { it.ip }
@@ -686,6 +716,12 @@ class LanScanner(private val context: Context) {
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) { emptyMap() }
+                    val rescueResolvers = buildList {
+                        if (gatewayIp.isNotBlank()) add("gw_$gatewayIp" to gatewayIp)
+                        env?.dnsServers?.forEach { server ->
+                            if (none { it.second == server }) add("dns_$server" to server)
+                        }
+                    }
                     val lateArp = OuiLookup.readArpTable()
                     val rescueSem = Semaphore(4)
                     coroutineScope {
@@ -696,7 +732,7 @@ class LanScanner(private val context: Context) {
                                     val cur = hostMap[ip] ?: return@withPermit
                                     val newPtrs = LinkedHashMap(cur.ptr)
                                     if (newPtrs.isEmpty()) {
-                                        for ((lbl, srv) in resolvers) {
+                                        for ((lbl, srv) in rescueResolvers) {
                                             val r = ProtocolProbes.probePtrUdp(ip, srv)
                                             if (r.isNotEmpty()) newPtrs[lbl] = r
                                         }
@@ -896,6 +932,7 @@ class LanScanner(private val context: Context) {
                         }
                         return null
                     }
+
                 }
             } catch (_: NoRouteToHostException) {
                 val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -906,6 +943,41 @@ class LanScanner(private val context: Context) {
                 }
                 return null
             } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun probeReachableOtSafe(ip: String, localIp: String): HostRecord? {
+        if (ip == localIp) {
+            return HostRecord(ip = ip, aliveProbe = true, probeMethod = "local", rttMs = 0.0, ttl = 64, bestName = "This Device", category = DeviceCategory.MOBILE)
+        }
+        try {
+            val process = ProcessBuilder("/system/bin/ping", "-c", "1", "-W", "1", ip)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            if (process.waitFor() == 0) {
+                val rtt = Regex("time[=<]\\s*([\\d.]+)\\s*ms", RegexOption.IGNORE_CASE)
+                    .find(output)?.groupValues?.get(1)?.toDoubleOrNull()
+                val ttl = Regex("ttl[=](\\d+)", RegexOption.IGNORE_CASE)
+                    .find(output)?.groupValues?.get(1)?.toIntOrNull()
+                return HostRecord(ip = ip, aliveProbe = true, probeMethod = "icmp", rttMs = rtt, ttl = ttl)
+            }
+        } catch (_: Exception) {
+            // Restricted environments may not permit the system ping binary.
+        }
+
+        for (port in OT_SAFE_DISCOVERY_PORTS) {
+            try {
+                Socket().use { it.connect(InetSocketAddress(ip, port), 180) }
+                return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:open")
+            } catch (e: ConnectException) {
+                if (classifyConnectException(e.message) == "refused") {
+                    return HostRecord(ip = ip, aliveProbe = true, probeMethod = "tcp:$port:refused")
+                }
+            } catch (_: Exception) {
+                // Continue only through the explicit, small OT discovery allowlist.
+            }
         }
         return null
     }
@@ -956,7 +1028,8 @@ class LanScanner(private val context: Context) {
         deep: Boolean,
         gatewayIp: String = "",
         knownDnsServers: Set<String> = emptySet(),
-        sharedPortSem: Semaphore? = null
+        sharedPortSem: Semaphore? = null,
+        fingerprint: Boolean = true
     ): HostRecord = coroutineScope {
         val openList = mutableListOf<Int>()
         val closed = AtomicInteger(0)
@@ -964,27 +1037,34 @@ class LanScanner(private val context: Context) {
         val pSem = sharedPortSem ?: Semaphore(if (deep) 96 else 36)
         val timeout = if (deep) 160 else 380
 
-        val hits = ports.map { port ->
-            async(Dispatchers.IO) {
-                pSem.withPermit {
-                    if (!isActive || port in ProtocolProbes.RAW_PRINTER_PORTS) return@withPermit null
-                    try {
-                        Socket().use { s -> s.connect(InetSocketAddress(host.ip, port), timeout) }
-                        port
-                    } catch (ce: ConnectException) {
-                        if (classifyConnectException(ce.message) == "refused") closed.incrementAndGet() else filtered.incrementAndGet()
-                        null
-                    } catch (_: Exception) {
-                        filtered.incrementAndGet()
-                        null
+        val hits = mutableListOf<Int>()
+        for (chunk in ports.chunked(256)) {
+            ensureActive()
+            hits.addAll(
+                chunk.map { port ->
+                    async(Dispatchers.IO) {
+                        pSem.withPermit {
+                            if (!isActive || port in ProtocolProbes.RAW_PRINTER_PORTS) return@withPermit null
+                            try {
+                                Socket().use { s -> s.connect(InetSocketAddress(host.ip, port), timeout) }
+                                port
+                            } catch (ce: ConnectException) {
+                                if (classifyConnectException(ce.message) == "refused") closed.incrementAndGet() else filtered.incrementAndGet()
+                                null
+                            } catch (_: Exception) {
+                                filtered.incrementAndGet()
+                                null
+                            }
+                        }
                     }
-                }
-            }
-        }.awaitAll().filterNotNull().sorted()
+                }.awaitAll().filterNotNull()
+            )
+        }
+        hits.sort()
 
         openList.addAll(hits)
         // 2nd-chance wakeup retry for Wi-Fi DTIM power-save devices that missed the 380ms first burst
-        if (openList.isEmpty() && !deep && isActive) {
+        if (openList.isEmpty() && !deep && fingerprint && isActive) {
             val wakeupPorts = listOf(22, 53, 80, 135, 139, 443, 445, 554, 631, 3389, 5000, 8008, 8080, 8443)
             val retryHits = wakeupPorts.map { port ->
                 async(Dispatchers.IO) {
@@ -1004,15 +1084,43 @@ class LanScanner(private val context: Context) {
         val openSet = openList.toSet()
 
         // Fingerprint open ports (plus RDP TLS cert CN extraction on 3389!)
-        val services = openList.map { port ->
-            async(Dispatchers.IO) {
-                try {
-                    fingerprintPort(host.ip, port)
-                } catch (_: Throwable) {
-                    ServiceInfo(port = port, serviceName = portName(port))
-                }
+        val services = if (fingerprint) {
+            val allServices = mutableListOf<ServiceInfo>()
+            for (chunk in openList.chunked(32)) {
+                ensureActive()
+                allServices.addAll(
+                    chunk.map { port ->
+                        async(Dispatchers.IO) {
+                            try {
+                                fingerprintPort(host.ip, port)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                ServiceInfo(port = port, serviceName = portName(port))
+                            }
+                        }
+                    }.awaitAll()
+                )
             }
-        }.awaitAll()
+            allServices
+        } else {
+            openList.map { port -> ServiceInfo(port = port, serviceName = portName(port)) }
+        }
+
+        if (!fingerprint) {
+            return@coroutineScope enrich(
+                host.copy(
+                    services = services,
+                    openCount = openList.size,
+                    closedCount = closed.get(),
+                    filteredCount = filtered.get(),
+                    firewallStatus = if (openList.isEmpty()) "No OT-Safe ports responded" else "OT-Safe TCP connections checked",
+                    deepScanned = host.deepScanned || deep
+                ),
+                gatewayIp = gatewayIp,
+                knownDnsServers = knownDnsServers
+            )
+        }
 
         var harvestedMac = host.mac
 
@@ -1289,7 +1397,23 @@ class LanScanner(private val context: Context) {
         val switches: Map<String, ProtocolProbes.ManagedSwitchResult>,
         val wave2: Map<String, Wave2Probes.Wave2DeviceResult>,
         val upnpForwards: List<io.github.mrlundaa.lanscan.model.UpnpPortForward>
-    )
+    ) {
+        companion object {
+            fun empty() = PassiveDiscoveryBundle(
+                mdns = emptyMap(),
+                ssdp = emptyMap(),
+                wsdd = emptyMap(),
+                ubnt = emptyMap(),
+                mndp = emptyMap(),
+                roomba = emptyMap(),
+                miio = emptyMap(),
+                consoles = emptyMap(),
+                switches = emptyMap(),
+                wave2 = emptyMap(),
+                upnpForwards = emptyList()
+            )
+        }
+    }
 
     private data class PerHostPhase2(
         val ip: String,

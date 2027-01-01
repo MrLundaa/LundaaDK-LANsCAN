@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 data class MainUiState(
     val env: NetworkEnvInfo? = null,
     val targetRange: String = "192.168.1.1-192.168.1.254",
+    val lastScanTargetRange: String = "",
     val scanMode: ScanMode = ScanMode.FULL,
     val scanning: Boolean = false,
     val deepScanningIp: String? = null,
@@ -69,6 +70,9 @@ data class MainUiState(
     val disclaimerAccepted: Boolean = true,
     val watchdogIntervalMin: Int = 0,
     val watchdogWebhookUrl: String = "",
+    val quietHoursEnabled: Boolean = false,
+    val quietHoursStart: String = "02:00",
+    val quietHoursEnd: String = "04:00",
     val timelineEvents: List<AppPreferences.TimelineEvent> = emptyList(),
     val hostUptimes: Map<String, Double> = emptyMap(),
     val hubUrl: String = "",
@@ -116,6 +120,7 @@ data class MainUiState(
                 val blob = listOf(
                     h.ip, h.displayName(), h.bestName, h.customLabel, h.mac, h.vendor,
                     h.osGuess, h.summary, h.notes, h.openPorts().joinToString(" "),
+                    h.services.flatMap { listOf(it.serviceName, it.banner, it.http?.server.orEmpty(), it.http?.title.orEmpty(), it.tls?.cn.orEmpty()) }.joinToString(" "),
                     h.ptr.values.flatten().joinToString(" "), h.riskLevel.label,
                     categoryLabel(effKey), effKey
                 ).joinToString(" ").lowercase()
@@ -132,6 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AppPreferences(application)
     private val scanner = LanScanner(application)
     private var scanJob: Job? = null
+    private var deepScanJob: Job? = null
     private var lastUpdateCheckSuccessMs: Long = 0L
     private var lastUpdateCheckAttemptMs: Long = 0L
 
@@ -144,6 +150,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             disclaimerAccepted = prefs.disclaimerAcceptedVersion >= 1,
             watchdogIntervalMin = prefs.watchdogIntervalMin,
             watchdogWebhookUrl = prefs.watchdogWebhookUrl,
+            quietHoursEnabled = prefs.quietHoursEnabled,
+            quietHoursStart = prefs.quietHoursStart,
+            quietHoursEnd = prefs.quietHoursEnd,
             timelineEvents = prefs.getTimelineEvents(200),
             hubUrl = prefs.hubUrl,
             hubToken = prefs.hubToken,
@@ -217,6 +226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleShowOffline() = _state.update { it.copy(showOffline = !it.showOffline) }
     fun selectHost(ip: String?) = _state.update { it.copy(selectedIp = ip) }
     fun clearMessages() = _state.update { it.copy(errorMessage = null, toastMessage = null) }
+    fun showToast(message: String) = _state.update { it.copy(toastMessage = message) }
 
     fun acceptDisclaimer() {
         prefs.disclaimerAcceptedVersion = 1
@@ -226,6 +236,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setWatchdogConfig(intervalMin: Int, webhookUrl: String) {
         val cleanInterval = intervalMin.coerceAtLeast(0)
         val cleanUrl = webhookUrl.trim()
+        HubSyncClient.validateHubTransport(cleanUrl)?.let { error ->
+            _state.update { it.copy(toastMessage = error) }
+            return
+        }
         prefs.watchdogIntervalMin = cleanInterval
         prefs.watchdogWebhookUrl = cleanUrl
         WatchdogJobService.schedule(getApplication(), cleanInterval)
@@ -234,6 +248,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 watchdogIntervalMin = cleanInterval,
                 watchdogWebhookUrl = cleanUrl,
                 toastMessage = if (cleanInterval > 0) "Wi-Fi Watchdog active (every ${cleanInterval}m)" else "Wi-Fi Watchdog disabled"
+            )
+        }
+    }
+
+    fun setQuietHours(enabled: Boolean, start: String, end: String) {
+        val validTime = Regex("^(?:[01]\\d|2[0-3]):[0-5]\\d$")
+        if (enabled && (!validTime.matches(start) || !validTime.matches(end))) {
+            _state.update { it.copy(toastMessage = "Quiet hours must use 24-hour HH:mm values.") }
+            return
+        }
+        prefs.quietHoursEnabled = enabled
+        prefs.quietHoursStart = start
+        prefs.quietHoursEnd = end
+        _state.update {
+            it.copy(
+                quietHoursEnabled = enabled,
+                quietHoursStart = start,
+                quietHoursEnd = end,
+                toastMessage = if (enabled) "Watchdog quiet hours saved" else "Watchdog quiet hours disabled"
             )
         }
     }
@@ -450,6 +483,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        val annotations = prefs.getAnnotations()
+        val supKeys = prefs.getSuppressedFindingKeys()
         scanJob = viewModelScope.launch {
             try {
                 val results = scanner.runScan(
@@ -460,19 +495,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _state.update { it.copy(progressPct = pct, progressMessage = msg) }
                     },
                     onHostsUpdate = { partial ->
-                        val annotated = partial.map { applySingleAnnotation(it) }
+                        val annotated = partial.map { applySingleAnnotation(it, annotations, supKeys) }
                         val diffed = if (remembered != null) computeDiff(annotated, remembered.hosts, includeOffline = false) else annotated
                         _state.update { it.copy(hosts = diffed) }
                     }
                 )
-                val annotated = results.map { applySingleAnnotation(it) }
+                val annotated = results.map { applySingleAnnotation(it, annotations, supKeys) }
                 val finalHosts: List<HostRecord>
                 val activeBaseline: RememberedNetwork?
                 val statusMsg: String
 
                 if (remembered != null) {
                     finalHosts = computeDiff(annotated, remembered.hosts, includeOffline = true)
-                    prefs.recordTimelineEvents(cur.targetRange, finalHosts)
+                    prefs.recordTimelineEvents(cur.targetRange, finalHosts, gw)
                     val newCnt = finalHosts.count { it.diffStatus == DiffStatus.NEW }
                     val chgCnt = finalHosts.count { it.diffStatus == DiffStatus.CHANGED }
                     val offCnt = finalHosts.count { it.diffStatus == DiffStatus.OFFLINE }
@@ -491,18 +526,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                     statusMsg = "Found ${annotated.size} active hosts — network remembered for future change monitoring."
                 }
-                prefs.recordUptimeSample(cur.targetRange, finalHosts)
-                prefs.recordIpHistory(finalHosts)
+                prefs.recordUptimeSample(cur.targetRange, finalHosts, gw)
+                prefs.recordIpHistory(cur.targetRange, finalHosts, gw)
 
                 _state.update {
                     it.copy(
                         scanning = false,
                         progressPct = 100,
+                        lastScanTargetRange = cur.targetRange,
                         hosts = finalHosts,
                         activeNetworkBaseline = activeBaseline,
                         rememberedNetworks = prefs.getRememberedNetworks(),
                         timelineEvents = prefs.getTimelineEvents(200),
-                        hostUptimes = prefs.getHostUptimeMap(cur.targetRange),
+                        hostUptimes = prefs.getHostUptimeMap(cur.targetRange, gw),
                         progressMessage = statusMsg
                     )
                 }
@@ -517,7 +553,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deepScanHost(host: HostRecord) {
         if (_state.value.deepScanningIp != null || _state.value.scanning) return
         _state.update { it.copy(deepScanningIp = host.ip, progressPct = 10, progressMessage = "Deep scanning ${host.ip}...") }
-        viewModelScope.launch {
+        deepScanJob = viewModelScope.launch {
             try {
                 val updated = scanner.deepScanHost(host, _state.value.env?.gatewayIp.orEmpty()) { pct, msg ->
                     _state.update { it.copy(progressPct = pct, progressMessage = msg) }
@@ -537,6 +573,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(deepScanningIp = null, errorMessage = e.message) }
             }
         }
+    }
+
+    fun cancelDeepScan() {
+        deepScanJob?.cancel()
     }
 
     fun runPingDiagnostics(host: HostRecord) {
@@ -723,6 +763,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Zero-Cloud Android <-> LANsCAN --web Hub Live Companion Sync ----
     fun saveHubConfig(rawInput: String, tokenInput: String) {
         val (cleanUrl, cleanToken) = HubSyncClient.parsePairingInput(rawInput, tokenInput)
+        HubSyncClient.validateHubTransport(cleanUrl)?.let { error ->
+            _state.update { it.copy(toastMessage = error) }
+            return
+        }
         prefs.hubUrl = cleanUrl
         prefs.hubToken = cleanToken
         _state.update {
@@ -738,6 +782,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val (cleanUrl, cleanToken) = HubSyncClient.parsePairingInput(rawInput, tokenInput)
         if (cleanUrl.isBlank()) {
             _state.update { it.copy(toastMessage = "Enter your LANsCAN --web Hub URL first") }
+            return
+        }
+        HubSyncClient.validateHubTransport(cleanUrl)?.let { error ->
+            _state.update { it.copy(toastMessage = error) }
             return
         }
         prefs.hubUrl = cleanUrl
@@ -808,25 +856,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hosts = st.hosts,
             targetRange = st.targetRange,
             gatewayIp = st.env?.gatewayIp.orEmpty(),
-            dnsServers = st.env?.dnsServers.orEmpty()
+            dnsServers = st.env?.dnsServers.orEmpty(),
+            customCategoryIds = st.validCustomIds(),
+            customCategoryLabels = st.customCategories.associate { it.id to it.label }
         )
     }
 
-    private fun applySingleAnnotation(h: HostRecord): HostRecord {
+    private fun applySingleAnnotation(
+        h: HostRecord,
+        annotations: Map<String, io.github.mrlundaa.lanscan.data.HostAnnotation> = prefs.getAnnotations(),
+        suppressedKeys: Set<Pair<String, String>> = prefs.getSuppressedFindingKeys()
+    ): HostRecord {
         val ann = if (h.mac.isNotBlank()) {
-            val byMac = prefs.getAnnotation("mac:${h.mac.lowercase()}")
+            val byMac = annotations["mac:${h.mac.lowercase()}"] ?: io.github.mrlundaa.lanscan.data.HostAnnotation()
             if (byMac.label.isNotBlank() || byMac.notes.isNotBlank() || byMac.categoryOverride.isNotBlank()) byMac
-            else prefs.getAnnotation("ip:${h.ip}")
+            else annotations["ip:${h.ip}"] ?: io.github.mrlundaa.lanscan.data.HostAnnotation()
         } else {
-            prefs.getAnnotation("ip:${h.ip}")
+            annotations["ip:${h.ip}"] ?: io.github.mrlundaa.lanscan.data.HostAnnotation()
         }
         val base = h.copy(
             customLabel = ann.label,
             notes = ann.notes,
             categoryOverride = ann.categoryOverride
         )
-        val supKeys = prefs.getSuppressedFindingKeys()
-        return if (supKeys.isNotEmpty() && (base.securityFindings.isNotEmpty() || base.suppressedFindings.isNotEmpty())) {
+        return if (suppressedKeys.isNotEmpty() && (base.securityFindings.isNotEmpty() || base.suppressedFindings.isNotEmpty())) {
             val gw = _state.value.env?.gatewayIp.orEmpty()
             val dnsSet = _state.value.env?.dnsServers.orEmpty().toSet()
             HostClassifier.enrich(
@@ -834,7 +887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 extraFindings = base.securityFindings + base.suppressedFindings,
                 gatewayIp = gw,
                 knownDnsServers = dnsSet,
-                suppressedKeys = supKeys
+                suppressedKeys = suppressedKeys
             )
         } else {
             base

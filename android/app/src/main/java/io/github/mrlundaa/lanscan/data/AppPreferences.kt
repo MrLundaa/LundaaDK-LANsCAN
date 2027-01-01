@@ -1,6 +1,9 @@
 package io.github.mrlundaa.lanscan.data
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.core.content.edit
 import io.github.mrlundaa.lanscan.model.BaselineHost
 import io.github.mrlundaa.lanscan.model.ColorPalettePreset
@@ -11,9 +14,14 @@ import io.github.mrlundaa.lanscan.model.RememberedNetwork
 import io.github.mrlundaa.lanscan.model.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 data class HostAnnotation(
     val label: String = "",
@@ -23,6 +31,7 @@ data class HostAnnotation(
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("lanscan_prefs", Context.MODE_PRIVATE)
+    private val secretKeyAlias = "lanscan_local_secrets_v1"
 
     var themeMode: ThemeMode
         get() = ThemeMode.fromKey(prefs.getString("theme_mode", ThemeMode.SYSTEM.key))
@@ -66,21 +75,88 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit { putString("hub_sync_url", value.trim()) }
 
     var hubToken: String
-        get() = prefs.getString("hub_sync_token", "") ?: ""
-        set(value) = prefs.edit { putString("hub_sync_token", value.trim()) }
+        get() = getSecret("hub_sync_token")
+        set(value) = putSecret("hub_sync_token", value.trim())
 
     fun getAnnotation(key: String): HostAnnotation {
+        return getAnnotations()[key] ?: HostAnnotation()
+    }
+
+    fun getAnnotations(): Map<String, HostAnnotation> {
         val raw = prefs.getString("annotations_json", "{}") ?: "{}"
         return try {
-            val obj = JSONObject(raw).optJSONObject(key) ?: return HostAnnotation()
-            HostAnnotation(
-                label = obj.optString("label", ""),
-                notes = obj.optString("notes", ""),
-                categoryOverride = obj.optString("category_override", "")
-            )
+            val root = JSONObject(raw)
+            buildMap {
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val obj = root.optJSONObject(key) ?: continue
+                    put(
+                        key,
+                        HostAnnotation(
+                            label = obj.optString("label", ""),
+                            notes = obj.optString("notes", ""),
+                            categoryOverride = obj.optString("category_override", "")
+                        )
+                    )
+                }
+            }
         } catch (_: Exception) {
-            HostAnnotation()
+            emptyMap()
         }
+    }
+
+    private fun getSecret(key: String): String {
+        val stored = prefs.getString(key, "").orEmpty()
+        if (stored.isBlank()) return ""
+        if (!stored.startsWith("enc:v1:")) {
+            putSecret(key, stored)
+            return stored
+        }
+        return try {
+            val parts = stored.split(':')
+            require(parts.size == 4 && parts[0] == "enc" && parts[1] == "v1")
+            val iv = Base64.decode(parts[2], Base64.NO_WRAP)
+            val ciphertext = Base64.decode(parts[3], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, loadOrCreateSecretKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        } catch (e: Exception) {
+            throw IllegalStateException("Unable to decrypt locally stored LANsCAN secret.", e)
+        }
+    }
+
+    private fun putSecret(key: String, value: String) {
+        if (value.isBlank()) {
+            prefs.edit { remove(key) }
+            return
+        }
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, loadOrCreateSecretKey())
+            val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            val encoded = "enc:v1:${Base64.encodeToString(cipher.iv, Base64.NO_WRAP)}:${Base64.encodeToString(ciphertext, Base64.NO_WRAP)}"
+            prefs.edit { putString(key, encoded) }
+        } catch (e: Exception) {
+            throw IllegalStateException("Unable to encrypt LANsCAN secret for local storage.", e)
+        }
+    }
+
+    private fun loadOrCreateSecretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keyStore.getKey(secretKeyAlias, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                secretKeyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
     }
 
     fun saveAnnotation(key: String, label: String, notes: String, categoryOverride: String = "") {
@@ -249,9 +325,7 @@ class AppPreferences(context: Context) {
     fun findRememberedNetwork(targetRange: String, gatewayIp: String = ""): RememberedNetwork? {
         val all = getRememberedNetworks()
         val exactId = makeNetworkId(targetRange, gatewayIp)
-        all.firstOrNull { it.id == exactId }?.let { return it }
-        val cleanRange = targetRange.trim().replace(Regex("\\s+"), "").lowercase()
-        return all.firstOrNull { it.targetRange.trim().replace(Regex("\\s+"), "").lowercase() == cleanRange }
+        return all.firstOrNull { it.id == exactId }
     }
 
     fun saveNetworkBaseline(
@@ -330,6 +404,56 @@ class AppPreferences(context: Context) {
     // ------------------------------------------------------------------
     // Authorized Finding Whitelist / Suppression & Watchdog Settings
     // ------------------------------------------------------------------
+    data class WatchdogSnapshot(
+        val hostKeys: Set<String> = emptySet(),
+        val findingKeys: Set<String> = emptySet()
+    )
+
+    private fun JSONArray?.toStringSet(): Set<String> =
+        this?.let { array ->
+            (0 until array.length())
+                .mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+                .toSet()
+        } ?: emptySet()
+
+    fun getWatchdogSnapshot(targetRange: String, gatewayIp: String): WatchdogSnapshot {
+        val raw = prefs.getString("watchdog_snapshots_json", "{}") ?: "{}"
+        return try {
+            val entry = JSONObject(raw).optJSONObject(makeNetworkId(targetRange, gatewayIp))
+                ?: return WatchdogSnapshot()
+            WatchdogSnapshot(
+                hostKeys = entry.optJSONArray("hosts").toStringSet(),
+                findingKeys = entry.optJSONArray("findings").toStringSet()
+            )
+        } catch (_: Exception) {
+            WatchdogSnapshot()
+        }
+    }
+
+    fun saveWatchdogSnapshot(
+        targetRange: String,
+        gatewayIp: String,
+        snapshot: WatchdogSnapshot
+    ) {
+        val raw = prefs.getString("watchdog_snapshots_json", "{}") ?: "{}"
+        val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        val id = makeNetworkId(targetRange, gatewayIp)
+        root.put(
+            id,
+            JSONObject()
+                .put("updated", nowIso())
+                .put("hosts", JSONArray(snapshot.hostKeys.sorted()))
+                .put("findings", JSONArray(snapshot.findingKeys.sorted()))
+        )
+        if (root.length() > 32) {
+            val oldest = root.keys().asSequence()
+                .filter { it != id }
+                .minByOrNull { root.optJSONObject(it)?.optString("updated").orEmpty() }
+            if (oldest != null) root.remove(oldest)
+        }
+        prefs.edit { putString("watchdog_snapshots_json", root.toString()) }
+    }
+
     fun getSuppressedFindingKeys(): Set<Pair<String, String>> {
         val raw = prefs.getString("suppressed_findings_json", "[]") ?: "[]"
         return try {
@@ -379,8 +503,8 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit { putInt("watchdog_interval_min", value.coerceAtLeast(0)) }
 
     var watchdogWebhookUrl: String
-        get() = prefs.getString("watchdog_webhook_url", "") ?: ""
-        set(value) = prefs.edit { putString("watchdog_webhook_url", value.trim()) }
+        get() = getSecret("watchdog_webhook_url")
+        set(value) = putSecret("watchdog_webhook_url", value.trim())
 
     // ------------------------------------------------------------------
     // Chronological Event Timeline & Per-Host Uptime History
@@ -425,19 +549,19 @@ class AppPreferences(context: Context) {
         prefs.edit { putString("timeline_events_json", "[]") }
     }
 
-    fun recordTimelineEvents(targetRange: String, diffedHosts: List<HostRecord>) {
+    fun recordTimelineEvents(targetRange: String, diffedHosts: List<HostRecord>, gatewayIp: String = "") {
         val now = nowIso()
         val newObjs = mutableListOf<JSONObject>()
         for (h in diffedHosts) {
             when (h.diffStatus) {
                 DiffStatus.NEW -> newObjs.add(
-                    JSONObject().put("ts", now).put("net", targetRange).put("type", "HOST_JOINED")
+                    JSONObject().put("ts", now).put("net", makeNetworkId(targetRange, gatewayIp)).put("type", "HOST_JOINED")
                         .put("sev", if (h.riskLevel.order >= 3) "high" else "medium")
                         .put("ip", h.ip).put("mac", h.mac).put("name", h.displayName())
                         .put("detail", "New device joined (${h.vendor.ifBlank { "Unknown vendor" }})")
                 )
                 DiffStatus.OFFLINE -> newObjs.add(
-                    JSONObject().put("ts", now).put("net", targetRange).put("type", "HOST_OFFLINE")
+                    JSONObject().put("ts", now).put("net", makeNetworkId(targetRange, gatewayIp)).put("type", "HOST_OFFLINE")
                         .put("sev", "low")
                         .put("ip", h.ip).put("mac", h.mac).put("name", h.displayName())
                         .put("detail", "Baseline device went offline")
@@ -451,7 +575,7 @@ class AppPreferences(context: Context) {
                         else -> "HOST_CHANGED" to "low"
                     }
                     newObjs.add(
-                        JSONObject().put("ts", now).put("net", targetRange).put("type", t).put("sev", sev)
+                        JSONObject().put("ts", now).put("net", makeNetworkId(targetRange, gatewayIp)).put("type", t).put("sev", sev)
                             .put("ip", h.ip).put("mac", h.mac).put("name", h.displayName())
                             .put("detail", h.diffDetails)
                     )
@@ -463,17 +587,17 @@ class AppPreferences(context: Context) {
         val prevRaw = prefs.getString("timeline_events_json", "[]") ?: "[]"
         val prevArr = try { JSONArray(prevRaw) } catch (_: Exception) { JSONArray() }
         val merged = JSONArray()
-        newObjs.forEach { merged.put(it) }
-        for (i in 0 until minOf(prevArr.length(), 400 - newObjs.size)) {
+        newObjs.take(400).forEach { merged.put(it) }
+        for (i in 0 until minOf(prevArr.length(), 400 - merged.length())) {
             merged.put(prevArr.opt(i))
         }
         prefs.edit { putString("timeline_events_json", merged.toString()) }
     }
 
-    fun recordUptimeSample(targetRange: String, hosts: List<HostRecord>) {
+    fun recordUptimeSample(targetRange: String, hosts: List<HostRecord>, gatewayIp: String = "") {
         val raw = prefs.getString("uptime_stats_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
-        val key = targetRange.trim().replace(Regex("\\s+"), "").lowercase().ifBlank { "default" }
+        val key = makeNetworkId(targetRange, gatewayIp).ifBlank { "default" }
         val netObj = root.optJSONObject(key) ?: JSONObject()
         val total = netObj.optInt("total", 0) + 1
         netObj.put("total", total)
@@ -484,15 +608,17 @@ class AppPreferences(context: Context) {
             hmap.put(hid, hmap.optInt(hid, 0) + 1)
         }
         netObj.put("hosts", hmap)
+        netObj.put("_updated", nowIso())
         root.put(key, netObj)
+        trimOldestNetworks(root, key)
         prefs.edit { putString("uptime_stats_json", root.toString()) }
     }
 
-    fun getHostUptimeMap(targetRange: String): Map<String, Double> {
+    fun getHostUptimeMap(targetRange: String, gatewayIp: String = ""): Map<String, Double> {
         val raw = prefs.getString("uptime_stats_json", "{}") ?: "{}"
         return try {
             val root = JSONObject(raw)
-            val key = targetRange.trim().replace(Regex("\\s+"), "").lowercase().ifBlank { "default" }
+            val key = makeNetworkId(targetRange, gatewayIp).ifBlank { "default" }
             val netObj = root.optJSONObject(key) ?: return emptyMap()
             val total = netObj.optInt("total", 1).coerceAtLeast(1)
             val hmap = netObj.optJSONObject("hosts") ?: return emptyMap()
@@ -553,14 +679,16 @@ class AppPreferences(context: Context) {
         val seenCount: Int
     )
 
-    fun recordIpHistory(hosts: List<HostRecord>) {
+    fun recordIpHistory(targetRange: String, hosts: List<HostRecord>, gatewayIp: String = "") {
         val raw = prefs.getString("ip_history_json", "{}") ?: "{}"
         val root = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
         val now = nowIso()
+        val networkId = makeNetworkId(targetRange, gatewayIp)
+        val network = root.optJSONObject(networkId) ?: JSONObject()
         for (h in hosts) {
             if (h.diffStatus == DiffStatus.OFFLINE || h.ip.isBlank()) continue
             val macL = h.mac.trim().lowercase()
-            val arr = root.optJSONArray(h.ip) ?: JSONArray()
+            val arr = network.optJSONArray(h.ip) ?: JSONArray()
             var matched = false
             for (i in 0 until arr.length()) {
                 val e = arr.optJSONObject(i) ?: continue
@@ -584,15 +712,39 @@ class AppPreferences(context: Context) {
                         .put("seen_count", 1)
                 )
             }
-            root.put(h.ip, arr)
+            while (arr.length() > 32) arr.remove(0)
+            network.put(h.ip, arr)
         }
+        network.put("_updated", now)
+        val ipKeys = network.keys().asSequence().filter { it != "_updated" }.toList()
+        if (ipKeys.size > 4096) {
+            val keys = ipKeys
+            val oldest = keys.sortedBy { ip ->
+                val arr = network.optJSONArray(ip)
+                arr?.optJSONObject(arr.length() - 1)?.optString("last_seen").orEmpty()
+            }
+            oldest.take(ipKeys.size - 4096).forEach(network::remove)
+        }
+        root.put(networkId, network)
+        trimOldestNetworks(root, networkId)
         prefs.edit { putString("ip_history_json", root.toString()) }
     }
 
-    fun getIpHistory(ip: String): List<IpHolderRecord> {
+    private fun trimOldestNetworks(root: JSONObject, keepId: String) {
+        while (root.length() > 32) {
+            val oldest = root.keys().asSequence()
+                .filter { it != keepId }
+                .minByOrNull { root.optJSONObject(it)?.optString("_updated").orEmpty() }
+                ?: return
+            root.remove(oldest)
+        }
+    }
+
+    fun getIpHistory(ip: String, targetRange: String, gatewayIp: String = ""): List<IpHolderRecord> {
         val raw = prefs.getString("ip_history_json", "{}") ?: "{}"
         return try {
-            val arr = JSONObject(raw).optJSONArray(ip.trim()) ?: return emptyList()
+            val arr = JSONObject(raw).optJSONObject(makeNetworkId(targetRange, gatewayIp))
+                ?.optJSONArray(ip.trim()) ?: return emptyList()
             buildList {
                 for (i in 0 until arr.length()) {
                     val e = arr.optJSONObject(i) ?: continue

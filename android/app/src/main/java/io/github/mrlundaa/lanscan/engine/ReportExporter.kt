@@ -1,6 +1,5 @@
 package io.github.mrlundaa.lanscan.engine
 
-import io.github.mrlundaa.lanscan.model.DeviceCategory
 import io.github.mrlundaa.lanscan.model.DiffStatus
 import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
@@ -11,8 +10,8 @@ import java.util.Locale
 /**
  * Generates a self-contained, zero-CDN Executive HTML / Print-to-PDF Audit Report with:
  * - Executive Security Grade (A+ to F) & KPI strip
- * - Embedded vector SVG Network Topology Map (including SNMP physical switch port edges)
- * - Category Breakdown bar chart, Security & Offline CVE findings, UPnP WAN forwards & Full Inventory
+ * - Embedded vector SVG logical LAN map and category breakdown
+ * - Security & Offline CVE findings, UPnP WAN forwards, TLS expiry, and active inventory
  */
 object ReportExporter {
 
@@ -41,7 +40,9 @@ object ReportExporter {
         hosts: List<HostRecord>,
         targetRange: String = "",
         gatewayIp: String = "",
-        dnsServers: List<String> = emptyList()
+        dnsServers: List<String> = emptyList(),
+        customCategoryIds: Set<String> = emptySet(),
+        customCategoryLabels: Map<String, String> = emptyMap()
     ): String {
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val online = hosts.filter { it.diffStatus != DiffStatus.OFFLINE }
@@ -51,6 +52,33 @@ object ReportExporter {
             .sortedByDescending { it.second.severity.order }
         val upnpFwds = online.flatMap { it.upnpForwards }
         val mappedPorts = online.count { it.switchPort.isNotBlank() }
+        val categoryCounts = online.groupingBy { it.effectiveCategoryKey(customCategoryIds) }.eachCount()
+            .toList()
+            .sortedByDescending { it.second }
+        val maxCategoryCount = categoryCounts.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
+        val categoryRows = categoryCounts.joinToString("\n") { (key, count) ->
+            val label = customCategoryLabels[key] ?: io.github.mrlundaa.lanscan.model.DeviceCategory.fromKey(key).label
+            val width = (count.toDouble() / maxCategoryCount * 100.0).toInt()
+            """<tr><td>${esc(label)}</td><td><div class="bar"><span style="width:$width%"></span></div></td><td>$count</td></tr>"""
+        }
+        val topologySvg = buildTopologySvg(online, gatewayIp)
+        val tlsEntries = online.flatMap { host ->
+            host.services.mapNotNull { service ->
+                service.tls?.takeIf { it.notAfter.isNotBlank() }?.let { host to (service to it) }
+            }
+        }.sortedBy { it.second.second.daysLeft ?: Int.MAX_VALUE }
+        val tlsRows = tlsEntries.joinToString("\n") { (host, serviceAndTls) ->
+            val (service, tls) = serviceAndTls
+            val state = when (tls.daysLeft) {
+                null -> "Unknown"
+                in Int.MIN_VALUE..0 -> "Expired"
+                in 1..30 -> "Expires soon"
+                else -> "Valid"
+            }
+            """<tr><td><code>${esc(host.ip)}</code><br><small>${esc(host.displayName())}</small></td>
+               <td>${service.port}</td><td>${esc(tls.cn.ifBlank { "—" })}</td>
+               <td>${esc(tls.notAfter)}</td><td>${tls.daysLeft?.toString() ?: "—"}</td><td>${esc(state)}</td></tr>"""
+        }
 
         val secRows = findings.joinToString("\n") { (h, f) ->
             val col = when (f.severity) {
@@ -77,7 +105,7 @@ object ReportExporter {
             }
             """<tr><td><code>${esc(h.ip)}</code></td>
                <td><b>${esc(h.displayName())}</b></td>
-               <td>${esc(h.category.label)}</td>
+               <td>${esc(customCategoryLabels[h.effectiveCategoryKey(customCategoryIds)] ?: io.github.mrlundaa.lanscan.model.DeviceCategory.fromKey(h.effectiveCategoryKey(customCategoryIds)).label)}</td>
                <td><code>${esc(h.mac.ifBlank { "—" })}</code><br><small>${esc(h.vendor.ifBlank { "—" })}</small></td>
                <td><small>${esc(h.switchPort.ifBlank { "—" })}</small></td>
                <td><code>${esc(ports)}</code></td>
@@ -109,6 +137,7 @@ object ReportExporter {
   th{background:#0f172a;color:#94a3b8;font-size:11px;text-transform:uppercase}
   code{font-family:monospace;color:#bae6fd}
   .pill{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;color:#fff}
+  .bar{height:12px;background:#1e293b;border-radius:8px;overflow:hidden;min-width:100px}.bar span{display:block;height:100%;background:#38bdf8}
   @media print{body{background:#fff;color:#0f172a} .card{background:#f8fafc;border-color:#cbd5e1} th{background:#e2e8f0;color:#1e293b} code{color:#0369a1}}
 </style></head><body><div class="wrap">
 <h1>LANsCAN Executive Network Security &amp; Asset Audit</h1>
@@ -119,11 +148,42 @@ object ReportExporter {
   <div class="card"><small style="color:#94a3b8;">SECURITY &amp; CVE ALERTS</small><div style="font-size:26px;font-weight:800;color:${if (findings.isNotEmpty()) "#ef4444" else "#22c55e"};">${findings.size}</div></div>
   <div class="card"><small style="color:#94a3b8;">SWITCH PORTS MAPPED</small><div style="font-size:26px;font-weight:800;color:#38bdf8;">$mappedPorts</div></div>
 </div>
+<h2>Logical Network Topology</h2>
+<div class="card">${topologySvg}<p><small>Logical inventory view; links are inferred from the gateway and recorded switch-port metadata.</small></p></div>
+<h2>Device Categories</h2>
+<div class="card"><table><thead><tr><th>Category</th><th>Share</th><th>Hosts</th></tr></thead><tbody>${categoryRows.ifBlank { "<tr><td colspan='3'>No active hosts.</td></tr>" }}</tbody></table></div>
 <h2>Security Findings &amp; Offline CVE Alerts (${findings.size})</h2>
 <div class="card">${if (secRows.isNotEmpty()) "<table><thead><tr><th>Severity</th><th>Host</th><th>Port</th><th>Finding</th><th>Fix</th></tr></thead><tbody>$secRows</tbody></table>" else "<p style='color:#22c55e;'><b>No security risks or CVE alerts detected.</b></p>"}</div>
 $upnpSection
+<h2>TLS Certificate Expiry (${tlsEntries.size})</h2>
+<div class="card">${if (tlsRows.isNotEmpty()) "<table><thead><tr><th>Host</th><th>Port</th><th>Common Name</th><th>Not After</th><th>Days Left</th><th>Status</th></tr></thead><tbody>$tlsRows</tbody></table>" else "<p>No TLS certificate expiry data was collected.</p>"}</div>
 <h2>Active Host Inventory (${online.size})</h2>
 <div class="card"><table><thead><tr><th>IP</th><th>Name</th><th>Category</th><th>MAC / Vendor</th><th>Switch Port</th><th>Ports</th><th>Risk</th><th>Summary</th></tr></thead><tbody>$invRows</tbody></table></div>
 </div></body></html>"""
+    }
+
+    private fun buildTopologySvg(hosts: List<HostRecord>, gatewayIp: String): String {
+        val shown = hosts.take(96)
+        val columns = 6
+        val rows = (shown.size + columns - 1) / columns
+        val height = maxOf(180, 145 + rows * 54)
+        val nodes = shown.mapIndexed { index, host ->
+            val x = 25 + (index % columns) * 158
+            val y = 124 + (index / columns) * 54
+            val centerX = x + 70
+            """<line x1="500" y1="64" x2="$centerX" y2="$y" stroke="#334155" stroke-width="1"/>
+               <rect x="$x" y="$y" width="140" height="42" rx="7" fill="#17243a" stroke="#3b82f6"/>
+               <text x="${x + 7}" y="${y + 16}" fill="#f8fafc" font-size="11">${esc(host.displayName().take(20))}</text>
+               <text x="${x + 7}" y="${y + 32}" fill="#94a3b8" font-size="10">${esc(host.ip)}${host.switchPort.takeIf { it.isNotBlank() }?.let { " · ${esc(it)}" }.orEmpty()}</text>"""
+        }.joinToString("\n")
+        val omitted = hosts.size - shown.size
+        return """<svg role="img" aria-label="Logical LAN topology" viewBox="0 0 1000 $height" width="100%" xmlns="http://www.w3.org/2000/svg">
+          <rect width="1000" height="$height" rx="10" fill="#0b1120"/>
+          <rect x="405" y="18" width="190" height="46" rx="8" fill="#123047" stroke="#38bdf8"/>
+          <text x="500" y="38" text-anchor="middle" fill="#f8fafc" font-size="12">Gateway</text>
+          <text x="500" y="54" text-anchor="middle" fill="#bae6fd" font-size="10">${esc(gatewayIp.ifBlank { "Not reported" })}</text>
+          $nodes
+          ${if (omitted > 0) """<text x="500" y="${height - 12}" text-anchor="middle" fill="#94a3b8" font-size="11">$omitted additional hosts omitted</text>""" else ""}
+        </svg>"""
     }
 }

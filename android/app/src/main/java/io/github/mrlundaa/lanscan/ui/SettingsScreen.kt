@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mrlundaa.lanscan.BuildConfig
@@ -382,6 +383,7 @@ internal fun SettingsAndSupportScreen(
                     onValueChange = { hubTokIn = it },
                     label = { Text("Optional Bearer Token") },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -423,7 +425,7 @@ internal fun SettingsAndSupportScreen(
                     Text("Wi-Fi Watchdog & Alerts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Text(
-                    "Periodically scans your Wi-Fi network in the background and alerts you when new unknown devices or high-risk findings appear.",
+                    "Periodically scans your Wi-Fi network in the background. Android may delay scheduled runs due to battery and connectivity policies.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -456,6 +458,36 @@ internal fun SettingsAndSupportScreen(
                     }
                     OutlinedButton(onClick = { vm.testWatchdogWebhook(whInput) }) {
                         Text("Send Test")
+                    }
+                }
+                var quietStart by remember(state.quietHoursStart) { mutableStateOf(state.quietHoursStart) }
+                var quietEnd by remember(state.quietHoursEnd) { mutableStateOf(state.quietHoursEnd) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(
+                        checked = state.quietHoursEnabled,
+                        onCheckedChange = { vm.setQuietHours(it, quietStart, quietEnd) }
+                    )
+                    Text("Quiet hours (24-hour HH:mm)")
+                }
+                if (state.quietHoursEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = quietStart,
+                            onValueChange = { quietStart = it },
+                            label = { Text("Start") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = quietEnd,
+                            onValueChange = { quietEnd = it },
+                            label = { Text("End") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedButton(onClick = { vm.setQuietHours(true, quietStart, quietEnd) }) {
+                        Text("Save Quiet Hours")
                     }
                 }
             }

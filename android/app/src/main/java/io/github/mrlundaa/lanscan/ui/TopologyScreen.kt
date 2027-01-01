@@ -40,8 +40,7 @@ import kotlin.math.sqrt
 
 private data class TopoNode(
     val host: HostRecord,
-    val rect: Rect,
-    val catColor: Color
+    val rect: Rect
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,7 +62,6 @@ fun TopologyScreen(
 
     var scale by remember { mutableFloatStateOf(0.85f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    var nodesState by remember { mutableStateOf<List<TopoNode>>(emptyList()) }
 
     val gwHost = remember(activeHosts, gatewayIp) {
         activeHosts.firstOrNull { gatewayIp.isNotBlank() && it.ip == gatewayIp }
@@ -74,6 +72,34 @@ fun TopologyScreen(
     }
     val clientHosts = remember(activeHosts, gwHost, infraHosts) {
         activeHosts.filter { it !== gwHost && it !in infraHosts }.sortedWith(compareBy({ it.category.ordinal }, { it.ipNumeric() }))
+    }
+    val topologyNodes = remember(gwHost, infraHosts, clientHosts) {
+        val result = mutableListOf<TopoNode>()
+        val nodeW = 240f
+        val nodeH = 74f
+        fun add(host: HostRecord, x: Float, y: Float) {
+            result.add(TopoNode(host, Rect(x - nodeW / 2f, y - nodeH / 2f, x + nodeW / 2f, y + nodeH / 2f)))
+        }
+
+        gwHost?.let { add(it, 0f, 140f) }
+        val infraY = 300f
+        if (infraHosts.isNotEmpty()) {
+            val gap = 270f
+            val startX = -((infraHosts.size - 1) * gap) / 2f
+            infraHosts.forEachIndexed { index, host -> add(host, startX + index * gap, infraY) }
+        }
+        val clientY0 = if (infraHosts.isNotEmpty()) 470f else 300f
+        val columns = ceil(sqrt(clientHosts.size.coerceAtLeast(1) * 1.4)).toInt().coerceIn(3, 6)
+        val colGap = 265f
+        val rowGap = 104f
+        clientHosts.forEachIndexed { index, host ->
+            val row = index / columns
+            val column = index % columns
+            val rowLength = minOf(columns, clientHosts.size - row * columns)
+            val startX = -((rowLength - 1) * colGap) / 2f
+            add(host, startX + column * colGap, clientY0 + row * rowGap)
+        }
+        result
     }
 
     // Long-press Edit Link Dialog (Upstream Switch/AP + Wired LAN vs Wireless Wi-Fi + Port Label)
@@ -186,20 +212,20 @@ fun TopologyScreen(
                             pan += gesturePan
                         }
                     }
-                    .pointerInput(nodesState, scale, pan) {
+                    .pointerInput(topologyNodes, scale, pan) {
                         detectTapGestures(
                             onTap = { tap ->
                                 val cx = size.width / 2f
                                 val worldX = (tap.x - cx - pan.x) / scale
                                 val worldY = (tap.y - 80f - pan.y) / scale
-                                val hit = nodesState.firstOrNull { it.rect.contains(Offset(worldX, worldY)) }
+                                val hit = topologyNodes.firstOrNull { it.rect.contains(Offset(worldX, worldY)) }
                                 if (hit != null) onSelectHost(hit.host)
                             },
                             onLongPress = { tap ->
                                 val cx = size.width / 2f
                                 val worldX = (tap.x - cx - pan.x) / scale
                                 val worldY = (tap.y - 80f - pan.y) / scale
-                                val hit = nodesState.firstOrNull { it.rect.contains(Offset(worldX, worldY)) }
+                                val hit = topologyNodes.firstOrNull { it.rect.contains(Offset(worldX, worldY)) }
                                 if (hit != null) editingHost = hit.host
                             }
                         )
@@ -211,7 +237,6 @@ fun TopologyScreen(
 
                 val nodeW = 240f
                 val nodeH = 74f
-                val builtNodes = mutableListOf<TopoNode>()
                 val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
 
                 val textPaint = android.graphics.Paint().apply {
@@ -252,7 +277,6 @@ fun TopologyScreen(
                         else -> catCol
                     }
                     val worldRect = Rect(wx - nodeW / 2f, wy - nodeH / 2f, wx + nodeW / 2f, wy + nodeH / 2f)
-                    builtNodes.add(TopoNode(h, worldRect, catCol))
                     val tl = toScreen(worldRect.left, worldRect.top)
                     val sz = Size(nodeW * scale, nodeH * scale)
                     drawRoundRect(Color(0xFF111C32), tl, sz, CornerRadius(12f * scale, 12f * scale))
@@ -355,7 +379,6 @@ fun TopologyScreen(
                     }
                     drawHostCard(h, cx, cy)
                 }
-                nodesState = builtNodes
             }
 
             // Bottom legend bar

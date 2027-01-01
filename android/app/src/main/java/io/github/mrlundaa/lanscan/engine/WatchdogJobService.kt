@@ -10,7 +10,10 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.mrlundaa.lanscan.MainActivity
 import io.github.mrlundaa.lanscan.R
@@ -21,6 +24,7 @@ import io.github.mrlundaa.lanscan.model.ScanMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,6 +43,7 @@ class WatchdogJobService : JobService() {
     companion object {
         private const val JOB_ID = 7401
         private const val CHANNEL_ID = "lanscan_watchdog_alerts"
+        private const val TAG = "LanScanWatchdog"
 
         fun schedule(context: Context, intervalMinutes: Int) {
             val js = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
@@ -47,11 +52,19 @@ class WatchdogJobService : JobService() {
                 return
             }
             val periodMs = (intervalMinutes.coerceAtLeast(15) * 60_000L)
-            val info = JobInfo.Builder(JOB_ID, ComponentName(context, WatchdogJobService::class.java))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED) // Wi-Fi only!
+            val builder = JobInfo.Builder(JOB_ID, ComponentName(context, WatchdogJobService::class.java))
                 .setPeriodic(periodMs)
                 .setPersisted(true)
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                builder.setRequiredNetwork(
+                    NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .build()
+                )
+            } else {
+                builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+            }
+            val info = builder.build()
             js.schedule(info)
         }
 
@@ -73,6 +86,7 @@ class WatchdogJobService : JobService() {
         fun sendWebhookAlert(webhookUrl: String, title: String, lines: List<String>, severity: String = "high"): Pair<Boolean, String> {
             val url = webhookUrl.trim()
             if (!url.startsWith("http://") && !url.startsWith("https://")) return false to "Invalid URL"
+            HubSyncClient.validateHubTransport(url)?.let { return false to it }
             val bodyText = lines.take(15).joinToString("\n")
             val urlL = url.lowercase()
             var conn: HttpURLConnection? = null
@@ -125,14 +139,14 @@ class WatchdogJobService : JobService() {
         val prefs = AppPreferences(applicationContext)
         if (prefs.watchdogIntervalMin <= 0) return false
 
-        scanJob = CoroutineScope(Dispatchers.IO).launch {
+        scanJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val env = NetworkEnv.detectActiveNetwork(applicationContext)
                 if (env == null || env.rangeStr.isBlank()) {
-                    jobFinished(params, false)
                     return@launch
                 }
                 val baseline = prefs.findRememberedNetwork(env.rangeStr, env.gatewayIp)
+                val previous = prefs.getWatchdogSnapshot(env.rangeStr, env.gatewayIp)
                 val suppressed = prefs.getSuppressedFindingKeys()
                 val scanner = LanScanner(applicationContext)
                 val rawHosts = scanner.runScan(
@@ -152,16 +166,47 @@ class WatchdogJobService : JobService() {
                     cal.get(java.util.Calendar.HOUR_OF_DAY),
                     cal.get(java.util.Calendar.MINUTE)
                 )
-                val alerts = if (quiet) emptyList() else evaluateAlerts(hosts, baseline?.hosts.orEmpty().map { it.ip to it.mac })
+                val baselinePairs = baseline?.hosts.orEmpty().map { it.ip to it.mac }
+                val alerts = WatchdogAlertEvaluator.evaluateAlerts(
+                    hosts,
+                    baselinePairs,
+                    previous,
+                    reportNewHosts = baseline != null
+                )
+                if (baseline == null && hosts.isNotEmpty()) {
+                    prefs.saveNetworkBaseline(
+                        env.rangeStr,
+                        env.gatewayIp,
+                        hosts,
+                        prefs.getCustomCategories().map { it.id }.toSet()
+                    )
+                }
                 if (alerts.isNotEmpty()) {
                     val title = "LANsCAN Watchdog: ${alerts.size} network alert(s)"
-                    postNotification(title, alerts.take(4).joinToString("\n"))
-                    val wh = prefs.watchdogWebhookUrl
-                    if (wh.isNotBlank()) {
-                        sendWebhookAlert(wh, title, alerts, severity = if (alerts.any { "[CRITICAL]" in it }) "critical" else "high")
+                    if (!quiet) {
+                        postNotification(title, alerts.take(4).joinToString("\n"))
+                        val wh = prefs.watchdogWebhookUrl
+                        if (wh.isNotBlank()) {
+                            val (ok, message) = sendWebhookAlert(
+                                wh,
+                                title,
+                                alerts,
+                                severity = if (alerts.any { "[CRITICAL]" in it }) "critical" else "high"
+                            )
+                            if (!ok) Log.e(TAG, "Webhook delivery failed: $message")
+                        }
                     }
                 }
-            } catch (_: Exception) {
+                if (!quiet || alerts.isEmpty()) {
+                    prefs.saveWatchdogSnapshot(
+                        env.rangeStr,
+                        env.gatewayIp,
+                        WatchdogAlertEvaluator.currentSnapshot(hosts)
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e(TAG, "Watchdog scan failed", e)
             } finally {
                 jobFinished(params, false)
             }
@@ -172,23 +217,6 @@ class WatchdogJobService : JobService() {
     override fun onStopJob(params: JobParameters?): Boolean {
         scanJob?.cancel()
         return true
-    }
-
-    private fun evaluateAlerts(hosts: List<HostRecord>, baselinePairs: List<Pair<String, String>>): List<String> {
-        val out = mutableListOf<String>()
-        val knownIps = baselinePairs.map { it.first }.toSet()
-        val knownMacs = baselinePairs.map { it.second.lowercase() }.filter { it.isNotBlank() }.toSet()
-        for (h in hosts) {
-            if (baselinePairs.isNotEmpty() && h.ip !in knownIps && (h.mac.isBlank() || h.mac.lowercase() !in knownMacs)) {
-                out.add("New device: ${h.displayName()} (${h.ip}) — ${h.vendor.ifBlank { h.category.shortLabel }}")
-            }
-            for (f in h.securityFindings) {
-                if (f.severity == RiskLevel.CRITICAL || f.severity == RiskLevel.HIGH) {
-                    out.add("[${f.severity.name}] ${f.title} on ${h.ip}")
-                }
-            }
-        }
-        return out
     }
 
     private fun postNotification(title: String, body: String) {
@@ -210,7 +238,47 @@ class WatchdogJobService : JobService() {
         try {
             nm.notify(7401, notif)
         } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS not granted on Android 13+
+            Log.w(TAG, "Notification permission is not granted.")
         }
+    }
+}
+
+internal object WatchdogAlertEvaluator {
+    fun evaluateAlerts(
+        hosts: List<HostRecord>,
+        baselinePairs: List<Pair<String, String>>,
+        previous: AppPreferences.WatchdogSnapshot = AppPreferences.WatchdogSnapshot(),
+        reportNewHosts: Boolean = baselinePairs.isNotEmpty()
+    ): List<String> {
+        val out = mutableListOf<String>()
+        val knownIps = baselinePairs.map { it.first }.toSet()
+        val knownMacs = baselinePairs.map { it.second.lowercase() }.filter { it.isNotBlank() }.toSet()
+        for (h in hosts) {
+            val hostKey = h.mac.ifBlank { h.ip }.lowercase()
+            if (reportNewHosts && h.ip !in knownIps &&
+                (h.mac.isBlank() || h.mac.lowercase() !in knownMacs) &&
+                hostKey !in previous.hostKeys
+            ) {
+                out.add("New device: ${h.displayName()} (${h.ip}) — ${h.vendor.ifBlank { h.category.shortLabel }}")
+            }
+            for (f in h.securityFindings) {
+                val findingKey = "$hostKey|${f.category.lowercase()}|${f.title.lowercase()}"
+                if ((f.severity == RiskLevel.CRITICAL || f.severity == RiskLevel.HIGH) && findingKey !in previous.findingKeys) {
+                    out.add("[${f.severity.name}] ${f.title} on ${h.ip}")
+                }
+            }
+        }
+        return out
+    }
+
+    fun currentSnapshot(hosts: List<HostRecord>): AppPreferences.WatchdogSnapshot {
+        val hostKeys = hosts.map { it.mac.ifBlank { it.ip }.lowercase() }.toSet()
+        val findingKeys = hosts.flatMap { host ->
+            val hostKey = host.mac.ifBlank { host.ip }.lowercase()
+            host.securityFindings
+                .filter { it.severity == RiskLevel.CRITICAL || it.severity == RiskLevel.HIGH }
+                .map { "$hostKey|${it.category.lowercase()}|${it.title.lowercase()}" }
+        }.toSet()
+        return AppPreferences.WatchdogSnapshot(hostKeys, findingKeys)
     }
 }

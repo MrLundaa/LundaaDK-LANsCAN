@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -157,7 +158,7 @@ object SnmpTelemetry {
         return seq(0x06, o.toByteArray())
     }
 
-    private data class Tlv(val tag: Int, val value: ByteArray, val next: Int)
+    private data class Tlv(val tag: Int, val value: ByteArray, val valueStart: Int, val next: Int)
     private fun readTlv(d: ByteArray, start: Int): Tlv? {
         if (start + 2 > d.size) return null
         val tag = d[start].toInt() and 0xFF
@@ -171,7 +172,46 @@ object SnmpTelemetry {
             pos += n; v
         }
         if (pos + len > d.size) return null
-        return Tlv(tag, d.copyOfRange(pos, pos + len), pos + len)
+        return Tlv(tag, d.copyOfRange(pos, pos + len), pos, pos + len)
+    }
+
+    internal fun computeUsmAuthDigest(
+        message: ByteArray,
+        authOffset: Int,
+        authLength: Int,
+        engineId: ByteArray,
+        authPassword: String,
+        authProto: String
+    ): ByteArray {
+        require(authOffset >= 0 && authLength > 0 && authOffset + authLength <= message.size)
+        val (algorithm, maxLength) = when (authProto.uppercase().replace("-", "")) {
+            "MD5" -> "HmacMD5" to 12
+            "SHA", "SHA1" -> "HmacSHA1" to 12
+            else -> "HmacSHA256" to 24
+        }
+        require(authLength <= maxLength)
+        val unsigned = message.copyOf()
+        unsigned.fill(0, authOffset, authOffset + authLength)
+        val key = localizeUsmKey(authPassword, engineId, authProto)
+        val mac = Mac.getInstance(algorithm).apply { init(SecretKeySpec(key, algorithm)) }
+        return mac.doFinal(unsigned).copyOf(authLength)
+    }
+
+    internal fun verifyUsmAuthDigest(
+        message: ByteArray,
+        authOffset: Int,
+        receivedDigest: ByteArray,
+        engineId: ByteArray,
+        authPassword: String,
+        authProto: String
+    ): Boolean {
+        if (receivedDigest.isEmpty()) return false
+        return runCatching {
+            MessageDigest.isEqual(
+                computeUsmAuthDigest(message, authOffset, receivedDigest.size, engineId, authPassword, authProto),
+                receivedDigest
+            )
+        }.getOrDefault(false)
     }
 
     private fun buildV3Discovery(msgId: Int = 1): ByteArray {
@@ -261,12 +301,18 @@ object SnmpTelemetry {
             var engineId = ByteArray(0)
             var boots = 0
             var etime = 0
-            val useV3 = snmpVersion == "3" && v3User.isNotBlank()
+            val useV3 = snmpVersion == "3"
+            require(!useV3 || v3User.isNotBlank()) { "SNMPv3 requires a username; refusing to fall back to SNMPv2c." }
+            require(!useV3 || v3PrivPass.isBlank() || v3Pass.isNotBlank()) {
+                "SNMPv3 privacy requires an authentication password."
+            }
+            require(useV3 || community.isNotBlank()) { "SNMPv2c requires an explicit community string." }
             if (useV3) {
                 val disc = buildV3Discovery(1)
                 sock.send(DatagramPacket(disc, disc.size, addr, 161))
                 val rep = DatagramPacket(buf, buf.size)
                 sock.receive(rep)
+                if (rep.address != addr || rep.port != 161) return rows
                 val d = rep.data.copyOf(rep.length)
                 val top = readTlv(d, 0) ?: return rows
                 val ver = readTlv(top.value, 0) ?: return rows
@@ -279,6 +325,7 @@ object SnmpTelemetry {
                 engineId = eidT.value
                 boots = bT.value.fold(0) { a, b -> (a shl 8) or (b.toInt() and 0xFF) }
                 etime = tT.value.fold(0) { a, b -> (a shl 8) or (b.toInt() and 0xFF) }
+                require(engineId.isNotEmpty()) { "SNMPv3 agent returned an empty engine ID." }
             }
 
             var rid = 300
@@ -292,24 +339,55 @@ object SnmpTelemetry {
                 sock.send(DatagramPacket(pkt, pkt.size, addr, 161))
                 val rp = DatagramPacket(buf, buf.size)
                 sock.receive(rp)
+                if (rp.address != addr || rp.port != 161) break
                 val rawResp = rp.data.copyOf(rp.length)
                 val vbs = if (useV3) {
                     val top = readTlv(rawResp, 0) ?: break
                     val v = readTlv(top.value, 0) ?: break
                     val g = readTlv(top.value, v.next) ?: break
+                    val msgIdField = readTlv(g.value, 0) ?: break
+                    if (msgIdField.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) } != rid) break
+                    val maxSizeField = readTlv(g.value, msgIdField.next) ?: break
+                    val flagsField = readTlv(g.value, maxSizeField.next) ?: break
+                    val responseFlags = flagsField.value.firstOrNull()?.toInt()?.and(0xFF) ?: break
+                    if (v3Pass.isNotBlank() && responseFlags and 0x01 == 0) {
+                        throw SecurityException("SNMPv3 response did not use authentication.")
+                    }
+                    if (v3PrivPass.isNotBlank() && responseFlags and 0x02 == 0) {
+                        throw SecurityException("SNMPv3 response did not use privacy.")
+                    }
                     val s = readTlv(top.value, g.next) ?: break
+                    if (s.tag != 0x04) break
                     val scRaw = readTlv(top.value, s.next) ?: break
+                    val usmSeq = readTlv(s.value, 0) ?: break
+                    if (usmSeq.tag != 0x30) break
+                    val eT = readTlv(usmSeq.value, 0) ?: break
+                    val bT = readTlv(usmSeq.value, eT.next) ?: break
+                    val tT = readTlv(usmSeq.value, bT.next) ?: break
+                    val uT = readTlv(usmSeq.value, tT.next) ?: break
+                    val aT = readTlv(usmSeq.value, uT.next) ?: break
+                    val pT = readTlv(usmSeq.value, aT.next) ?: break
+                    if (!String(uT.value, Charsets.UTF_8).equals(v3User, ignoreCase = false)) {
+                        throw SecurityException("SNMPv3 response username did not match the request.")
+                    }
+                    if (!eT.value.contentEquals(engineId)) {
+                        throw SecurityException("SNMPv3 response engine ID did not match the discovered agent.")
+                    }
+                    val rBoots = bT.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                    val rTime = tT.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                    if (rBoots != boots || kotlin.math.abs(rTime - etime) > 150) {
+                        throw SecurityException("SNMPv3 response is outside the engine timeliness window.")
+                    }
+                    if (v3Pass.isNotBlank()) {
+                        val authOffset = top.valueStart + s.valueStart + usmSeq.valueStart + aT.valueStart
+                        if (!verifyUsmAuthDigest(rawResp, authOffset, aT.value, eT.value, v3Pass, v3Proto)) {
+                            throw SecurityException("SNMPv3 response authentication failed.")
+                        }
+                    } else if (aT.value.isNotEmpty()) {
+                        break
+                    }
                     val sc = if (scRaw.tag == 0x04 && v3PrivPass.isNotEmpty()) {
-                        val usmSeq = readTlv(s.value, 0) ?: break
-                        val eT = readTlv(usmSeq.value, 0) ?: break
-                        val bT = readTlv(usmSeq.value, eT.next) ?: break
-                        val tT = readTlv(usmSeq.value, bT.next) ?: break
-                        val uT = readTlv(usmSeq.value, tT.next) ?: break
-                        val aT = readTlv(usmSeq.value, uT.next) ?: break
-                        val pT = readTlv(usmSeq.value, aT.next) ?: break
                         if (pT.value.size != 8) break
-                        val rBoots = bT.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
-                        val rTime = tT.value.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
                         val pKey = localizeUsmKey(v3PrivPass, eT.value, v3Proto).copyOf(16)
                         val iv = ByteBuffer.allocate(16).putInt(rBoots).putInt(rTime).put(pT.value).array()
                         val plain = aes128Cfb(pKey, iv, scRaw.value, encrypt = false)
@@ -330,7 +408,8 @@ object SnmpTelemetry {
                 rows.add(nextOid to value)
                 cur = nextOid
             }
-        } catch (_: Exception) {
+        } catch (_: SocketTimeoutException) {
+            if (rows.isEmpty()) throw SocketTimeoutException("SNMP request timed out for $ip.")
         } finally {
             try { sock?.close() } catch (_: Exception) {}
         }

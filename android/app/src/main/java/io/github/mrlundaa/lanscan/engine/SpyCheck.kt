@@ -116,23 +116,23 @@ object SpyCheck {
             val rtspMatched = ports.intersect(setOf(554, 8554, 10554)).sorted()
             if (rtspMatched.isNotEmpty()) {
                 reasons.add("RTSP video streaming port open (${rtspMatched.joinToString(", ")})")
-                level = "high"
+                if (level == "clean") level = "medium"
             }
             if (34567 in ports) {
                 reasons.add("Xiongmai / DVR / hidden-cam protocol port :34567 open")
-                level = "high"
+                if (level == "clean") level = "medium"
             }
             if (37777 in ports) {
                 reasons.add("Dahua / OEM IP camera control port :37777 open")
-                level = "high"
+                if (level == "clean") level = "medium"
             }
             if (8899 in ports && !isGw) {
                 reasons.add("ONVIF / IP camera management port :8899 open")
-                level = "high"
+                if (level == "clean") level = "medium"
             }
             if (1935 in ports && !isSelf) {
                 reasons.add("RTMP live video streaming port :1935 open")
-                level = "high"
+                if (level == "clean") level = "medium"
             }
             if (CAMERA_VENDORS_HIGH.any { it in blob } && !isSelf) {
                 reasons.add("Known camera vendor/signature (${h.vendor.ifBlank { h.displayName() }})")
@@ -175,7 +175,7 @@ object SpyCheck {
             medium.isNotEmpty() -> Triple(
                 "REVIEW RECOMMENDED",
                 "#F59E0B",
-                "No confirmed RTSP/ONVIF cameras found, but ${medium.size} IoT-chip or unidentified device(s) should be checked physically."
+                "No confirmed RTSP/ONVIF cameras found, but ${medium.size} unconfirmed service or IoT device(s) should be checked physically."
             )
             else -> Triple(
                 "ALL CLEAR",

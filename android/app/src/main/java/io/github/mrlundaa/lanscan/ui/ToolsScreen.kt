@@ -45,6 +45,7 @@ import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +61,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ToolsScreen(
     state: MainUiState,
+    modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
     onSelectHost: (HostRecord) -> Unit,
     onOpenTopology: () -> Unit,
     onClearTimeline: () -> Unit = {},
@@ -67,7 +70,7 @@ fun ToolsScreen(
 ) {
     var subTab by remember { mutableIntStateOf(0) }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize()) {
         ScrollableTabRow(selectedTabIndex = subTab, edgePadding = 6.dp) {
             Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("IPAM Grid", fontSize = 12.sp) }, icon = { Icon(Icons.Default.GridView, null, Modifier.size(16.dp)) })
             Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Switch Panel", fontSize = 12.sp) }, icon = { Icon(Icons.Default.Dns, null, Modifier.size(16.dp)) })
@@ -80,7 +83,7 @@ fun ToolsScreen(
             0 -> IpamGridTab(state, onSelectHost, onOpenTopology, onCopy)
             1 -> SwitchFrontPanelTab(state)
             2 -> TimelineTab(state, onSelectHost, onClearTimeline)
-            3 -> NetToolsTab(state, onCopy)
+            3 -> NetToolsTab(state, onCopy, isVisible)
             4 -> SpyCheckTab(state, onSelectHost)
         }
     }
@@ -94,7 +97,7 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
     }
     var switchIp by remember(switches) { mutableStateOf(switches.firstOrNull()?.ip ?: state.env?.gatewayIp.orEmpty()) }
     var useV3 by remember { mutableStateOf(false) }
-    var community by remember { mutableStateOf("public") }
+    var community by remember { mutableStateOf("") }
     var v3User by remember { mutableStateOf("") }
     var v3Pass by remember { mutableStateOf("") }
     var v3PrivPass by remember { mutableStateOf("") }
@@ -105,7 +108,14 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
     var oidInput by remember { mutableStateOf(SnmpTelemetry.OID_PRESETS.first().second) }
     var oidBusy by remember { mutableStateOf(false) }
     var oidRows by remember { mutableStateOf<List<SnmpTelemetry.OidWalkRow>>(emptyList()) }
+    var snmpError by remember { mutableStateOf("") }
     var showSwitchGuide by remember { mutableStateOf(true) }
+    val credentialsError = when {
+        useV3 && v3User.isBlank() -> "Enter an SNMPv3 username."
+        useV3 && v3PrivPass.isNotBlank() && v3Pass.isBlank() -> "SNMPv3 privacy requires an authentication password."
+        !useV3 && community.isBlank() -> "Enter the SNMPv2c community string."
+        else -> ""
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Collapsible Setup Guide for Managed Switches
@@ -157,47 +167,64 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
                     }
                 }
                 if (!useV3) {
-                    OutlinedTextField(value = community, onValueChange = { community = it }, label = { Text("Community String") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = community,
+                        onValueChange = { community = it },
+                        label = { Text("Community String (avoid public)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     OutlinedTextField(value = v3User, onValueChange = { v3User = it }, label = { Text("SNMPv3 Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = v3Pass, onValueChange = { v3Pass = it }, label = { Text("Auth Password (optional)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = v3PrivPass, onValueChange = { v3PrivPass = it }, label = { Text("AES-128 Priv Password (authPriv, optional)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 Button(
-                    enabled = !busy && switchIp.isNotBlank(),
+                    enabled = !busy && switchIp.isNotBlank() && credentialsError.isBlank(),
                     onClick = {
+                        snmpError = ""
                         busy = true
                         scope.launch {
-                            val ver = if (useV3) "3" else "2c"
-                            val comm = community.ifBlank { "public" }
-                            res = withContext(Dispatchers.IO) {
-                                SnmpTelemetry.querySwitchFrontPanel(
-                                    switchIp = switchIp.trim(),
-                                    hosts = state.hosts,
-                                    snmpVersion = ver,
-                                    community = comm,
-                                    v3User = v3User.trim(),
-                                    v3Pass = v3Pass,
-                                    v3Proto = v3Proto,
-                                    v3PrivPass = v3PrivPass
-                                )
+                            try {
+                                val ver = if (useV3) "3" else "2c"
+                                res = withContext(Dispatchers.IO) {
+                                    SnmpTelemetry.querySwitchFrontPanel(
+                                        switchIp = switchIp.trim(),
+                                        hosts = state.hosts,
+                                        snmpVersion = ver,
+                                        community = community,
+                                        v3User = v3User.trim(),
+                                        v3Pass = v3Pass,
+                                        v3Proto = v3Proto,
+                                        v3PrivPass = v3PrivPass
+                                    )
+                                }
+                                hwRes = withContext(Dispatchers.IO) {
+                                    SnmpTelemetry.querySwitchHardwareHealth(
+                                        switchIp = switchIp.trim(),
+                                        snmpVersion = ver,
+                                        community = community,
+                                        v3User = v3User.trim(),
+                                        v3Pass = v3Pass,
+                                        v3Proto = v3Proto,
+                                        v3PrivPass = v3PrivPass
+                                    )
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                snmpError = e.message ?: "SNMP query failed."
+                            } finally {
+                                busy = false
                             }
-                            hwRes = withContext(Dispatchers.IO) {
-                                SnmpTelemetry.querySwitchHardwareHealth(
-                                    switchIp = switchIp.trim(),
-                                    snmpVersion = ver,
-                                    community = comm,
-                                    v3User = v3User.trim(),
-                                    v3Pass = v3Pass,
-                                    v3Proto = v3Proto,
-                                    v3PrivPass = v3PrivPass
-                                )
-                            }
-                            busy = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (busy) "Querying Switch Ports & Sensors..." else "Query Switch Front-Panel (IF-MIB + PoE + Health)") }
+                if (snmpError.isNotBlank()) {
+                    Text(snmpError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                }
             }
         }
 
@@ -261,23 +288,31 @@ private fun SwitchFrontPanelTab(state: MainUiState) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = oidInput, onValueChange = { oidInput = it }, label = { Text("Root OID") }, singleLine = true, modifier = Modifier.weight(1f))
                     Button(
-                        enabled = !oidBusy && switchIp.isNotBlank() && oidInput.isNotBlank(),
+                        enabled = !oidBusy && switchIp.isNotBlank() && oidInput.isNotBlank() && credentialsError.isBlank(),
                         onClick = {
+                            snmpError = ""
                             oidBusy = true
                             scope.launch {
-                                oidRows = withContext(Dispatchers.IO) {
-                                    SnmpTelemetry.walkOidSubtree(
-                                        switchIp = switchIp.trim(),
-                                        rootOid = oidInput.trim(),
-                                        snmpVersion = if (useV3) "3" else "2c",
-                                        community = community.ifBlank { "public" },
-                                        v3User = v3User.trim(),
-                                        v3Pass = v3Pass,
-                                        v3Proto = v3Proto,
-                                        v3PrivPass = v3PrivPass
-                                    )
+                                try {
+                                    oidRows = withContext(Dispatchers.IO) {
+                                        SnmpTelemetry.walkOidSubtree(
+                                            switchIp = switchIp.trim(),
+                                            rootOid = oidInput.trim(),
+                                            snmpVersion = if (useV3) "3" else "2c",
+                                            community = community,
+                                            v3User = v3User.trim(),
+                                            v3Pass = v3Pass,
+                                            v3Proto = v3Proto,
+                                            v3PrivPass = v3PrivPass
+                                        )
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (e: Exception) {
+                                    snmpError = e.message ?: "SNMP walk failed."
+                                } finally {
+                                    oidBusy = false
                                 }
-                                oidBusy = false
                             }
                         }
                     ) { Text(if (oidBusy) "..." else "Walk") }
@@ -374,14 +409,15 @@ private fun IpamGridTab(
     val palette = LocalLanScanPalette.current
     val customIds = state.validCustomIds()
     val byIp = remember(state.hosts) { state.hosts.associateBy { it.ip } }
-    val prefixes = remember(state.hosts, state.targetRange) {
+    val rangeToDisplay = state.lastScanTargetRange.ifBlank { state.targetRange }
+    val prefixes = remember(state.hosts, rangeToDisplay) {
         val set = linkedSetOf<String>()
         state.hosts.forEach { h ->
             val p = h.ip.split('.')
             if (p.size == 4) set.add("${p[0]}.${p[1]}.${p[2]}")
         }
         if (set.isEmpty()) {
-            val tok = state.targetRange.replace('-', '/').substringBefore('/').trim()
+            val tok = rangeToDisplay.replace('-', '/').substringBefore('/').trim()
             val p = tok.split('.')
             if (p.size == 4) set.add("${p[0]}.${p[1]}.${p[2]}") else set.add("192.168.1")
         }
@@ -390,6 +426,15 @@ private fun IpamGridTab(
     var selectedPrefix by remember(prefixes) { mutableStateOf(prefixes.first()) }
     var startOctet by remember { mutableIntStateOf(10) }
 
+    val scannedRanges = remember(state.lastScanTargetRange) {
+        try {
+            NetworkEnv.parseTargetRanges(state.lastScanTargetRange)
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+    }
+    fun wasInLastScan(ip: String): Boolean =
+        scannedRanges.isNotEmpty() && NetworkEnv.ipInRanges(ip, scannedRanges)
     val onlineCnt = remember(byIp, selectedPrefix) {
         (1..254).count { o -> byIp["$selectedPrefix.$o"]?.let { it.diffStatus != DiffStatus.OFFLINE } == true }
     }
@@ -397,10 +442,20 @@ private fun IpamGridTab(
         (1..254).count { o -> byIp["$selectedPrefix.$o"]?.diffStatus == DiffStatus.OFFLINE }
     }
     val used = onlineCnt + offlineCnt
-    val free = (254 - used).coerceAtLeast(0)
     val utilPct = (used / 254.0) * 100.0
-    val nextFree = remember(byIp, selectedPrefix, startOctet) {
-        ((startOctet..254) + (1 until startOctet)).firstOrNull { "$selectedPrefix.$it" !in byIp }?.let { "$selectedPrefix.$it" }
+    val noResponseCount = remember(byIp, selectedPrefix, scannedRanges, state.scanning) {
+        if (state.scanning) 0 else
+            (1..254).count { octet ->
+                val ip = "$selectedPrefix.$octet"
+                ip !in byIp && wasInLastScan(ip)
+            }
+    }
+    val nextCandidate = remember(byIp, selectedPrefix, startOctet, scannedRanges, state.scanning) {
+        if (state.scanning) null else
+            ((startOctet..254) + (1 until startOctet)).firstOrNull { octet ->
+                val ip = "$selectedPrefix.$octet"
+                ip !in byIp && wasInLastScan(ip)
+            }?.let { "$selectedPrefix.$it" }
     }
 
     Column(
@@ -425,17 +480,23 @@ private fun IpamGridTab(
                     Text("$selectedPrefix.0/24 Utilization", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text("%.1f%% used".format(utilPct), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
-                Text("Online: $onlineCnt  •  Offline baseline: $offlineCnt  •  Free usable: $free / 254", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Responding: $onlineCnt  •  Offline baseline: $offlineCnt  •  No response in last scan: $noResponseCount",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Next Free Static IP:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Next unobserved candidate:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Surface(
-                        color = Color(0xFF0F291E),
+                        color = Color(0xFF1E293B),
                         shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable(enabled = nextFree != null) { nextFree?.let { onCopy(it, "Free IP") } }
+                        modifier = Modifier.clickable(enabled = nextCandidate != null) {
+                            nextCandidate?.let { onCopy(it, "Candidate IP — verify DHCP before assigning") }
+                        }
                     ) {
                         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(nextFree ?: "Full", color = Color(0xFF4ADE80), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            if (nextFree != null) Icon(Icons.Default.ContentCopy, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(13.dp))
+                            Text(nextCandidate ?: "No scanned candidate", color = Color(0xFFCBD5E1), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            if (nextCandidate != null) Icon(Icons.Default.ContentCopy, null, tint = Color(0xFFCBD5E1), modifier = Modifier.size(13.dp))
                         }
                     }
                     Spacer(Modifier.weight(1f))
@@ -494,8 +555,8 @@ private fun IpamGridTab(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(cellHeight)
-                                    .clickable(enabled = octet in 1..254) {
-                                        if (h != null) onSelectHost(h) else onCopy(ip, "Free IP")
+                                    .clickable(enabled = octet in 1..254 && (h != null || wasInLastScan(ip))) {
+                                        if (h != null) onSelectHost(h) else onCopy(ip, "Unobserved candidate — verify DHCP before assigning")
                                     }
                             ) {
                                 Column(
@@ -519,6 +580,14 @@ private fun IpamGridTab(
                                             maxLines = 1,
                                             textAlign = TextAlign.Center
                                         )
+                                    } else if (!compactGrid && octet in 1..254) {
+                                        Text(
+                                            if (wasInLastScan(ip)) "No reply" else "Not scanned",
+                                            fontSize = 7.sp,
+                                            color = Color(0xFF94A3B8),
+                                            maxLines = 1,
+                                            textAlign = TextAlign.Center
+                                        )
                                     }
                                 }
                             }
@@ -528,7 +597,7 @@ private fun IpamGridTab(
             }
         }
         Text(
-            "Tap any colored host cell to inspect details, or tap any dark free cell to copy its IP.",
+            "Tap a host to inspect it. A no-response address is only a candidate; verify DHCP leases and reservations before assigning it.",
             fontSize = 11.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -538,7 +607,8 @@ private fun IpamGridTab(
 @Composable
 private fun NetToolsTab(
     state: MainUiState,
-    onCopy: (String, String) -> Unit
+    onCopy: (String, String) -> Unit,
+    isVisible: Boolean
 ) {
     val scope = rememberCoroutineScope()
     var toolMode by remember { mutableIntStateOf(0) } // 0=DNS, 1=Trace, 2=WHOIS/CGNAT, 3=Subnet, 4=Jitter
@@ -676,16 +746,29 @@ private fun NetToolsTab(
                 var whoisRes by remember { mutableStateOf<NetTools.WhoisResult?>(null) }
                 var busyPub by remember { mutableStateOf(false) }
                 var pubRes by remember { mutableStateOf<NetTools.PublicIpResult?>(null) }
+                var routerWanIp by remember { mutableStateOf("") }
 
                 Card(shape = RoundedCornerShape(10.dp)) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Public IP & CGNAT / Double-NAT Check (Opt-in)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            "Enter the WAN/Internet address shown in your router settings to compare it with your public IP. Without it, only the public IP can be reported.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = routerWanIp,
+                            onValueChange = { routerWanIp = it.trim() },
+                            label = { Text("Router WAN IPv4 (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Button(
                             enabled = !busyPub,
                             onClick = {
                                 busyPub = true
                                 scope.launch {
-                                    pubRes = withContext(Dispatchers.IO) { NetTools.checkPublicIpAndCgnat("") }
+                                    pubRes = withContext(Dispatchers.IO) { NetTools.checkPublicIpAndCgnat(routerWanIp) }
                                     busyPub = false
                                 }
                             }
@@ -912,8 +995,8 @@ private fun NetToolsTab(
                 val hmGrid = remember(heatmapPins) { WifiHeatmap.interpolateGrid(heatmapPins, cols = 28, rows = 20) }
                 val hmSummary = remember(heatmapPins) { WifiHeatmap.summarize(heatmapPins) }
 
-                LaunchedEffect(Unit) {
-                    while (true) {
+                LaunchedEffect(isVisible) {
+                    while (isVisible) {
                         val cur = NetworkEnv.detectActiveNetwork(ctx)
                         liveEnv = cur
                         cur?.wifiRssiDbm?.let { rssi ->

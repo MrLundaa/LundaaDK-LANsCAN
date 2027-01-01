@@ -145,7 +145,7 @@ object NetworkEnv {
                         ipv4ToInt(base)
                         val prefix = prefStr.toIntOrNull() ?: continue
                         if (prefix !in 16..32) continue
-                        if (prefix == 32) 1L else ((1L shl (32 - prefix)) - 2L).coerceAtLeast(1L)
+                        if (prefix >= 31) 1L shl (32 - prefix) else (1L shl (32 - prefix)) - 2L
                     }
                     "-" in tok -> {
                         val (left, right) = tok.split("-", limit = 2)
@@ -188,7 +188,7 @@ object NetworkEnv {
                     val mask = if (prefix == 32) -1 else (-1 shl (32 - prefix))
                     val netL = (ipInt and mask).toLong() and 0xFFFFFFFFL
                     val bcastL = ((ipInt and mask) or mask.inv()).toLong() and 0xFFFFFFFFL
-                    if (prefix == 32) netL..netL else (netL + 1L)..(bcastL - 1L)
+                    if (prefix >= 31) netL..bcastL else (netL + 1L)..(bcastL - 1L)
                 }
                 "-" in tok -> {
                     val (left, right) = tok.split("-", limit = 2)

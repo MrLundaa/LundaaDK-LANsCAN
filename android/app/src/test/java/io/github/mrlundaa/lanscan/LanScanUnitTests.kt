@@ -17,6 +17,7 @@ import io.github.mrlundaa.lanscan.engine.SnmpTelemetry
 import io.github.mrlundaa.lanscan.engine.SpeedTest
 import io.github.mrlundaa.lanscan.engine.SpyCheck
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
+import io.github.mrlundaa.lanscan.engine.WatchdogAlertEvaluator
 import io.github.mrlundaa.lanscan.engine.WatchdogJobService
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
 import io.github.mrlundaa.lanscan.engine.WifiHeatmap
@@ -25,6 +26,7 @@ import io.github.mrlundaa.lanscan.model.HostRecord
 import io.github.mrlundaa.lanscan.model.HttpProbeInfo
 import io.github.mrlundaa.lanscan.model.RiskLevel
 import io.github.mrlundaa.lanscan.model.ScanMode
+import io.github.mrlundaa.lanscan.model.SecurityFinding
 import io.github.mrlundaa.lanscan.model.ServiceInfo
 import io.github.mrlundaa.lanscan.model.TlsCertInfo
 import org.junit.Assert.assertEquals
@@ -41,6 +43,10 @@ class LanScanUnitTests {
         assertEquals(listOf("10.10.0.5", "10.10.0.6", "10.10.0.7"), NetworkEnv.parseTargetIps("10.10.0.5-10.10.0.7"))
         assertEquals(listOf("10.10.0.5", "10.10.0.6", "10.10.0.7"), NetworkEnv.parseTargetIps("10.10.0.5-7"))
         assertEquals(listOf("10.10.0.42"), NetworkEnv.parseTargetIps("10.10.0.42"))
+        assertEquals(2, NetworkEnv.countTargetIps("10.10.0.0/31"))
+        assertEquals(listOf("10.10.0.0", "10.10.0.1"), NetworkEnv.parseTargetIps("10.10.0.0/31"))
+        assertEquals(1, NetworkEnv.countTargetIps("10.10.0.1/32"))
+        assertEquals(listOf("10.10.0.1"), NetworkEnv.parseTargetIps("10.10.0.1/32"))
         assertTrue(NetworkEnv.parseTargetIps("   ").isEmpty())
     }
 
@@ -411,7 +417,7 @@ class LanScanUnitTests {
         )
         assertFalse(kalicoPrinter.securityFindings.any { "pentest tool" in it.title.lowercase() })
 
-        // 2) Cobalt Strike C2 port + C2 cert -> CRITICAL
+        // A port alone is an unverified hint; a matching certificate remains a distinct finding.
         val c2Host = HostClassifier.enrich(
             HostRecord(
                 ip = "10.10.0.213",
@@ -432,7 +438,8 @@ class LanScanUnitTests {
             gatewayIp = "10.10.0.1"
         )
         assertEquals(RiskLevel.CRITICAL, c2Host.riskLevel)
-        assertTrue(c2Host.securityFindings.any { "Cobalt Strike" in it.title })
+        assertTrue(c2Host.securityFindings.any { "50050" in it.title && it.severity == RiskLevel.MEDIUM })
+        assertTrue(c2Host.securityFindings.any { "Cobalt Strike" in it.detail })
         assertTrue(c2Host.securityFindings.any { "offensive/C2 TLS" in it.title })
 
         // 3) MITM proxy cert + alt-telnet 2323 + TR-069 7547 + generic 4444 -> HIGH
@@ -790,6 +797,13 @@ class LanScanUnitTests {
         assertEquals("CAMERA DETECTED", spyRep.verdict)
         assertEquals(1, spyRep.high.size)
 
+        val unverifiedRtsp = SpyCheck.analyzeHiddenCameras(
+            listOf(HostRecord(ip = "192.168.1.45", services = listOf(ServiceInfo(port = 8554))))
+        )
+        assertEquals("REVIEW RECOMMENDED", unverifiedRtsp.verdict)
+        assertTrue(unverifiedRtsp.high.isEmpty())
+        assertEquals(1, unverifiedRtsp.medium.size)
+
         // 4) CIDR / VLAN Subnet Calculator
         val sub = NetTools.calculateSubnet("10.10.0.42/24")
         assertEquals("", sub.error)
@@ -800,12 +814,26 @@ class LanScanUnitTests {
 
         // 5) Executive HTML / Print-to-PDF Report
         val html = ReportExporter.buildExecutiveHtml(
-            hosts = listOf(enriched.copy(switchPort = "Core-SW1 · Gi1/0/14")),
+            hosts = listOf(
+                enriched.copy(
+                    switchPort = "Core-SW1 · Gi1/0/14",
+                    categoryOverride = "custom_lab",
+                    services = enriched.services + ServiceInfo(
+                        port = 443,
+                        tls = TlsCertInfo(cn = "legacy.example", notAfter = "2024-01-01", daysLeft = -2)
+                    )
+                )
+            ),
             targetRange = "10.10.0.0/24",
-            gatewayIp = "10.10.0.1"
+            gatewayIp = "10.10.0.1",
+            customCategoryIds = setOf("custom_lab"),
+            customCategoryLabels = mapOf("custom_lab" to "Lab Devices")
         )
         assertTrue("CVE-2021-41773" in html)
         assertTrue("Core-SW1 · Gi1/0/14" in html)
+        assertTrue("role=\"img\" aria-label=\"Logical LAN topology\"" in html)
+        assertTrue("Lab Devices" in html)
+        assertTrue("Expired" in html)
         assertTrue("@media print" in html)
     }
 
@@ -840,6 +868,61 @@ class LanScanUnitTests {
         assertEquals(32, k256.size)
         assertEquals(20, k1.size)
         assertEquals(5209, SpeedTest.DEFAULT_PORT)
+    }
+
+    @Test
+    fun snmpv3UsmAuthDigest_acceptsValidDigestAndRejectsTamperedMessage() {
+        val engineId = byteArrayOf(0x80.toByte(), 0x00, 0x1F, 0x88.toByte(), 0x01, 0x02, 0x03, 0x04)
+        val authOffset = 4
+        val message = byteArrayOf(0x30, 0x12, 0x04, 0x0C) + ByteArray(12) + byteArrayOf(0x05, 0x06, 0x07, 0x08)
+        val digest = SnmpTelemetry.computeUsmAuthDigest(
+            message, authOffset, 12, engineId, "MySwitchSecret", "SHA1"
+        )
+        val signedMessage = message.copyOf().also { digest.copyInto(it, authOffset) }
+
+        assertTrue(SnmpTelemetry.verifyUsmAuthDigest(
+            signedMessage, authOffset, digest, engineId, "MySwitchSecret", "SHA1"
+        ))
+        signedMessage[signedMessage.lastIndex] = (signedMessage.last().toInt() xor 0x01).toByte()
+        assertFalse(SnmpTelemetry.verifyUsmAuthDigest(
+            signedMessage, authOffset, digest, engineId, "MySwitchSecret", "SHA1"
+        ))
+    }
+
+    @Test
+    fun hubTransportPolicy_allowsPrivateHttpAndPublicHttpsOnly() {
+        assertEquals(null, HubSyncClient.validateHubTransport("http://192.168.1.20:8765"))
+        assertEquals(null, HubSyncClient.validateHubTransport("https://hub.example.com"))
+        assertTrue(HubSyncClient.validateHubTransport("http://hub.example.com") != null)
+        assertTrue(HubSyncClient.validateHubTransport("http://user:pass@192.168.1.20") != null)
+    }
+
+    @Test
+    fun watchdogAlertEvaluator_deduplicatesFindingsAndSuppressesUnbaselinedNewHostAlerts() {
+        val finding = SecurityFinding(
+            severity = RiskLevel.HIGH,
+            category = "Exposure",
+            title = "Unexpected service",
+            detail = "A service needs review."
+        )
+        val host = HostRecord(ip = "192.168.1.50", mac = "aa:bb:cc:dd:ee:ff", securityFindings = listOf(finding))
+
+        val firstRun = WatchdogAlertEvaluator.evaluateAlerts(
+            hosts = listOf(host),
+            baselinePairs = emptyList(),
+            reportNewHosts = false
+        )
+        assertEquals(1, firstRun.size)
+        assertTrue(firstRun.single().contains("Unexpected service"))
+
+        val saved = WatchdogAlertEvaluator.currentSnapshot(listOf(host))
+        assertTrue(
+            WatchdogAlertEvaluator.evaluateAlerts(
+                hosts = listOf(host),
+                baselinePairs = listOf(host.ip to host.mac),
+                previous = saved
+            ).isEmpty()
+        )
     }
 
     @Test
@@ -994,7 +1077,7 @@ class LanScanUnitTests {
     fun wave12_offlineEolEngine_flagsEndOfLifeHosts() {
         val legacy = HostRecord(ip = "10.10.0.10", bestName = "old-win10", osGuess = "Windows 10 Build 19045")
         val res = EolEngine.evaluateHost(legacy, todayIso = "2026-12-31")
-        assertEquals("D", res.grade)
+        assertEquals("B", res.grade)
         assertTrue(res.findings.any { "Windows 10" in it.title && it.severity == RiskLevel.HIGH })
 
         // Verify HostClassifier.enrich() wires EolEngine live during real Android scans!
@@ -1016,6 +1099,20 @@ class LanScanUnitTests {
             assertEquals("A", res.grade)
             assertTrue(res.findings.isEmpty())
         }
+
+        val ltsc = EolEngine.evaluateHost(
+            HostRecord(ip = "10.10.0.21", osGuess = "Windows 10 Enterprise LTSC 2021"),
+            todayIso = "2026-12-31"
+        )
+        assertEquals("A", ltsc.grade)
+        assertTrue(ltsc.findings.isEmpty())
+
+        val multipleEol = EolEngine.evaluateHost(
+            HostRecord(ip = "10.10.0.22", osGuess = "Windows 7 Ubuntu 18.04"),
+            todayIso = "2026-12-31"
+        )
+        assertEquals("C", multipleEol.grade)
+        assertEquals(2, multipleEol.findings.size)
 
         // 2) Real Debian 10 SSH banner + TLSv1.0 produces specific EOL and deduplicates overlapping CveEngine findings
         val legacyHost = HostRecord(

@@ -12,6 +12,7 @@ import io.github.mrlundaa.lanscan.model.TlsCertInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 
@@ -74,11 +75,48 @@ object HubSyncClient {
         }
     }
 
+    fun validateHubTransport(rawUrl: String): String? {
+        val normalized = normalizeHubUrl(rawUrl)
+        if (normalized.isBlank()) return null
+        val uri = try {
+            URI(normalized)
+        } catch (_: Exception) {
+            return "Invalid Hub URL."
+        }
+        val host = uri.host?.trim('[', ']')?.lowercase().orEmpty()
+        if (host.isBlank() || uri.userInfo != null) return "Hub URL must contain a host and must not embed credentials."
+        if (uri.scheme.equals("https", ignoreCase = true)) return null
+        if (!uri.scheme.equals("http", ignoreCase = true)) return "Hub URL must use HTTP or HTTPS."
+        if (isLocalHost(host)) return null
+        return "Remote Hub URLs must use HTTPS. HTTP is allowed only for a local/private LAN or VPN address."
+    }
+
+    private fun isLocalHost(host: String): Boolean {
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".internal")) return true
+        if (host == "::1" || host.startsWith("fc", true) || host.startsWith("fd", true) || host.startsWith("fe80:", true)) return true
+        val ip = try {
+            NetworkEnv.ipv4ToInt(host).toLong() and 0xFFFFFFFFL
+        } catch (_: Exception) {
+            return false
+        }
+        val first = ((ip shr 24) and 0xFF).toInt()
+        val second = ((ip shr 16) and 0xFF).toInt()
+        return first == 10 ||
+            (first == 172 && second in 16..31) ||
+            (first == 192 && second == 168) ||
+            (first == 100 && second in 64..127) ||
+            first == 127 ||
+            (first == 169 && second == 254)
+    }
+
     private fun httpRequest(urlStr: String, method: String, token: String, timeoutMs: Int = 7000): Pair<Int, String> {
+        validateHubTransport(urlStr)?.let { throw IllegalArgumentException(it) }
+        require(token.none { it == '\r' || it == '\n' }) { "Bearer token contains invalid line breaks." }
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
+            instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "LANsCAN-Android-HubSync/1.6")
             if (token.isNotBlank()) {

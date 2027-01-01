@@ -1,10 +1,12 @@
 package io.github.mrlundaa.lanscan.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -82,6 +84,8 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.ui.graphics.vector.ImageVector
+import java.io.File
+import java.io.IOException
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -152,6 +156,31 @@ import io.github.mrlundaa.lanscan.model.ThemeMode
 import io.github.mrlundaa.lanscan.ui.theme.LocalLanScanPalette
 import io.github.mrlundaa.lanscan.ui.theme.contrastOn
 
+private fun shareHtmlReport(context: Context, title: String, content: String): String? {
+    val directory = File(context.cacheDir, "reports")
+    if (!directory.isDirectory && !directory.mkdirs()) return "Could not create the report cache directory."
+    val report = File(directory, "lanscan-executive-report.html")
+    return try {
+        report.writeText(content, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", report)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/html"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(context.contentResolver, title, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share or print $title"))
+        null
+    } catch (e: IOException) {
+        "Could not write HTML report: ${e.message ?: "I/O error"}"
+    } catch (e: IllegalArgumentException) {
+        "Could not share HTML report: ${e.message ?: "invalid content URI"}"
+    } catch (e: ActivityNotFoundException) {
+        "No app is available to share the HTML report."
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LanScanApp(vm: MainViewModel) {
@@ -190,7 +219,7 @@ fun LanScanApp(vm: MainViewModel) {
     val riskAlertCount = state.hosts.count { it.riskLevel.order >= RiskLevel.MEDIUM.order }
     val hasActiveHostFilters = state.searchQuery.isNotBlank() ||
         state.categoryFilterKey != null ||
-        state.onlyWeb || state.onlySsh || state.onlyRisks || state.onlyDnsMismatch || state.onlyChanges
+        state.onlyWeb || state.onlySsh || state.onlyRisks || state.onlyDnsMismatch || state.onlyChanges || !state.showOffline
 
     // First-launch Authorized Use & Defensive Ethics Agreement (shown once until accepted)
     if (!state.disclaimerAccepted) {
@@ -318,6 +347,7 @@ fun LanScanApp(vm: MainViewModel) {
                 if (state.onlyRisks) vm.toggleRisks()
                 if (state.onlyDnsMismatch) vm.toggleDnsMismatch()
                 if (state.onlyChanges) vm.toggleChanges()
+                if (!state.showOffline) vm.toggleShowOffline()
             }
             else -> {
                 val now = System.currentTimeMillis()
@@ -553,7 +583,8 @@ fun LanScanApp(vm: MainViewModel) {
                                 Button(
                                     onClick = {
                                         showExportDialog = false
-                                        shareText(context, "LANsCAN Executive HTML Audit Report", vm.exportExecutiveHtml())
+                                        shareHtmlReport(context, "LANsCAN Executive HTML Audit Report", vm.exportExecutiveHtml())
+                                            ?.let(vm::showToast)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Executive HTML / Print-to-PDF Report") }
@@ -572,6 +603,19 @@ fun LanScanApp(vm: MainViewModel) {
                 }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                    ToolsScreen(
+                        state = state,
+                        modifier = if (activeTab == 2) Modifier.fillMaxSize() else Modifier.size(0.dp),
+                        isVisible = activeTab == 2,
+                        onSelectHost = { h ->
+                            preferredDetailTab = 0
+                            vm.selectHost(h.ip)
+                            activeTab = 0
+                        },
+                        onOpenTopology = { showTopology = true },
+                        onClearTimeline = { vm.clearTimeline() },
+                        onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
+                    )
                     when (activeTab) {
                         0 -> HostsWorkspace(
                             state = state,
@@ -594,17 +638,7 @@ fun LanScanApp(vm: MainViewModel) {
                             },
                             onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
                         )
-                        2 -> ToolsScreen(
-                            state = state,
-                            onSelectHost = { h ->
-                                preferredDetailTab = 0
-                                vm.selectHost(h.ip)
-                                activeTab = 0
-                            },
-                            onOpenTopology = { showTopology = true },
-                            onClearTimeline = { vm.clearTimeline() },
-                            onCopy = { txt, lbl -> copyToClipboard(context, txt, lbl) }
-                        )
+                        2 -> Unit
                         3 -> SettingsAndSupportScreen(
                             state = state,
                             vm = vm,
@@ -807,7 +841,19 @@ private fun HostsWorkspace(
                         progress = { state.progressPct / 100f },
                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                     )
-                    Text(state.progressMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            state.progressMessage,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (state.deepScanningIp != null) {
+                            OutlinedButton(onClick = vm::cancelDeepScan, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                                Text("Stop Deep Scan")
+                            }
+                        }
+                    }
                 }
 
                 // ---- Collapsible Scan Target & Mode Controls (auto-hides on scroll; tap header to reopen) ----
@@ -822,9 +868,10 @@ private fun HostsWorkspace(
                             onValueChange = { vm.setTargetRange(it) },
                             label = { Text("Target Range / CIDR", fontSize = 12.sp) },
                             singleLine = true,
+                            enabled = !state.scanning,
                             modifier = Modifier.fillMaxWidth(),
                             trailingIcon = {
-                                IconButton(onClick = { vm.refreshNetworkEnv() }) {
+                                IconButton(onClick = { vm.refreshNetworkEnv() }, enabled = !state.scanning) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Detect Wi-Fi Subnet")
                                 }
                             }
@@ -837,6 +884,7 @@ private fun HostsWorkspace(
                                 FilterChip(
                                     selected = state.scanMode == mode,
                                     onClick = { vm.setScanMode(mode) },
+                                    enabled = !state.scanning,
                                     label = { Text(mode.label, fontSize = 11.5.sp) }
                                 )
                             }

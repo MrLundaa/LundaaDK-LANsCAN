@@ -27,7 +27,7 @@ No third-party or closed-source binaries are submitted for signing outside of th
 
 ## Android App Signing
 
-Official Android builds (`LANsCAN-<version>-android.apk` for FOSS / GitHub Releases and `LANsCAN-<version>-android-play.aab` for Google Play) are built on GitHub-hosted `ubuntu-latest` runners and signed with the maintainer's private release upload keystore stored exclusively in encrypted GitHub Actions Secrets (with Google Play App Signing managing Play Store distribution keys).
+Official Android builds (`LANsCAN-<version>-android.apk` for FOSS / GitHub Releases and `LANsCAN-<version>-android-play.aab` for Google Play) are built on GitHub-hosted `ubuntu-latest` runners and signed with the maintainer's private release upload keystore stored exclusively in encrypted GitHub Actions Secrets (with Google Play App Signing managing Play Store distribution keys). Release bundles must not fall back to the debug key. Gradle expects `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`; local release bundle builds fail if the release keystore is not configured.
 
 ## Privacy Policy
 
