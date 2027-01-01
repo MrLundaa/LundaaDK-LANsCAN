@@ -1,6 +1,6 @@
 # Google Play screenshots
 
-**App version:** `2.0.14`  
+**App version:** `2.0.15`  
 **Captured:** 2027-01-01 on sdk_gphone64_x86_64 emulator, Android 17  
 **Data:** the fictional demo network that exists only in debug builds (no real network data).
 
