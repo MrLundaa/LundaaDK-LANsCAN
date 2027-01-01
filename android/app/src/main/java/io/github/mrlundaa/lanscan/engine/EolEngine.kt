@@ -33,8 +33,11 @@ object EolEngine {
         EolRule("Windows Server 2012 / R2", Regex("server\\s*2012", RegexOption.IGNORE_CASE), "2023-10-10", "Migrate to Windows Server 2022/2025."),
         EolRule("Ubuntu 18.04 LTS", Regex("ubuntu[\\s/-]*(?:18\\.04|bionic\\b)|\\bbionic\\s+beaver\\b", RegexOption.IGNORE_CASE), "2023-05-31", "Upgrade to Ubuntu 24.04 LTS."),
         EolRule("Ubuntu 20.04 LTS", Regex("ubuntu[\\s/-]*(?:20\\.04|focal\\b)|\\bfocal\\s+fossa\\b", RegexOption.IGNORE_CASE), "2025-05-31", "Upgrade to Ubuntu 24.04 LTS."),
-        EolRule("Debian 9 (Stretch)", Regex("debian[\\s/-]*(?:9\\b|stretch\\b)|deb9u", RegexOption.IGNORE_CASE), "2022-06-30", "Upgrade to Debian 12/13."),
-        EolRule("Debian 10 (Buster)", Regex("debian[\\s/-]*(?:10\\b|buster\\b)|deb10u", RegexOption.IGNORE_CASE), "2024-06-30", "Upgrade to Debian 12/13."),
+        // "Debian-N" in SSH banners is a package revision: releases come only from "+debNu" or "Debian N" / "Debian/N".
+        EolRule("Debian 8 or earlier (Jessie/Wheezy)", Regex("\\bdebian(?:\\s+gnu/linux)?[\\s/]+(?:[1-8]\\b|jessie\\b|wheezy\\b|squeeze\\b|lenny\\b)|\\+deb[1-8]u\\d*\\b", RegexOption.IGNORE_CASE), "2018-06-30", "Upgrade to Debian 12/13."),
+        EolRule("Debian 9 (Stretch)", Regex("\\bdebian(?:\\s+gnu/linux)?[\\s/]+(?:9\\b|stretch\\b)|\\+deb9u\\d*\\b", RegexOption.IGNORE_CASE), "2022-06-30", "Upgrade to Debian 12/13."),
+        EolRule("Debian 10 (Buster)", Regex("\\bdebian(?:\\s+gnu/linux)?[\\s/]+(?:10\\b|buster\\b)|\\+deb10u\\d*\\b", RegexOption.IGNORE_CASE), "2024-06-30", "Upgrade to Debian 12/13."),
+        EolRule("Debian 11 (Bullseye)", Regex("\\bdebian(?:\\s+gnu/linux)?[\\s/]+(?:11\\b|bullseye\\b)|\\+deb11u\\d*\\b", RegexOption.IGNORE_CASE), "2026-08-31", "Upgrade to Debian 12/13."),
         EolRule("CentOS 7", Regex("centos[\\s/-]*7\\b", RegexOption.IGNORE_CASE), "2024-06-30", "Migrate to Rocky/AlmaLinux 9 or Debian 12."),
         EolRule("Proxmox VE 7", Regex("proxmox.*?\\b7\\.\\d|pve-manager[/\\s=]+7\\.", RegexOption.IGNORE_CASE), "2024-07-31", "Upgrade to Proxmox VE 8.x."),
         EolRule("VMware ESXi 7.0", Regex("esxi[\\s/-]*7\\.0", RegexOption.IGNORE_CASE), "2025-10-02", "Upgrade to ESXi 8.x or Proxmox VE 8.x."),

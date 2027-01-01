@@ -49,7 +49,7 @@ internal class DemoNetwork(private val prefs: SharedPreferences) : ScanDataSourc
         onHostsUpdate: (List<HostRecord>) -> Unit
     ): List<HostRecord> {
         val scanNumber = prefs.getInt(KEY_SCAN_COUNT, 0) + 1
-        prefs.edit().putInt(KEY_SCAN_COUNT, scanNumber).commit()
+        prefs.edit().putInt(KEY_SCAN_COUNT, scanNumber).apply()
         val hosts = hostsForScan(changed = scanNumber > 1).map {
             HostClassifier.enrich(it, gatewayIp = GATEWAY, knownDnsServers = DNS_SERVERS.toSet())
         }
