@@ -21,6 +21,7 @@ import io.github.mrlundaa.lanscan.engine.SpyCheck
 import io.github.mrlundaa.lanscan.engine.UpdateChecker
 import io.github.mrlundaa.lanscan.engine.WatchdogAlertEvaluator
 import io.github.mrlundaa.lanscan.engine.WatchdogJobService
+import io.github.mrlundaa.lanscan.engine.WebhookFormatter
 import io.github.mrlundaa.lanscan.engine.Wave2Probes
 import io.github.mrlundaa.lanscan.engine.WifiHeatmap
 import io.github.mrlundaa.lanscan.model.BaselineHost
@@ -1551,6 +1552,90 @@ class LanScanUnitTests {
             assertFalse("Raw printer port $pp must never be scanned", pp in LanScanner.CURATED_PORTS)
             assertFalse("Raw printer port $pp must never be in OT-Safe ports", pp in LanScanner.OT_SAFE_PORTS)
             assertFalse("Raw printer port $pp must never be in SpyCheck ports", pp in SpyCheck.SPYCAM_PORTS)
+        }
+    }
+
+    @Test
+    fun watchdogWebhooks_matchDesktopPayloadsForEveryService() {
+        // Expected values captured from desktop netscan/watchdog.py:send_webhook_alert() with the same input.
+        val lines = listOf("a", "b")
+        fun req(url: String) = WebhookFormatter.build(url, "T", lines, "medium")
+        fun same(a: Any?, b: Any?): Boolean = when {
+            a is org.json.JSONObject && b is org.json.JSONObject ->
+                a.length() == b.length() && a.keys().asSequence().all { b.has(it) && same(a.get(it), b.get(it)) }
+            a is org.json.JSONArray && b is org.json.JSONArray ->
+                a.length() == b.length() && (0 until a.length()).all { same(a.get(it), b.get(it)) }
+            a is Number && b is Number -> a.toLong() == b.toLong()
+            else -> a == b
+        }
+        fun assertJson(expected: String, actual: String) =
+            assertTrue("expected $expected but was $actual", same(org.json.JSONObject(expected), org.json.JSONObject(actual)))
+
+        val discord = req("https://discord.com/api/webhooks/1/x")
+        assertJson("""{"username":"LANsCAN Watchdog","embeds":[{"title":"T","description":"a\nb","color":16096779}]}""", discord.body)
+
+        assertJson("""{"text":"*T*\na\nb"}""", req("https://hooks.slack.com/services/T/B/C").body)
+
+        for ((url, chatId) in listOf(
+            "https://api.telegram.org/bot123:ABC/sendMessage?chat_id=-100200" to "-100200",
+            "https://api.telegram.org/bot123:ABC?chat_id=42" to "42"
+        )) {
+            val tg = req(url)
+            assertEquals("https://api.telegram.org/bot123:ABC/sendMessage", tg.url)
+            assertJson("""{"chat_id":"$chatId","text":"T\na\nb"}""", tg.body)
+        }
+
+        val pushover = req("https://api.pushover.net/1/messages.json?token=app%26x&user=u1")
+        assertEquals("https://api.pushover.net/1/messages.json", pushover.url)
+        assertEquals("application/x-www-form-urlencoded", pushover.contentType)
+        assertEquals("token=app%26x&user=u1&title=T&message=a%0Ab&priority=0", pushover.body)
+
+        assertJson(
+            """{"@type":"MessageCard","summary":"T","themeColor":"F97316","title":"T","text":"a<br>b"}""",
+            req("https://prod.webhook.office.com/webhookb2/abc").body
+        )
+
+        val ntfy = req("https://ntfy.sh/lanscan")
+        assertEquals(null, ntfy.contentType)
+        assertEquals(mapOf("Title" to "T", "Priority" to "default", "Tags" to "shield,warning"), ntfy.headers)
+        assertEquals("a\nb", ntfy.body)
+
+        val gotify = req("https://gotify.example.net/message?token=Axyz")
+        assertEquals("https://gotify.example.net/message?token=Axyz", gotify.url)
+        assertJson("""{"title":"T","message":"a\nb","priority":5}""", gotify.body)
+        assertEquals(8, org.json.JSONObject(WebhookFormatter.build(gotify.url, "T", lines, "high").body).getInt("priority"))
+
+        // Generic JSON keeps Android's source tag but now also carries "message" like desktop.
+        assertJson(
+            """{"source":"LANsCAN-Android","severity":"medium","title":"T","message":"a\nb","alerts":["a","b"]}""",
+            req("https://hooks.example.net/lanscan").body
+        )
+    }
+
+    @Test
+    fun watchdogWebhook_postsOverHttpAndNeverFollowsRedirects() {
+        val received = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            received.add("${ex.requestMethod} ${ex.requestURI.path} ${ex.requestBody.readBytes().toString(Charsets.UTF_8)}")
+            if (ex.requestURI.path == "/redirect") ex.responseHeaders.add("Location", "/leaked")
+            ex.sendResponseHeaders(if (ex.requestURI.path == "/redirect") 302 else 200, -1)
+            ex.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val gotify = WatchdogJobService.sendWebhookAlert("$base/message?token=t", "T", listOf("a"), "medium")
+            assertEquals(true to "HTTP 200", gotify)
+            assertTrue(received.single().startsWith("POST /message {"))
+            assertEquals("a", org.json.JSONObject(received.single().substringAfter(' ').substringAfter(' ')).getString("message"))
+
+            received.clear()
+            val redirected = WatchdogJobService.sendWebhookAlert("$base/redirect", "T", listOf("a"), "medium")
+            assertEquals(false to "HTTP 302", redirected)
+            assertEquals(listOf("/redirect"), received.map { it.split(' ')[1] })
+        } finally {
+            server.stop(0)
         }
     }
 }

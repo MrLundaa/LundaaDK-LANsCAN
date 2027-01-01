@@ -37,7 +37,7 @@ DEFENSIVE SECURITY, OFFLINE CVE/EOL & PRIVACY AUDIT
 • 100% Offline CVE, CISA KEV & End-of-Life (EOL) OS/software lifecycle checks with plain-English explanations and remediation tips.
 • Unauthenticated Service Exposure Checks (Redis, Docker API, VNC, MQTT, Elasticsearch, MongoDB, Telnet, FTP, unencrypted HTTP logins).
 • Travel / Rental Covert IP Camera Audit (Spy Check) with physical privacy checklist.
-• Periodic background Wi-Fi Watchdog alerts for newly joined devices (with optional Discord, Slack, ntfy, or generic JSON webhooks).
+• Periodic background Wi-Fi Watchdog alerts for newly joined devices (with optional Discord, Slack, Teams, Telegram, Pushover, ntfy, Gotify, or generic JSON webhooks).
 
 VISUAL SYSADMIN TOOLS & 24/7 HUB COMPANION
 • Interactive Editable Network Topology Map (assign switches/APs, Wired vs. Wi-Fi links, and port labels).
