@@ -1,7 +1,7 @@
 # Google Play screenshots
 
-**App version:** `2.0.15`  
-**Captured:** 2027-01-01 on sdk_gphone64_x86_64 emulator, Android 17  
+**App version:** `2.0.16`  
+**Captured:** 2027-01-02 on sdk_gphone64_x86_64 emulator, Android 17  
 **Data:** the fictional demo network that exists only in debug builds (no real network data).
 
 Regenerate these for every new app version (and after visible Android UI changes):
