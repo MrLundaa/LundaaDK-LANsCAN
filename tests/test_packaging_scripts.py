@@ -207,6 +207,36 @@ class TestPackagingScripts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "unsigned"):
                     mod.verify_aab(aab_path)
 
+    def test_verify_apk_parses_both_legacy_and_v2_signer_formats(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        mod = _load_module("verify_android_signing", "scripts/verify_android_signing.py")
+        good_sha = "5c33427858fb5c95b15f9925b29fb2ec7b5514232afc3a3a3d500eb3b7716f39"
+        bt35_out = (
+            "Verifies\n"
+            "Signer #1 certificate DN: CN=MrLundaa, O=LundaaDK, C=DK\n"
+            f"Signer #1 certificate SHA-256 digest: {good_sha}\n"
+            "Signer #1 public key SHA-256 digest: 0000000000000000000000000000000000000000000000000000000000000000\n"
+        )
+        bt36_out = (
+            "Verifies\n"
+            "Verified using v2 scheme (APK Signature Scheme v2): true\n"
+            "Number of signers: 1\n"
+            "V2 Signer: certificate DN: CN=MrLundaa, O=LundaaDK, C=DK\n"
+            f"V2 Signer: certificate SHA-256 digest: {good_sha}\n"
+            "V2 Signer: public key SHA-256 digest: c771f97bee9b66e106f3d8a0df1962c0b2d907404f7768f54f26965c628aa19e\n"
+        )
+        for sample in (bt35_out, bt36_out):
+            with mock.patch.object(
+                mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["apksigner"], 0, stdout=sample, stderr=""),
+            ):
+                dn, sha = mod.verify_apk("sample.apk", "/fake/apksigner")
+                self.assertEqual(dn, "CN=MrLundaa, O=LundaaDK, C=DK")
+                self.assertEqual(sha, good_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

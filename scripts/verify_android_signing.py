@@ -46,8 +46,14 @@ def verify_apk(apk_path: str, apksigner_bin: str) -> tuple[str, str]:
     if proc.returncode != 0:
         raise RuntimeError(f"apksigner verify failed for {apk_path}:\n{output}")
 
-    dn_match = re.search(r"Signer #1 certificate DN:\s*(.+)", output)
-    sha_match = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", output)
+    dn_match = re.search(
+        r"(?:Signer #1|V\d+(?:\.\d+)? Signer:)\s+certificate DN:\s*(.+)",
+        output,
+    )
+    sha_match = re.search(
+        r"(?:Signer #1|V\d+(?:\.\d+)? Signer:)\s+certificate SHA-256 digest:\s*([0-9a-fA-F:]+)",
+        output,
+    )
     if not dn_match or not sha_match:
         raise RuntimeError(f"Could not parse APK signer certificate from apksigner output:\n{output}")
     dn = dn_match.group(1).strip()
