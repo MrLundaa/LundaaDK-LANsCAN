@@ -7,6 +7,21 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.16] - 2027-01-01
+
+### Android Watchdog Webhook Parity, UPS/Solar/Powerwall Classification, Documentation Refresh & CI Hardening
+- **Android — Watchdog Webhooks Parity, Gotify Fix & Redirect Safety (`WebhookFormatter.kt`, `WatchdogJobService.kt`, `SettingsScreen.kt`, `LanScanUnitTests.kt`):**
+  - Fixed Gotify webhook delivery failures on Android Watchdog alerts (the generic JSON fallback previously omitted the required `message` field, and Gotify URLs now receive the Gotify JSON payload with `title`, `message`, and `priority`).
+  - Added `WebhookFormatter.kt` matching desktop `netscan/watchdog.py:send_webhook_alert()` for Discord, Slack, Microsoft Teams (`MessageCard`), Telegram (`chat_id` moved from query to JSON body, appending `/sendMessage` if missing), Pushover (form-encoded `token`/`user` moved from query to body), ntfy (`Title`, `Priority` including `default`, `Tags: shield,warning`), Gotify, and generic JSON (now including `message` alongside `source`, `severity`, `title`, and `alerts`).
+  - Disabled HTTP redirects (`instanceFollowRedirects = false`) on Android Watchdog webhook POST requests to match desktop's `_NoRedirectHandler`, verified with payload-parity tests and a local HTTP test server (`200` delivery and non-followed `302`).
+- **Cross-Platform — UPS, Solar & Tesla Powerwall Classification Parity (`HostClassifier.kt`, `LanScanUnitTests.kt`, `tests/test_classification.py`):**
+  - Added desktop `netscan/classifier.py`'s power/solar/EV vendor list (`American Power Conversion`, `APC `, `CyberPower`, `Eaton`, `Fronius`, `SMA Solar`, `SolarEdge`, `Enphase`, `Victron`, `Wallbox`, `Easee`) to Android's `POWER_IOT` rule so UPS and solar appliances (including the demo Eaton UPS exposing only SNMP and HTTPS) classify as **Power/IoT** instead of **Unknown**.
+  - Added the `powerwall` keyword to Android's `POWER_IOT` rule so a Tesla Powerwall discovered as `powerwall-gateway.lan` classifies as **Power/IoT** instead of falling through to **Router/Gateway** on the `gateway` word.
+  - Added matching UPS, solar, plain `Tesla, Inc.`, and `powerwall-gateway.lan` regression test cases to both Android and Desktop test suites.
+- **Documentation Refresh, Governance & CI Hardening (`AGENTS.md`, `docs/`, `SECURITY.md`, `PRIVACY.md`, `android/GOOGLE_PLAY_COMPLIANCE.md`, `.github/workflows/ci.yml`):**
+  - Refreshed the documentation library (`README.md`, `USER_MANUAL.md`, `GOOGLE_PLAY_GUIDE.md`, `GOOGLE_PLAY_COMPLIANCE.md`, `store-listing.md`, `SECURITY.md`, `PRIVACY.md`, `CONTRIBUTING.md`, `CODE_SIGNING_POLICY.md`, `THIRD_PARTY_LICENSES.md`, and the GitHub bug report template) and added the shared `AGENTS.md` working agreement.
+  - Updated `.github/workflows/ci.yml` to run `:app:lintFossRelease` alongside `:app:lintPlayRelease` in `verify-android` and added the `edited` pull-request trigger so stacked PRs run CI automatically when retargeted to `main`.
+
 ## [2.0.15] - 2027-01-01
 
 ### Android Debian/Ubuntu SSH Revision Recognition Fix & Shared Test Parity
