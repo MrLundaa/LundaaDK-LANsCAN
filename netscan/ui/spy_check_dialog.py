@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..models import HostRecord
 from ..spy_check import SPYCAM_PORTS, analyze_hidden_cameras, probe_spycam_ports, scan_nearby_ble_devices
+from .theme import get_theme_tokens
 from .workers import cleanup_qthread as _cleanup_qthread
 
 
@@ -74,8 +75,15 @@ class SpyCheckDialog(QDialog):
         self.verdict_lbl = QLabel("")
         self.summary_lbl = QLabel("")
         self.summary_lbl.setWordWrap(True)
+        self.scope_lbl = QLabel(
+            "<b>Scope &amp; Limitations:</b> Network and BLE checks only detect devices reachable on this LAN or actively advertising Bluetooth LE. "
+            "They cannot detect offline/SD-card cameras, cellular or separate-SSID cameras, or non-transmitting lenses — always perform a physical check."
+        )
+        self.scope_lbl.setWordWrap(True)
+        self.scope_lbl.setObjectName("mutedCaption")
         vc_lay.addWidget(self.verdict_lbl)
         vc_lay.addWidget(self.summary_lbl)
+        vc_lay.addWidget(self.scope_lbl)
         layout.addWidget(self.verdict_card)
 
         # Action bar
@@ -85,7 +93,7 @@ class SpyCheckDialog(QDialog):
         self.probe_btn.clicked.connect(self._run_active_probe)
         bar.addWidget(self.probe_btn)
 
-        self.ble_btn = QPushButton("Scan Nearby BLE Trackers & Cams")
+        self.ble_btn = QPushButton("Scan Nearby BLE Trackers && Cams")
         self.ble_btn.setToolTip("Passive nearby Bluetooth LE scan for AirTag, SmartTag, Tile, and BLE-advertising mini spy cameras (Linux BlueZ).")
         self.ble_btn.clicked.connect(self._run_ble_scan)
         bar.addWidget(self.ble_btn)
@@ -152,6 +160,7 @@ class SpyCheckDialog(QDialog):
             self.ble_lbl.setText(f"<b>Nearby BLE Scan:</b> {res.get('note', 'Unavailable')}")
             return
         flagged = res.get("flagged") or []
+        tokens = get_theme_tokens()
         if flagged:
             items = "".join(
                 f"<li><b>[{d['level'].upper()}] {d['name']}</b> (<code>{d['mac']}</code>"
@@ -159,21 +168,38 @@ class SpyCheckDialog(QDialog):
                 + f") — {d['reason']}</li>"
                 for d in flagged[:10]
             )
-            self.ble_lbl.setText(f"<span style='color:#f97316;'><b>BLE Tracker / Covert-Cam Alert ({len(flagged)}):</b></span><ul>{items}</ul>")
+            self.ble_lbl.setProperty("bannerTone", "warn")
+            self.ble_lbl.style().unpolish(self.ble_lbl)
+            self.ble_lbl.style().polish(self.ble_lbl)
+            self.ble_lbl.setText(f"<span style='color:{tokens.warn_fg};'><b>BLE Tracker / Covert-Cam Alert ({len(flagged)}):</b></span><ul>{items}</ul>")
         else:
-            self.ble_lbl.setText(f"<span style='color:#4ade80;'><b>BLE Scan Clear:</b></span> {res.get('note', '')}")
+            self.ble_lbl.setProperty("bannerTone", "info")
+            self.ble_lbl.style().unpolish(self.ble_lbl)
+            self.ble_lbl.style().polish(self.ble_lbl)
+            self.ble_lbl.setText(
+                f"<b>BLE Scan — No tracker/camera signatures seen:</b> {res.get('note', '')} "
+                "(Does not rule out non-advertising or powered-off devices.)"
+            )
 
     def _refresh(self) -> None:
+        tokens = get_theme_tokens()
         res = analyze_hidden_cameras(
             self._hosts,
             extra_spy_ports=self._extra_ports,
             local_ip=self._local_ip,
             gateway_ip=self._gateway_ip,
         )
-        col = res["verdict_color"]
-        self.verdict_card.setStyleSheet(f"QFrame {{ background: #0f172a; color: #f1f5f9; border: 2px solid {col}; border-radius: 10px; padding: 6px; }}")
-        self.summary_lbl.setStyleSheet("background: transparent; color: #e2e8f0;")
-        self.verdict_lbl.setText(f"<span style='font-size:18px;font-weight:800;color:{col};'>{res['verdict']}</span>")
+        verdict = str(res["verdict"])
+        if verdict == "CAMERA DETECTED":
+            tone, fg, sym = "danger", tokens.danger_fg, "✖"
+        elif "REVIEW" in verdict:
+            tone, fg, sym = "warn", tokens.warn_fg, "▲"
+        else:
+            tone, fg, sym = "info", tokens.ok_fg, "✓"
+        self.verdict_card.setProperty("bannerTone", tone)
+        self.verdict_card.style().unpolish(self.verdict_card)
+        self.verdict_card.style().polish(self.verdict_card)
+        self.verdict_lbl.setText(f"<span style='font-size:14pt;font-weight:800;color:{fg};'>{sym} {verdict}</span>")
         self.summary_lbl.setText(res["summary"])
 
         rows = res["high"] + res["medium"]

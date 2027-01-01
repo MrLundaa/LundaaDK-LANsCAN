@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import CATEGORIES, DEFAULT_COLORS, DIFF_STATUSES, DISCOVERY_TYPES, RISK_LEVELS
-from .color_utils import contrast_text
+from .color_utils import contrast_text, wcag_contrast_ratio
 
 COLOR_PRESETS: dict[str, dict[str, dict[str, str]]] = {
     "Vibrant (Default)": DEFAULT_COLORS,
@@ -314,13 +314,14 @@ class ColorsDialog(QDialog):
 
             preview = QLabel(label)
             preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            preview.setMinimumWidth(175)
-            preview.setFixedHeight(28)
+            preview.setMinimumWidth(190)
 
-            name_lbl = QLabel(f"<span style='opacity:0.75'>{key}</span>")
+            name_lbl = QLabel(key)
+            name_lbl.setObjectName("mutedCaption")
 
             pick_btn = QPushButton(hex_col.upper())
-            pick_btn.setFixedWidth(105)
+            pick_btn.setMinimumWidth(108)
+            pick_btn.setAccessibleName(f"Choose color for {label}")
             pick_btn.clicked.connect(lambda _=False, s=section, k=key: self._pick_color(s, k))
 
             self._widgets[(section, key)] = (preview, pick_btn)
@@ -337,8 +338,12 @@ class ColorsDialog(QDialog):
     def _apply_swatch(self, section: str, key: str, hex_col: str) -> None:
         preview, btn = self._widgets[(section, key)]
         fg = contrast_text(hex_col)
+        ratio = wcag_contrast_ratio(fg, hex_col)
+        base_lbl = preview.property("_base_label") or preview.text()
+        preview.setProperty("_base_label", base_lbl)
+        preview.setText(f"{base_lbl}  (AA {ratio:.1f}:1)")
         preview.setStyleSheet(
-            f"background-color: {hex_col}; color: {fg}; border-radius: 6px; padding: 2px 10px; font-weight: 600;"
+            f"background-color: {hex_col}; color: {fg}; border-radius: 6px; padding: 4px 10px; font-weight: 600;"
         )
         btn.setText(hex_col.upper())
         btn.setStyleSheet(
@@ -451,31 +456,35 @@ class ColorsDialog(QDialog):
                 w.deleteLater()
 
         if not self.custom_categories:
-            empty = QLabel("<span style='opacity:0.65'>No custom categories yet. Add one above!</span>")
+            empty = QLabel("No custom categories yet. Add one above!")
+            empty.setObjectName("mutedCaption")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.custom_list_lay.addWidget(empty)
         else:
             for cc in self.custom_categories:
                 cid = cc["id"]
                 col = cc.get("color", "#6366f1")
+                fg = contrast_text(col)
+                ratio = wcag_contrast_ratio(fg, col)
                 row_w = QWidget()
                 rl = QHBoxLayout(row_w)
                 rl.setContentsMargins(4, 2, 4, 2)
 
-                pill = QLabel(cc["label"])
-                pill.setMinimumWidth(180)
-                pill.setFixedHeight(28)
+                pill = QLabel(f"{cc['label']}  (AA {ratio:.1f}:1)")
+                pill.setMinimumWidth(190)
                 pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 pill.setStyleSheet(
-                    f"background-color: {col}; color: {contrast_text(col)}; border-radius: 6px; padding: 2px 10px; font-weight: 600;"
+                    f"background-color: {col}; color: {fg}; border-radius: 6px; padding: 4px 10px; font-weight: 600;"
                 )
 
                 c_btn = QPushButton(col.upper())
-                c_btn.setFixedWidth(96)
+                c_btn.setMinimumWidth(100)
+                c_btn.setAccessibleName(f"Choose color for {cc['label']}")
                 c_btn.setStyleSheet(f"QPushButton {{ border-left: 14px solid {col}; text-align: left; padding: 4px 8px; }}")
                 c_btn.clicked.connect(lambda _=False, k=cid: self._pick_existing_custom_color(k))
 
                 del_btn = QPushButton("Delete")
+                del_btn.setProperty("btnVariant", "danger")
                 del_btn.clicked.connect(lambda _=False, k=cid: self._delete_custom_category(k))
 
                 rl.addWidget(pill, 1)

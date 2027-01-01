@@ -229,11 +229,11 @@ class TestWave9V17(unittest.TestCase):
         self.assertEqual(args.ip_history, "10.10.0.5")
 
     def test_unified_family_theme_and_vector_icons(self) -> None:
-        from netscan.ui.theme import get_theme_stylesheet
+        from netscan.ui.theme import LANSCAN_DARK_QSS, LANSCAN_LIGHT_QSS, get_theme_stylesheet
         self.assertIn("#0b1120", get_theme_stylesheet("dark"))
         self.assertIn("#2563eb", get_theme_stylesheet("dark"))
         self.assertIn("#f8fafc", get_theme_stylesheet("light"))
-        self.assertEqual(get_theme_stylesheet("system"), "")
+        self.assertIn(get_theme_stylesheet("system"), (LANSCAN_DARK_QSS, LANSCAN_LIGHT_QSS))
         try:
             from PySide6.QtWidgets import QApplication
             from netscan.ui.icons import get_action_icon, get_category_icon

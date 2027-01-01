@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..wifi_analyzer import scan_wifi_neighbors
+from .color_utils import ensure_text_contrast
+from .theme import get_theme_tokens
 from .workers import cleanup_qthread as _cleanup_qthread
 
 
@@ -47,11 +49,12 @@ class _ChannelOverlapCanvas(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:
+        t = get_theme_tokens()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect().adjusted(6, 6, -6, -6)
-        p.fillRect(r, QColor("#0b1120"))
-        p.setPen(QPen(QColor("#1e293b"), 1))
+        p.fillRect(r, QColor(t.canvas))
+        p.setPen(QPen(QColor(t.border), 1))
         p.drawRect(r)
 
         pad_l, pad_r, pad_t, pad_b = 38, 18, 20, 28
@@ -77,22 +80,22 @@ class _ChannelOverlapCanvas(QWidget):
             return r.bottom() - pad_b - frac * h
 
         # Axes & grid
-        p.setPen(QPen(QColor("#1e293b"), 1, Qt.DashLine))
+        p.setPen(QPen(QColor(t.grid_line), 1, Qt.PenStyle.DashLine))
         for dbm in (-90, -70, -50, -30):
             gy = int(dbm_y(dbm))
             p.drawLine(r.left() + pad_l, gy, r.right() - pad_r, gy)
-            p.setPen(QColor("#64748b"))
+            p.setPen(QColor(t.text_muted))
             p.drawText(r.left() + 4, gy + 4, f"{dbm}")
-            p.setPen(QPen(QColor("#1e293b"), 1, Qt.DashLine))
+            p.setPen(QPen(QColor(t.grid_line), 1, Qt.PenStyle.DashLine))
 
-        p.setPen(QColor("#94a3b8"))
-        for t in ticks:
-            tx = int(ch_x(t))
-            p.drawText(tx - 8, r.bottom() - 8, str(t))
+        p.setPen(QColor(t.text_secondary))
+        for tk in ticks:
+            tx = int(ch_x(tk))
+            p.drawText(tx - 8, r.bottom() - 8, str(tk))
 
         if not self._aps:
-            p.setPen(QColor("#64748b"))
-            p.drawText(r, Qt.AlignCenter, f"No {self._band} Wi-Fi access points detected")
+            p.setPen(QColor(t.text_muted))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, f"No {self._band} Wi-Fi access points detected")
             return
 
         base_y = dbm_y(-100.0)
@@ -112,6 +115,8 @@ class _ChannelOverlapCanvas(QWidget):
             p.fillPath(path, fill)
             p.setPen(QPen(col, 2.0 if ap.get("in_use") else 1.4))
             p.drawPath(path)
+            lbl_col = ensure_text_contrast(col.name(), t.canvas, min_ratio=4.5)
+            p.setPen(QColor(lbl_col))
             p.drawText(int(x1 - 24), max(r.top() + 14, int(top_y - 4)), str(ap.get("ssid", ""))[:12])
 
 
@@ -175,18 +180,21 @@ class WifiAnalyzerDialog(QDialog):
         self.scan_btn.setText("Rescan Wi-Fi Neighbors")
         self._data = data
         aps = data.get("aps") or []
+        tokens = get_theme_tokens()
         if data.get("error") and not aps:
-            self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{data['error']}</span>")
+            self.summary_lbl.setText(f"<span style='color:{tokens.warn_fg};'>{data['error']}</span>")
         else:
             self.summary_lbl.setText(
                 f"<b>Found {len(aps)} AP(s)</b> (2.4G: {data.get('count_24', 0)} · 5G: {data.get('count_5', 0)} · 6G: {data.get('count_6', 0)}) &nbsp;|&nbsp; "
-                f"<span style='color:#4ade80;'><b>Best Clean 2.4 GHz Ch: {data.get('best_channel_24', 1)}</b></span> &nbsp;|&nbsp; "
-                f"<span style='color:#38bdf8;'><b>Best Clean 5 GHz Ch: {data.get('best_channel_5', 36)}</b></span>"
+                f"<span style='color:{tokens.ok_fg};'><b>Best Clean 2.4 GHz Ch: {data.get('best_channel_24', 1)}</b></span> &nbsp;|&nbsp; "
+                f"<span style='color:{tokens.info_fg};'><b>Best Clean 5 GHz Ch: {data.get('best_channel_5', 36)}</b></span>"
             )
         alerts = data.get("alerts") or []
         if alerts:
             txt = "<br>".join(f"⚠ <b>[{a['severity'].upper()}] {a['title']}</b> — {a['detail']}" for a in alerts[:6])
-            self.alert_lbl.setStyleSheet("padding: 7px 10px; background: #2b1215; border: 1px solid #ef4444; border-radius: 8px; color: #fecaca;")
+            self.alert_lbl.setProperty("bannerTone", "danger")
+            self.alert_lbl.style().unpolish(self.alert_lbl)
+            self.alert_lbl.style().polish(self.alert_lbl)
             self.alert_lbl.setText(txt)
             self.alert_lbl.setVisible(True)
         else:

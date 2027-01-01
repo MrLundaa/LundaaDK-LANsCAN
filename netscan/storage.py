@@ -795,6 +795,8 @@ class StorageManager:
         et = (event_type or "").strip().upper()
         out: list[dict[str, Any]] = []
         for ev in events:
+            if not isinstance(ev, dict):
+                continue
             if et and et != "ALL" and str(ev.get("event_type", "")).upper() != et:
                 continue
             if hf:
@@ -806,8 +808,51 @@ class StorageManager:
                 break
         return out
 
+    def count_timeline_events(self, host_filter: str = "", event_type: str = "") -> int:
+        events = self._load_timeline()
+        hf = (host_filter or "").strip().lower()
+        et = (event_type or "").strip().upper()
+        cnt = 0
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            if et and et != "ALL" and str(ev.get("event_type", "")).upper() != et:
+                continue
+            if hf:
+                blob = f"{ev.get('ip', '')} {ev.get('mac', '')} {ev.get('name', '')} {ev.get('detail', '')}".lower()
+                if hf not in blob:
+                    continue
+            cnt += 1
+        return cnt
+
     def clear_timeline_events(self) -> None:
         self._save_timeline([])
+
+    def restore_timeline_events(self, events: list[dict[str, Any]]) -> int:
+        """Safely restore cleared timeline events, preserving any new events recorded since clearing."""
+        if not events:
+            return 0
+        current = self._load_timeline()
+        merged: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str, str, str]] = set()
+        for ev in list(current) + list(events):
+            if not isinstance(ev, dict):
+                continue
+            key = (
+                str(ev.get("timestamp", "")),
+                str(ev.get("event_type", "")).upper(),
+                str(ev.get("ip", "")),
+                str(ev.get("mac", "")),
+                str(ev.get("detail", "")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(ev)
+        merged.sort(key=lambda e: str(e.get("timestamp", "")), reverse=True)
+        merged = merged[:1000]
+        self._save_timeline(merged)
+        return len(merged)
 
     def append_custom_timeline_event(
         self,

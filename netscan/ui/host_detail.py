@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
 from ..models import CATEGORIES, CATEGORY_LABELS, DISCOVERY_LABELS, HostRecord
 from ..security import RISK_LEVEL_GUIDE
 from .color_utils import contrast_text, pill_stylesheet
+from .theme import get_theme_tokens
 
 
 class FlowLayout(QLayout):
@@ -156,10 +158,14 @@ class HostDetailPanel(QWidget):
         self.vbox.setSpacing(10)
         self.scroll.setWidget(self.content)
 
-        self.empty_label = QLabel("Select a host in the table to inspect ports, security findings, DNS records, and quick actions.")
+        self.empty_label = QLabel(
+            "Select a host in the table to inspect open ports, security findings, DNS records, and quick actions.\n"
+            "Tip: Use arrow keys in the host table or press Ctrl+F to filter."
+        )
+        self.empty_label.setObjectName("mutedCaption")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setWordWrap(True)
-        self.empty_label.setStyleSheet("opacity: 0.65; padding: 30px;")
+        self.empty_label.setContentsMargins(18, 28, 18, 28)
         self.vbox.addWidget(self.empty_label)
 
         self.body = QWidget()
@@ -170,32 +176,37 @@ class HostDetailPanel(QWidget):
 
         # 1) Header Card
         self.header_card = QFrame()
+        self.header_card.setObjectName("hostDetailHeaderCard")
         self.header_card.setFrameShape(QFrame.Shape.StyledPanel)
         hc_lay = QVBoxLayout(self.header_card)
         hc_lay.setContentsMargins(10, 10, 10, 10)
         hc_lay.setSpacing(6)
 
-        title_row = QHBoxLayout()
         self.name_label = QLabel()
-        f = QFont()
-        f.setPointSize(13)
+        f = QFont(self.font())
+        base_pt = f.pointSize() if f.pointSize() > 0 else 10
+        f.setPointSize(max(12, int(round(base_pt * 1.2))))
         f.setBold(True)
         self.name_label.setFont(f)
         self.name_label.setWordWrap(True)
         self.name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        title_row.addWidget(self.name_label, 1)
+        hc_lay.addWidget(self.name_label)
 
+        badge_row = QHBoxLayout()
+        badge_row.setContentsMargins(0, 0, 0, 0)
+        badge_row.setSpacing(6)
         self.risk_pill = QPushButton()
         self.risk_pill.setFlat(True)
         self.risk_pill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.risk_pill.setToolTip("Click to view security findings & explanations")
         self.risk_pill.clicked.connect(self.focus_security_tab)
-        title_row.addWidget(self.risk_pill, 0, Qt.AlignmentFlag.AlignTop)
+        badge_row.addWidget(self.risk_pill)
 
         self.status_pill = QLabel()
         self.status_pill.setVisible(False)
-        title_row.addWidget(self.status_pill, 0, Qt.AlignmentFlag.AlignTop)
-        hc_lay.addLayout(title_row)
+        badge_row.addWidget(self.status_pill)
+        badge_row.addStretch(1)
+        hc_lay.addLayout(badge_row)
 
         meta_grid = QGridLayout()
         meta_grid.setVerticalSpacing(4)
@@ -251,12 +262,27 @@ class HostDetailPanel(QWidget):
 
         body_lay.addWidget(self.header_card)
 
-        # 2) Quick Action Buttons
+        # 2) Quick Action Buttons (Grouped: Connect · Inspect & Audit · Utilities & Admin)
         actions_frame = QFrame()
         actions_frame.setFrameShape(QFrame.Shape.StyledPanel)
-        act_grid = QGridLayout(actions_frame)
-        act_grid.setContentsMargins(8, 8, 8, 8)
-        act_grid.setSpacing(6)
+        act_outer = QVBoxLayout(actions_frame)
+        act_outer.setContentsMargins(8, 8, 8, 8)
+        act_outer.setSpacing(6)
+
+        conn_box = QGroupBox("Connect")
+        conn_grid = QGridLayout(conn_box)
+        conn_grid.setContentsMargins(6, 6, 6, 6)
+        conn_grid.setSpacing(6)
+
+        insp_box = QGroupBox("Inspect && Audit")
+        insp_grid = QGridLayout(insp_box)
+        insp_grid.setContentsMargins(6, 6, 6, 6)
+        insp_grid.setSpacing(6)
+
+        admin_box = QGroupBox("Utilities && Admin")
+        admin_grid = QGridLayout(admin_box)
+        admin_grid.setContentsMargins(6, 6, 6, 6)
+        admin_grid.setSpacing(6)
 
         self.web_btn = QPushButton("Open Web UI")
         self.web_btn.clicked.connect(self._on_web_clicked)
@@ -308,24 +334,30 @@ class HostDetailPanel(QWidget):
         self.custom_act_btn.setToolTip("Run a custom shell command template ({ip}, {mac}, {hostname}) in terminal")
         self.custom_act_btn.clicked.connect(lambda: self._host and self.custom_action_requested.emit(self._host))
 
-        act_grid.addWidget(self.web_btn, 0, 0)
-        act_grid.addWidget(self.ssh_btn, 0, 1)
-        act_grid.addWidget(self.rdp_btn, 1, 0)
-        act_grid.addWidget(self.vnc_btn, 1, 1)
-        act_grid.addWidget(self.smb_btn, 2, 0)
-        act_grid.addWidget(self.sftp_btn, 2, 1)
-        act_grid.addWidget(self.ssh_inspect_btn, 3, 0)
-        act_grid.addWidget(self.win_inspect_btn, 3, 1)
-        act_grid.addWidget(self.switch_panel_btn, 4, 0)
-        act_grid.addWidget(self.cfg_backup_btn, 4, 1)
-        act_grid.addWidget(self.deep_btn, 5, 0)
-        act_grid.addWidget(self.audit_btn, 5, 1)
-        act_grid.addWidget(self.ping_btn, 6, 0)
-        act_grid.addWidget(self.wol_btn, 6, 1)
-        act_grid.addWidget(self.copy_ip_btn, 7, 0)
-        act_grid.addWidget(self.copy_mac_btn, 7, 1)
-        act_grid.addWidget(self.remote_power_btn, 8, 0)
-        act_grid.addWidget(self.custom_act_btn, 8, 1)
+        conn_grid.addWidget(self.web_btn, 0, 0)
+        conn_grid.addWidget(self.ssh_btn, 0, 1)
+        conn_grid.addWidget(self.rdp_btn, 1, 0)
+        conn_grid.addWidget(self.vnc_btn, 1, 1)
+        conn_grid.addWidget(self.smb_btn, 2, 0)
+        conn_grid.addWidget(self.sftp_btn, 2, 1)
+
+        insp_grid.addWidget(self.ping_btn, 0, 0)
+        insp_grid.addWidget(self.deep_btn, 0, 1)
+        insp_grid.addWidget(self.audit_btn, 1, 0)
+        insp_grid.addWidget(self.switch_panel_btn, 1, 1)
+        insp_grid.addWidget(self.ssh_inspect_btn, 2, 0)
+        insp_grid.addWidget(self.win_inspect_btn, 2, 1)
+
+        admin_grid.addWidget(self.wol_btn, 0, 0)
+        admin_grid.addWidget(self.cfg_backup_btn, 0, 1)
+        admin_grid.addWidget(self.copy_ip_btn, 1, 0)
+        admin_grid.addWidget(self.copy_mac_btn, 1, 1)
+        admin_grid.addWidget(self.remote_power_btn, 2, 0)
+        admin_grid.addWidget(self.custom_act_btn, 2, 1)
+
+        act_outer.addWidget(conn_box)
+        act_outer.addWidget(insp_box)
+        act_outer.addWidget(admin_box)
         body_lay.addWidget(actions_frame)
 
         self.ping_result_banner = QLabel()
@@ -520,7 +552,7 @@ class HostDetailPanel(QWidget):
         cat_hex = colors["categories"].get(host.category, "#6b7280")
         risk_colors = colors.get("risk", {})
 
-        self.header_card.setStyleSheet(f"QFrame {{ border-left: 5px solid {cat_hex}; }}")
+        self.header_card.setStyleSheet(f"QFrame#hostDetailHeaderCard {{ border-left: 5px solid {cat_hex}; }}")
 
         title = host.display_name()
         if host.custom_label and host.best_name and host.custom_label != host.best_name:
@@ -529,11 +561,22 @@ class HostDetailPanel(QWidget):
             self.name_label.setText(title)
 
         # Risk pill
+        tokens = get_theme_tokens()
         rk_hex = risk_colors.get(host.risk_level, "#22c55e")
-        self.risk_pill.setText(f"RISK: {host.risk_level.upper()}" if host.risk_level != "clean" else "CLEAN")
-        self.risk_pill.setStyleSheet(
-            pill_stylesheet(rk_hex, subtle=(host.risk_level == "clean")).replace("QLabel", "QPushButton")
-        )
+        if host.risk_level == "clean":
+            self.risk_pill.setText("✓ CLEAN")
+            self.risk_pill.setStyleSheet(
+                f"QPushButton {{ background-color: {tokens.ok_bg}; color: {tokens.ok_fg}; "
+                f"border: 1px solid {tokens.ok_border}; border-radius: 8px; padding: 3px 9px; font-weight: 700; }}"
+                f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
+            )
+        else:
+            sym = {"low": "•", "medium": "▲", "high": "▲", "critical": "✖"}.get(host.risk_level, "▲")
+            self.risk_pill.setText(f"{sym} RISK: {host.risk_level.upper()}")
+            self.risk_pill.setStyleSheet(
+                f"QPushButton {{ {pill_stylesheet(rk_hex, subtle=False)} }}"
+                f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
+            )
         rk_guide = RISK_LEVEL_GUIDE.get(host.risk_level, "")
         self.risk_pill.setToolTip(f"{rk_guide}\n\nClick to view detailed explanations in the Security tab." if rk_guide else "Click to view Security tab")
 
@@ -545,11 +588,12 @@ class HostDetailPanel(QWidget):
         self.os_val.setText(os_txt)
         self.fw_val.setText(host.firewall_status or "—")
 
-        cat_lbl = self._get_category_label(host.category)
+        cat_lbl = self._get_category_label(host.category).replace("&", "&&")
         is_manual = bool(host.category_override)
         self.cat_pill.setText(f"{cat_lbl} ▾" if not is_manual else f"{cat_lbl} (Manual) ▾")
         self.cat_pill.setStyleSheet(
-            pill_stylesheet(cat_hex, subtle=False).replace("QLabel", "QPushButton")
+            f"QPushButton {{ {pill_stylesheet(cat_hex, subtle=False)} }}"
+            f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
         )
 
         if host.diff_status in ("new", "changed", "offline"):
@@ -589,12 +633,13 @@ class HostDetailPanel(QWidget):
         else:
             self.game_banner.setVisible(False)
 
-        # Quick Action states
+        # Quick Action states (with explicit disabled reasons)
         urls = host.web_urls()
         self.web_btn.setMenu(None)
         if not urls:
             self.web_btn.setEnabled(False)
             self.web_btn.setText("No Web UI")
+            self.web_btn.setToolTip("Disabled: no HTTP or HTTPS web ports were detected on this host.")
         elif len(urls) == 1:
             self.web_btn.setEnabled(True)
             self.web_btn.setText("Open Web UI")
@@ -613,10 +658,11 @@ class HostDetailPanel(QWidget):
         has_sw = bool(host.switch_port)
         self.swport_lbl.setVisible(has_sw)
         self.swport_val.setVisible(has_sw)
-        self.swport_val.setText(f"<span style='color:#4ade80;'><b>{html.escape(host.switch_port)}</b></span>" if has_sw else "")
+        self.swport_val.setText(f"<span style='color:{tokens.ok_fg};'><b>{html.escape(host.switch_port)}</b></span>" if has_sw else "")
 
         self.ssh_btn.setEnabled(online)
         self.ssh_btn.setText(f"SSH (:{host.ssh_port()})" if host.has_ssh() else "SSH (Try :22)")
+        self.ssh_btn.setToolTip("Open SSH session in terminal" if online else "Disabled: host is currently offline.")
         self.rdp_btn.setVisible(host.has_rdp())
         self.rdp_btn.setEnabled(online and host.has_rdp())
         self.vnc_btn.setVisible(host.has_vnc())
@@ -636,10 +682,23 @@ class HostDetailPanel(QWidget):
         self.ping_btn.setEnabled(True)
         self.ping_btn.setText("Ping (5×)")
         self.wol_btn.setEnabled(bool(host.mac))
+        self.wol_btn.setToolTip(
+            "Broadcast a Wake-on-LAN magic packet (UDP :9) to this device's MAC address"
+            if host.mac else "Disabled: no MAC address was observed for this host."
+        )
         busy_any = bool(getattr(self, "_deep_busy", False) or getattr(self, "_audit_busy", False))
         self.deep_btn.setEnabled(online and not busy_any)
+        self.deep_btn.setToolTip(
+            "Scan all 65,535 TCP ports on this host"
+            if online else "Disabled: host is currently offline."
+        )
         self.audit_btn.setEnabled(online and not busy_any)
+        self.audit_btn.setToolTip(
+            "Run Nmap NSE security audit scripts against this host"
+            if online else "Disabled: host is currently offline."
+        )
         self.copy_mac_btn.setEnabled(bool(host.mac))
+        self.copy_mac_btn.setToolTip("Copy MAC address" if host.mac else "Disabled: no MAC address observed for this host.")
         self.ping_result_banner.setVisible(False)
 
         # Discovery Pills
@@ -754,8 +813,10 @@ class HostDetailPanel(QWidget):
             self._render_finding_explanation(findings[0])
         else:
             self.sec_explain_box.setHtml(
-                "<p style='opacity:0.8'>No security warnings were detected on the scanned ports of this device.</p>"
-                "<p style='opacity:0.7'><small>Tip: Run <b>Security Audit (NSE)</b> or <b>Deep Scan (1–65535)</b> for deeper inspection.</small></p>"
+                "<p><b>No findings detected in current scan scope.</b></p>"
+                "<p>This reflects only the ports and checks covered by the last scan mode and does not guarantee "
+                "the device is free of vulnerabilities or compromise.</p>"
+                "<p><small>Tip: Run <b>Security Audit (NSE)</b> or <b>Deep Scan (1–65535)</b> for deeper inspection.</small></p>"
             )
 
         # Protocol Details

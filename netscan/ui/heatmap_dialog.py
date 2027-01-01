@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..wifi_analyzer import scan_wifi_neighbors
 from ..wifi_heatmap import HeatmapSample, interpolate_heatmap_grid, rssi_to_rgba, summarize_heatmap
+from .theme import get_theme_tokens
 
 
 class _HeatmapCanvas(QWidget):
@@ -59,24 +60,24 @@ class _HeatmapCanvas(QWidget):
         super().mousePressEvent(event)
 
     def paintEvent(self, event) -> None:
+        t = get_theme_tokens()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect().adjusted(8, 8, -8, -8)
-        p.fillRect(r, QColor("#0b1120"))
+        p.fillRect(r, QColor(t.canvas))
 
         if self._bg_pixmap and not self._bg_pixmap.isNull():
-            scaled = self._bg_pixmap.scaled(r.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            scaled = self._bg_pixmap.scaled(r.size(), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             p.drawPixmap(r.topLeft(), scaled)
         else:
-            # Draw clean architectural room grid when no custom image is loaded
-            p.setPen(QPen(QColor("#1e293b"), 1))
+            p.setPen(QPen(QColor(t.grid_line), 1))
             step = 40
             for x in range(r.left(), r.right(), step):
                 p.drawLine(x, r.top(), x, r.bottom())
             for y in range(r.top(), r.bottom(), step):
                 p.drawLine(r.left(), y, r.right(), y)
-            p.setPen(QColor("#475569"))
-            p.drawText(r, Qt.AlignCenter, "Click anywhere to record Wi-Fi RSSI dBm (or load any PNG/JPG floorplan)")
+            p.setPen(QColor(t.text_muted))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Click anywhere to record Wi-Fi RSSI dBm (or load any PNG/JPG floorplan)")
 
         # Draw interpolated IDW heatmap overlay
         if self._grid:
@@ -89,25 +90,35 @@ class _HeatmapCanvas(QWidget):
                     img.setPixelColor(cx, ry, QColor(cr, cg, cb, ca))
             p.drawImage(r, img)
 
-        # Draw measurement pins
-        font = QFont("Monospace", 8)
+        # Draw measurement pins with high-contrast pill-backed labels
+        base_pt = self.font().pointSize() if self.font().pointSize() > 0 else 10
+        font = QFont("Monospace")
+        font.setPointSize(max(9, base_pt - 1))
+        font.setStyleHint(QFont.StyleHint.TypeWriter)
         font.setBold(True)
         p.setFont(font)
+        fm = p.fontMetrics()
         for s in self._samples:
             px = int(r.left() + s.x * r.width())
             py = int(r.top() + s.y * r.height())
             cr, cg, cb, _ = rssi_to_rgba(s.rssi_dbm, alpha=255)
-            p.setPen(QPen(QColor("#ffffff"), 2))
+            p.setPen(QPen(QColor(t.surface), 2))
             p.setBrush(QColor(cr, cg, cb))
             p.drawEllipse(px - 7, py - 7, 14, 14)
             tag = f"{s.label + ' ' if s.label else ''}{s.rssi_dbm} dBm"
-            p.setPen(QColor("#0f172a"))
-            p.drawText(px + 10, py + 5, tag)
-            p.setPen(QColor("#f8fafc"))
-            p.drawText(px + 9, py + 4, tag)
+            tw = fm.horizontalAdvance(tag) + 10
+            th = fm.height() + 4
+            pill_r = r.intersected(self.rect())
+            lx = min(px + 10, max(r.left() + 4, pill_r.right() - tw - 4))
+            ly = max(r.top() + 4, py - th // 2)
+            p.setBrush(QColor(t.surface))
+            p.setPen(QPen(QColor(t.border_strong), 1))
+            p.drawRoundedRect(lx, ly, tw, th, 4, 4)
+            p.setPen(QColor(t.text_primary))
+            p.drawText(lx + 5, ly + fm.ascent() + 2, tag)
 
-        p.setPen(QPen(QColor("#334155"), 2))
-        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(t.border_strong), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(r)
 
 
@@ -147,23 +158,25 @@ class WifiHeatmapDialog(QDialog):
         export_btn.clicked.connect(self._export_png)
         bar.addWidget(export_btn)
 
-        self.guide_btn = QPushButton("How-To Guide ▾")
+        self.guide_btn = QPushButton("How-To Guide ▸")
         self.guide_btn.setCheckable(True)
-        self.guide_btn.setChecked(True)
+        self.guide_btn.setChecked(False)
         self.guide_btn.toggled.connect(self._toggle_guide)
         bar.addWidget(self.guide_btn)
         bar.addStretch(1)
         layout.addLayout(bar)
 
+        tokens = get_theme_tokens()
         self.guide_lbl = QLabel(
-            "<b style='color:#38bdf8;'>How to Map Your Wi-Fi Properly (4 Easy Steps):</b><br>"
+            f"<b style='color:{tokens.accent};'>How to Map Your Wi-Fi Properly (4 Easy Steps):</b><br>"
             "<b>1. Load Floorplan (Optional):</b> Click <i>Load Floorplan Image</i> to import any house/office blueprint or photo (or use the blank grid below).<br>"
             "<b>2. Start at Your Router / AP:</b> Stand next to your Wi-Fi router first and click its spot on the map to record your strong baseline (usually -35 to -50 dBm).<br>"
             "<b>3. Walk Room-to-Room:</b> Walk to the center of each room &amp; far corners, pause <b>3 seconds</b> so your Wi-Fi card updates its RSSI reading, then click your spot on the map (aim for <b>5–10 pins</b>).<br>"
             "<b>4. Spot Dead Zones &amp; Export:</b> Green = Strong, Yellow = Fair, Red = Dead Zone. Click <i>Export PNG</i> to save the finished map.<br>"
-            "<small style='color:#94a3b8;'>Tip: On a desktop PC wired over Ethernet (no Wi-Fi), use the 'Fallback Manual dBm' spinner or map from a laptop / the LANsCAN Android app!</small>"
+            f"<span style='color:{tokens.text_muted};'>Tip: On a desktop PC wired over Ethernet (no Wi-Fi), use the 'Fallback Manual dBm' spinner or map from a laptop / the LANsCAN Android app!</span>"
         )
         self.guide_lbl.setWordWrap(True)
+        self.guide_lbl.setVisible(False)
         self.guide_lbl.setObjectName("infoBanner")
         layout.addWidget(self.guide_lbl)
 
@@ -225,6 +238,7 @@ class WifiHeatmapDialog(QDialog):
         self._refresh()
 
     def _refresh(self) -> None:
+        tokens = get_theme_tokens()
         self.canvas.set_samples(self._samples)
         st = summarize_heatmap(self._samples)
         if st["sample_count"] == 0:
@@ -233,9 +247,9 @@ class WifiHeatmapDialog(QDialog):
             self.summary_lbl.setText(
                 f"<b>Samples:</b> {st['sample_count']} &nbsp;|&nbsp; "
                 f"<b>Avg:</b> {st['avg_dbm']} dBm (Min {st['min_dbm']} / Max {st['max_dbm']}) &nbsp;|&nbsp; "
-                f"<span style='color:#4ade80;'><b>Strong:</b> {st['strong_pct']}%</span> · "
-                f"<span style='color:#facc15;'><b>Fair:</b> {st['fair_pct']}%</span> · "
-                f"<span style='color:#ef4444;'><b>Weak/Dead:</b> {st['weak_pct']}%</span><br>"
+                f"<span style='color:{tokens.ok_fg};'><b>Strong:</b> {st['strong_pct']}%</span> · "
+                f"<span style='color:{tokens.warn_fg};'><b>Fair:</b> {st['fair_pct']}%</span> · "
+                f"<span style='color:{tokens.danger_fg};'><b>Weak/Dead:</b> {st['weak_pct']}%</span><br>"
                 f"<small>{st['advice']}</small>"
             )
 

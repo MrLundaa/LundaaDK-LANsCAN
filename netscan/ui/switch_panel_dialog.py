@@ -32,6 +32,7 @@ from ..snmp_telemetry import (
     query_switch_front_panel,
     query_switch_hardware_health,
 )
+from .theme import get_theme_tokens
 from .workers import cleanup_qthread as _cleanup_qthread
 
 
@@ -142,35 +143,39 @@ class SwitchPanelDialog(QDialog):
         row1.addWidget(self.v3_priv, 1)
 
         self.query_btn = QPushButton("Query Switch")
+        self.query_btn.setProperty("btnVariant", "primary")
         self.query_btn.clicked.connect(self._run_query)
         row1.addWidget(self.query_btn)
 
-        self.guide_btn = QPushButton("Setup Guide ▾")
+        self.guide_btn = QPushButton("Setup Guide ▸")
         self.guide_btn.setCheckable(True)
-        self.guide_btn.setChecked(True)
+        self.guide_btn.setChecked(False)
         self.guide_btn.toggled.connect(self._toggle_guide)
         row1.addWidget(self.guide_btn)
         layout.addLayout(row1)
 
-        # Collapsible Switch SNMP Setup Guide (auto-hides once a switch responds!)
+        tokens = get_theme_tokens()
+        # Collapsible Switch SNMP Setup Guide (collapsed by default so primary controls stay prominent)
         self.guide_frame = QFrame()
         self.guide_frame.setObjectName("infoBanner")
+        self.guide_frame.setVisible(False)
         gf_lay = QVBoxLayout(self.guide_frame)
         gf_lay.setContentsMargins(12, 8, 12, 8)
         guide_lbl = QLabel(
-            "<b style='color:#38bdf8;'>First-Time Setup — How to Enable SNMP on Your Managed Switch (Read-Only):</b><br>"
-            "• <b>Ubiquiti UniFi:</b> UniFi Network → <i>Settings → System → Advanced → SNMP</i> → Enable SNMPv1/v2c (set community e.g. <code>public</code>) or SNMPv3, then Apply.<br>"
+            f"<b style='color:{tokens.accent};'>First-Time Setup — How to Enable SNMP on Your Managed Switch (Read-Only):</b><br>"
+            "• <b>Ubiquiti UniFi:</b> UniFi Network → <i>Settings → System → Advanced → SNMP</i> → Enable SNMPv1/v2c or SNMPv3, then Apply.<br>"
             "• <b>TP-Link Omada / JetStream:</b> <i>Settings → Services → SNMP</i> (or Switch Web UI → <i>SNMP → SNMP Config</i>) → Enable SNMPv2c/v3 read-only.<br>"
             "• <b>Netgear Smart / Managed:</b> Switch Web UI → <i>System → SNMP → SNMP Configuration</i> → Enable &amp; add Read-Only community.<br>"
-            "• <b>Cisco / Aruba / HP:</b> CLI: <code>snmp-server community public RO</code> (or configure an SNMPv3 USM SHA256/AES128 user).<br>"
+            "• <b>Cisco / Aruba / HP:</b> CLI: <code>snmp-server community &lt;ro-string&gt; RO</code> (or configure an SNMPv3 USM SHA256/AES128 user).<br>"
             "• <b>MikroTik RouterOS:</b> WinBox/WebFig → <i>IP → SNMP</i> → check <b>Enabled</b> (UDP port 161 reachable from your LAN).<br>"
-            "<small style='color:#94a3b8;'>Note: Unmanaged (dumb) switches do not have an IP address or SNMP and cannot report individual ports.</small>"
+            f"<span style='color:{tokens.text_muted};'>Note: Unmanaged (dumb) switches do not have an IP address or SNMP and cannot report individual ports.</span>"
         )
         guide_lbl.setWordWrap(True)
         gf_lay.addWidget(guide_lbl)
         layout.addWidget(self.guide_frame)
 
-        self.summary_lbl = QLabel("Select a managed switch and click <b>Query Switch</b> to render live physical port LEDs, speeds, PoE status, hardware sensors, and connected devices.")
+        self.summary_lbl = QLabel("Select a managed switch, enter SNMPv2c/v3 credentials, and click <b>Query Switch</b> (click <b>Setup Guide ▸</b> if SNMP is not enabled yet).")
+        self.summary_lbl.setWordWrap(True)
         self.summary_lbl.setObjectName("infoBanner")
         layout.addWidget(self.summary_lbl)
 
@@ -181,7 +186,9 @@ class SwitchPanelDialog(QDialog):
         panel_tab = QWidget()
         pt_lay = QVBoxLayout(panel_tab)
         face_frame = QFrame()
-        face_frame.setStyleSheet("QFrame { background: #0b1120; border: 2px solid #334155; border-radius: 10px; }")
+        face_frame.setStyleSheet(
+            f"QFrame {{ background: {tokens.canvas}; border: 2px solid {tokens.border_strong}; border-radius: 10px; }}"
+        )
         ff_lay = QVBoxLayout(face_frame)
         self.port_scroll = QScrollArea()
         self.port_scroll.setWidgetResizable(True)
@@ -287,7 +294,8 @@ class SwitchPanelDialog(QDialog):
             return
         cred_err = self._validate_credentials()
         if cred_err:
-            self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{html.escape(cred_err)}</span>")
+            tokens = get_theme_tokens()
+            self.summary_lbl.setText(f"<span style='color:{tokens.warn_fg};'>{html.escape(cred_err)}</span>")
             return
         self.query_btn.setEnabled(False)
         self.query_btn.setText("Querying...")
@@ -313,7 +321,8 @@ class SwitchPanelDialog(QDialog):
             return
         cred_err = self._validate_credentials()
         if cred_err:
-            self.hw_summary_lbl.setText(f"<span style='color:#f59e0b;'>{html.escape(cred_err)}</span>")
+            tokens = get_theme_tokens()
+            self.hw_summary_lbl.setText(f"<span style='color:{tokens.warn_fg};'>{html.escape(cred_err)}</span>")
             return
         self.oid_walk_btn.setEnabled(False)
         self.oid_walk_btn.setText("Walking...")
@@ -335,7 +344,8 @@ class SwitchPanelDialog(QDialog):
         self.oid_walk_btn.setEnabled(True)
         self.oid_walk_btn.setText("Walk OID Subtree")
         if error:
-            self.hw_summary_lbl.setText(f"<span style='color:#f59e0b;'>SNMP Walk Error: {html.escape(str(error))}</span>")
+            tokens = get_theme_tokens()
+            self.hw_summary_lbl.setText(f"<span style='color:{tokens.warn_fg};'>SNMP Walk Error: {html.escape(str(error))}</span>")
         self.oid_table.setRowCount(len(rows))
         for i, r in enumerate(rows):
             self.oid_table.setItem(i, 0, QTableWidgetItem(str(r.get("oid", ""))))
@@ -343,11 +353,12 @@ class SwitchPanelDialog(QDialog):
             self.oid_table.setItem(i, 2, QTableWidgetItem(str(r.get("value", ""))))
 
     def _on_done(self, res: dict[str, Any]) -> None:
+        tokens = get_theme_tokens()
         self.query_btn.setEnabled(True)
         self.query_btn.setText("Query Switch")
         ports = res.get("ports") or []
         if res.get("error"):
-            self.summary_lbl.setText(f"<span style='color:#f59e0b;'>{html.escape(str(res.get('summary', res['error'])))}</span>")
+            self.summary_lbl.setText(f"<span style='color:{tokens.warn_fg};'>{html.escape(str(res.get('summary', res['error'])))}</span>")
         else:
             self.summary_lbl.setText(f"<b>{html.escape(str(res['switch_ip']))}</b> &nbsp;|&nbsp; {html.escape(str(res.get('summary', '')))}")
             if ports:
@@ -362,23 +373,29 @@ class SwitchPanelDialog(QDialog):
                 w.setParent(None)
                 w.deleteLater()
 
-        mono = QFont("Monospace", 8)
+        base_pt = self.font().pointSize() if self.font().pointSize() > 0 else 10
+        mono = QFont("Monospace")
+        mono.setPointSize(max(9, base_pt - 1))
+        mono.setStyleHint(QFont.StyleHint.TypeWriter)
         mono.setBold(True)
         for i, p in enumerate(ports[:64]):
             row = i % 2  # Odd ports top row, even ports bottom row (real switch faceplate layout!)
             col = i // 2
             up = bool(p["up"])
             poe = bool(p["poe_active"])
-            bg = "#0f2e1f" if up else "#111827"
-            border = "#f59e0b" if poe else ("#22c55e" if up else "#334155")
+            bg = tokens.ok_bg if up else tokens.neutral_bg
+            fg = tokens.ok_fg if up else tokens.neutral_fg
+            border = tokens.warn_border if poe else (tokens.ok_border if up else tokens.neutral_border)
             led = "🟢" if up else ("⛔" if p["admin_down"] else "⚫")
             bolt = "⚡" if poe else ""
             spd = p["speed_label"] if up else "DOWN"
             btn = QPushButton(f"{led}{bolt}\n{p['name'][:8]}\n{spd}")
             btn.setFont(mono)
-            btn.setMinimumSize(68, 62)
+            btn.setMinimumSize(74, 66)
+            btn.setAccessibleName(f"Port {p['name']}, {'UP' if up else 'DOWN'}, {spd}")
             btn.setStyleSheet(
-                f"QPushButton {{ background: {bg}; color: {'#f8fafc' if up else '#64748b'}; border: 2px solid {border}; border-radius: 6px; font-size: 9px; }}"
+                f"QPushButton {{ background: {bg}; color: {fg}; border: 2px solid {border}; border-radius: 6px; padding: 3px; }}"
+                f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
             )
             poe_tip = f"\nPoE: {p['poe_status']} {p['poe_watts']}W {p['poe_class']}" if poe else ""
             conn_tip = "\nConnected: " + ", ".join(p["connected_hosts"]) if p["connected_hosts"] else ""

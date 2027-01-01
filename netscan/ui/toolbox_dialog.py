@@ -46,6 +46,7 @@ from ..net_tools import (
 from ..probes_wave2 import get_upnp_external_ip
 from ..speedtest import DEFAULT_SPEEDTEST_PORT, LanSpeedTestServer, run_lan_speed_test
 from ..wan_diagnostics import run_opt_in_wan_speedtest
+from .theme import get_theme_tokens
 
 
 class _FnWorker(QThread):
@@ -78,16 +79,17 @@ class _LatencySparkline(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:
+        t = get_theme_tokens()
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect().adjusted(6, 6, -6, -6)
-        p.fillRect(r, QColor("#0b1120"))
-        p.setPen(QPen(QColor("#1e293b"), 1))
+        p.fillRect(r, QColor(t.canvas))
+        p.setPen(QPen(QColor(t.border), 1))
         p.drawRect(r)
 
         if not self._samples:
-            p.setPen(QColor("#64748b"))
-            p.drawText(r, Qt.AlignCenter, "Run a stability test to plot RTT & jitter samples")
+            p.setPen(QColor(t.text_muted))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Run a stability test to plot RTT & jitter samples")
             return
 
         valid = [v for v in self._samples if v is not None]
@@ -101,7 +103,7 @@ class _LatencySparkline(QWidget):
         step_x = w / max(1, n - 1)
 
         # Gridlines
-        p.setPen(QPen(QColor("#1e293b"), 1, Qt.DashLine))
+        p.setPen(QPen(QColor(t.grid_line), 1, Qt.PenStyle.DashLine))
         for frac in (0.25, 0.5, 0.75):
             gy = int(r.top() + pad_y + h * frac)
             p.drawLine(r.left() + pad_x, gy, r.right() - pad_x, gy)
@@ -111,18 +113,18 @@ class _LatencySparkline(QWidget):
             x = int(r.left() + pad_x + i * step_x)
             if v is None:
                 pts.append(None)
-                p.setPen(QPen(QColor("#ef4444"), 2))
+                p.setPen(QPen(QColor(t.danger_border), 2))
                 p.drawLine(x, r.top() + pad_y, x, r.bottom() - pad_y)
             else:
                 y = int(r.bottom() - pad_y - (v / max_v) * h)
                 pts.append((x, y))
 
-        p.setPen(QPen(QColor("#38bdf8"), 2.2))
+        p.setPen(QPen(QColor(t.chart_line), 2.2))
         for i in range(1, len(pts)):
             if pts[i - 1] is not None and pts[i] is not None:
                 p.drawLine(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1])
 
-        p.setBrush(QColor("#38bdf8"))
+        p.setBrush(QColor(t.chart_line))
         for pt in pts:
             if pt is not None:
                 p.drawEllipse(pt[0] - 3, pt[1] - 3, 6, 6)
@@ -289,13 +291,14 @@ class ToolboxDialog(QDialog):
         self._run_bg(check_smtp_starttls, self._on_smtp_done, host, port)
 
     def _on_smtp_done(self, res: dict[str, Any]) -> None:
+        t = get_theme_tokens()
         self.smtp_btn.setEnabled(True)
         self.smtp_btn.setText("Test SMTP STARTTLS / TLS 1.3")
         self.mail_result_lbl.setVisible(True)
         if res.get("error"):
-            self.mail_result_lbl.setText(f"<span style='color:#ef4444;'>SMTP {res.get('host')}:{res.get('port')} failed: {res['error']}</span>")
+            self.mail_result_lbl.setText(f"<span style='color:{t.danger_fg};'>SMTP {res.get('host')}:{res.get('port')} failed: {res['error']}</span>")
             return
-        tls_badge = f"<span style='color:#4ade80;'><b>{res['tls_version']}</b> ({res['cipher']})</span>" if res.get("tls_version") else "<span style='color:#f59e0b;'>No STARTTLS</span>"
+        tls_badge = f"<span style='color:{t.ok_fg};'><b>{res['tls_version']}</b> ({res['cipher']})</span>" if res.get("tls_version") else f"<span style='color:{t.warn_fg};'>No STARTTLS</span>"
         self.mail_result_lbl.setText(
             f"<b>SMTP {res['host']}:{res['port']}</b> · Banner: <code>{res.get('banner', '')}</code><br>"
             f"STARTTLS: {'Yes' if res.get('starttls_supported') else 'No'} · TLS: {tls_badge} · Cert CN: <code>{res.get('cert_cn') or '—'}</code>"
@@ -336,9 +339,10 @@ class ToolboxDialog(QDialog):
     def _on_trace_done(self, res: dict[str, Any]) -> None:
         self.trace_btn.setEnabled(True)
         self.trace_btn.setText("Run Traceroute")
+        t = get_theme_tokens()
         err = res.get("error", "")
         hops = res.get("hops") or []
-        self.trace_status.setText(f"<span style='color:#ef4444;'>{err}</span>" if err else f"Completed — {len(hops)} hop(s).")
+        self.trace_status.setText(f"<span style='color:{t.danger_fg};'>{err}</span>" if err else f"Completed — {len(hops)} hop(s).")
         self.trace_table.setRowCount(len(hops))
         for i, h in enumerate(hops):
             self.trace_table.setItem(i, 0, QTableWidgetItem(str(h.get("hop", ""))))
@@ -502,15 +506,16 @@ class ToolboxDialog(QDialog):
         self.jit_btn.setEnabled(True)
         self.jit_btn.setText("Run 10-Sample Stability Test")
         self.sparkline.set_samples(res.get("samples") or [])
+        t = get_theme_tokens()
         if res.get("avg_ms") is not None:
             self.jit_stats.setText(
                 f"<b>{res['target']}</b> &nbsp;|&nbsp; "
                 f"<b>Replies:</b> {res['received']}/{res['sent']} ({res['loss_pct']:.1f}% loss) &nbsp;|&nbsp; "
                 f"<b>Min / Avg / Max:</b> {res['min_ms']:.2f} / {res['avg_ms']:.2f} / {res['max_ms']:.2f} ms &nbsp;|&nbsp; "
-                f"<span style='color:#38bdf8;'><b>Jitter:</b> {res['jitter_ms']:.2f} ms</span>"
+                f"<span style='color:{t.info_fg};'><b>Jitter:</b> {res['jitter_ms']:.2f} ms</span>"
             )
         else:
-            self.jit_stats.setText(f"<span style='color:#ef4444;'>100% packet loss to {res.get('target', '')} (ICMP unreachable or blocked).</span>")
+            self.jit_stats.setText(f"<span style='color:{t.danger_fg};'>100% packet loss to {res.get('target', '')} (ICMP unreachable or blocked).</span>")
 
     # ---------------- Tab 6: Local LAN-to-LAN Throughput Benchmark ----------------
     def _build_speedtest_tab(self) -> None:
@@ -572,14 +577,15 @@ class ToolboxDialog(QDialog):
             self.srv_toggle_btn.setText(f"Start Local SpeedTest Server (:{DEFAULT_SPEEDTEST_PORT})")
             self.srv_status_lbl.setText("Server stopped.")
             return
+        t = get_theme_tokens()
         try:
             srv = LanSpeedTestServer(bind_host="0.0.0.0", port=DEFAULT_SPEEDTEST_PORT)
             p = srv.start()
             self._speed_srv = srv
             self.srv_toggle_btn.setText("Stop Local Server")
-            self.srv_status_lbl.setText(f"<span style='color:#4ade80;'><b>Listening on 0.0.0.0:{p}</b> — point your Android phone or another PC to this machine's LAN IP!</span>")
+            self.srv_status_lbl.setText(f"<span style='color:{t.ok_fg};'><b>Listening on 0.0.0.0:{p}</b> — point your Android phone or another PC to this machine's LAN IP!</span>")
         except Exception as e:
-            self.srv_status_lbl.setText(f"<span style='color:#ef4444;'>Failed to bind port: {e}</span>")
+            self.srv_status_lbl.setText(f"<span style='color:{t.danger_fg};'>Failed to bind port: {e}</span>")
 
     def _run_speedtest(self) -> None:
         ip = self.st_target.text().strip()
@@ -595,16 +601,17 @@ class ToolboxDialog(QDialog):
         self._run_bg(run_lan_speed_test, self._on_speedtest_done, ip, port, 3.0)
 
     def _on_speedtest_done(self, res: dict[str, Any]) -> None:
+        t = get_theme_tokens()
         self.st_btn.setEnabled(True)
         self.st_btn.setText("Run 3s LAN Speed Test")
         if res.get("error"):
-            self.st_result_lbl.setText(f"<span style='color:#ef4444;'>{res['error']}</span>")
+            self.st_result_lbl.setText(f"<span style='color:{t.danger_fg};'>{res['error']}</span>")
             return
         rtt_s = f"{res['rtt_ms']:.2f} ms" if res.get("rtt_ms") is not None else "—"
         self.st_result_lbl.setText(
             f"<b>Target:</b> {res['server']} ({res.get('engine', 'TCP')})<br>"
-            f"<span style='font-size:18px;color:#38bdf8;'><b>↓ Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
-            f"<span style='font-size:18px;color:#4ade80;'><b>↑ Upload: {res.get('upload_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
+            f"<span style='font-size:13pt;color:{t.info_fg};'><b>↓ Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
+            f"<span style='font-size:13pt;color:{t.ok_fg};'><b>↑ Upload: {res.get('upload_mbps', 0):.1f} Mbps</b></span> &nbsp;&nbsp; "
             f"<b>RTT:</b> {rtt_s}"
         )
 
@@ -615,15 +622,16 @@ class ToolboxDialog(QDialog):
         self._run_bg(run_opt_in_wan_speedtest, self._on_wan_done, 10_000_000)
 
     def _on_wan_done(self, res: dict[str, Any]) -> None:
+        t = get_theme_tokens()
         self.wan_btn.setEnabled(True)
         self.wan_btn.setText("Run WAN Speed & Bufferbloat Test")
         if res.get("error"):
-            self.wan_result_lbl.setText(f"<span style='color:#ef4444;'>WAN test failed: {res['error']}</span>")
+            self.wan_result_lbl.setText(f"<span style='color:{t.danger_fg};'>WAN test failed: {res['error']}</span>")
             return
         idle_s = f"{res['idle_latency_ms']:.1f} ms" if res.get("idle_latency_ms") is not None else "—"
         load_s = f"{res['loaded_latency_ms']:.1f} ms" if res.get("loaded_latency_ms") is not None else "—"
         self.wan_result_lbl.setText(
-            f"<span style='font-size:16px;color:#38bdf8;'><b>↓ WAN Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;|&nbsp; "
+            f"<span style='font-size:12pt;color:{t.info_fg};'><b>↓ WAN Download: {res.get('download_mbps', 0):.1f} Mbps</b></span> &nbsp;|&nbsp; "
             f"<b>Bufferbloat Grade: {res.get('bufferbloat_grade', '—')}</b> ({res.get('bufferbloat_note', '')})<br>"
             f"Idle RTT: {idle_s} · Loaded RTT: {load_s} · Duration: {res.get('duration_sec', 0)}s"
         )

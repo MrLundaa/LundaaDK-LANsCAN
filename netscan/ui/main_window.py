@@ -12,13 +12,14 @@ import threading
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QSortFilterProxyModel, Qt, QTimer, QUrl
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStatusBar,
     QSystemTrayIcon,
@@ -68,7 +70,9 @@ from .color_utils import (
     CategoryPillDelegate,
     RiskBadgeDelegate,
     StatusBadgeDelegate,
+    blend_colors,
     contrast_text,
+    ensure_text_contrast,
     qcolor_with_alpha,
 )
 from .colors_dialog import ColorsDialog
@@ -79,7 +83,7 @@ from .icons import get_action_icon, get_brand_logo_pixmap, get_category_icon
 from .ipam_dialog import IpamDialog
 from .spy_check_dialog import SpyCheckDialog
 from .switch_panel_dialog import SwitchPanelDialog
-from .theme import get_theme_stylesheet
+from .theme import get_theme_stylesheet, get_theme_tokens, resolve_theme_mode, set_active_theme_mode
 from .timeline_dialog import TimelineDialog
 from .toolbox_dialog import ToolboxDialog
 from .topology_dialog import TopologyDialog
@@ -184,13 +188,13 @@ class HostTableModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.FontRole:
             if col == 1 and h.custom_label:
-                f = QFont()
-                f.setPointSize(9)
+                app = QApplication.instance()
+                f = QFont(app.font() if app is not None else QFont())
                 f.setBold(True)
                 return f
 
         if role == Qt.ItemDataRole.ForegroundRole and h.diff_status == "offline":
-            return QBrush(QColor(150, 150, 150, 170))
+            return QBrush(QColor(get_theme_tokens().text_muted))
 
         if role == Qt.ItemDataRole.TextAlignmentRole and col == 3:
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -311,6 +315,92 @@ class HostFilterProxy(QSortFilterProxyModel):
         return True
 
 
+class _ResponsiveActionBar(QWidget):
+    """Horizontal action bar that gracefully moves overflowing buttons into a 'More ▾' menu."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._items: list[tuple[QPushButton | QToolButton, str]] = []
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(6)
+        self._lay.addStretch(1)
+
+        self.more_btn = QToolButton(self)
+        self.more_btn.setText("More ▾")
+        self.more_btn.setAccessibleName("More navigation actions")
+        self.more_btn.setToolTip("Show additional navigation actions that do not fit at the current window width")
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._more_menu = QMenu(self.more_btn)
+        self.more_btn.setMenu(self._more_menu)
+        self.more_btn.setVisible(False)
+        self._lay.addWidget(self.more_btn)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(84)
+
+    def minimumSizeHint(self) -> QSize:
+        mh = max(self.more_btn.sizeHint().height(), 28)
+        mw = max(self.more_btn.sizeHint().width(), 76)
+        return QSize(mw, mh)
+
+    def sizeHint(self) -> QSize:
+        if not self._items:
+            return self.minimumSizeHint()
+        sp = self._lay.spacing()
+        w = sum(max(b.sizeHint().width(), b.minimumSizeHint().width()) for b, _ in self._items) + sp * max(0, len(self._items) - 1)
+        h = max((b.sizeHint().height() for b, _ in self._items), default=28)
+        return QSize(w, h)
+
+    def add_button(self, btn: QPushButton | QToolButton, overflow_label: str = "") -> None:
+        btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self._items.append((btn, overflow_label or btn.text().replace(" ▾", "").strip()))
+        self._lay.insertWidget(self._lay.count() - 1, btn)
+        self.update_overflow()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.update_overflow()
+
+    def update_overflow(self) -> None:
+        avail = self.width()
+        if avail <= 0 or not self._items:
+            return
+        spacing = self._lay.spacing()
+        widths = [max(b.sizeHint().width(), b.minimumSizeHint().width()) for b, _ in self._items]
+        total_all = sum(widths) + spacing * max(0, len(widths) - 1)
+        if total_all <= avail:
+            for b, _ in self._items:
+                b.setVisible(True)
+            self.more_btn.setVisible(False)
+            self._more_menu.clear()
+            return
+
+        more_w = max(self.more_btn.sizeHint().width(), 72) + spacing
+        budget = max(0, avail - more_w)
+        used = 0
+        overflow: list[tuple[QPushButton | QToolButton, str]] = []
+        for (b, label), w in zip(self._items, widths):
+            need = w + (spacing if used > 0 else 0)
+            if used + need <= budget:
+                b.setVisible(True)
+                used += need
+            else:
+                b.setVisible(False)
+                overflow.append((b, label))
+
+        self._more_menu.clear()
+        for b, label in overflow:
+            sub = b.menu() if hasattr(b, "menu") else None
+            if sub is not None:
+                sub.setTitle(label)
+                self._more_menu.addMenu(sub)
+            else:
+                act = self._more_menu.addAction(b.icon(), label)
+                act.setEnabled(b.isEnabled())
+                act.triggered.connect(b.click)
+        self.more_btn.setVisible(bool(overflow))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, icon_path: str = "") -> None:
         super().__init__()
@@ -353,7 +443,16 @@ class MainWindow(QMainWindow):
             self._tray_icon.setToolTip(f"{__app_name__} v{__version__}")
 
         self._build_ui()
+        self._install_shortcuts()
         self._apply_ui_theme()
+        app_inst = QApplication.instance()
+        if app_inst is not None and hasattr(app_inst, "styleHints"):
+            hints = app_inst.styleHints()
+            if hints is not None and hasattr(hints, "colorSchemeChanged"):
+                try:
+                    hints.colorSchemeChanged.connect(lambda *_: self._on_system_color_scheme_changed())
+                except Exception:
+                    pass
         self._populate_interfaces()
         self._load_initial_snapshot()
         self._refresh_all_views()
@@ -376,21 +475,12 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(10, 8, 10, 6)
         root.setSpacing(8)
 
-        # ---- Unified 2-Row Top Command Header Card (Uniform 32px controls & logical grouping) ----
-        CTRL_H = 32
+        # ---- Unified Responsive 2-Row Top Command Header Card (DPI & Font-Scale Adaptive) ----
         ICO_SZ = QSize(15, 15)
 
-        def _make_vdiv() -> QFrame:
-            div = QFrame()
-            div.setObjectName("topVDivider")
-            div.setFixedSize(1, 20)
-            return div
-
-        def _style_top_btn(btn: QPushButton | QToolButton, min_w: int = 0) -> None:
-            btn.setFixedHeight(CTRL_H)
+        def _style_top_btn(btn: QPushButton | QToolButton) -> None:
             btn.setIconSize(ICO_SZ)
-            if min_w > 0:
-                btn.setMinimumWidth(min_w)
+            btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
         header_card = QFrame()
         header_card.setObjectName("topHeaderCard")
@@ -398,10 +488,10 @@ class MainWindow(QMainWindow):
         header_lay.setContentsMargins(12, 8, 12, 8)
         header_lay.setSpacing(8)
 
-        # ---- Header Row 1: Brand Identity | Workspace & Tools | Appearance | Help & App ----
+        # ---- Header Row 1: Brand Identity + Responsive Overflow Action Bar ----
         nav_bar = QHBoxLayout()
         nav_bar.setContentsMargins(0, 0, 0, 0)
-        nav_bar.setSpacing(6)
+        nav_bar.setSpacing(10)
 
         brand_box = QHBoxLayout()
         brand_box.setContentsMargins(0, 0, 0, 0)
@@ -409,8 +499,8 @@ class MainWindow(QMainWindow):
 
         self.brand_emblem = QLabel()
         self.brand_emblem.setStyleSheet("background: transparent;")
-        self.brand_emblem.setFixedSize(44, 44)
-        self.brand_emblem.setPixmap(get_brand_logo_pixmap(44, light=False))
+        self.brand_emblem.setFixedSize(40, 40)
+        self.brand_emblem.setPixmap(get_brand_logo_pixmap(40, light=False))
         self.brand_emblem.setToolTip(f"{__app_name__} v{__version__} — Network Discovery & Security Suite")
         brand_box.addWidget(self.brand_emblem, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -422,8 +512,13 @@ class MainWindow(QMainWindow):
         brand_title_row.setContentsMargins(0, 0, 0, 0)
         brand_title_row.setSpacing(8)
 
+        base_pt = max(9, self.font().pointSize() if self.font().pointSize() > 0 else 10)
         self.brand_title = QLabel()
         self.brand_title.setObjectName("brandTitle")
+        bt_font = QFont(self.font())
+        bt_font.setPointSize(max(14, int(round(base_pt * 1.55))))
+        bt_font.setBold(True)
+        self.brand_title.setFont(bt_font)
         self.brand_title.setTextFormat(Qt.TextFormat.RichText)
         self.brand_title.setText("LAN<span style='color:#38bdf8;'>sCAN</span>")
         brand_title_row.addWidget(self.brand_title, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -435,11 +530,7 @@ class MainWindow(QMainWindow):
         from ..storage import is_portable_mode
         if is_portable_mode():
             port_badge = QLabel("Portable USB")
-            port_badge.setStyleSheet(
-                "background-color: rgba(34, 197, 94, 30); color: #22c55e; "
-                "border: 1px solid rgba(34, 197, 94, 110); border-radius: 6px; "
-                "padding: 2px 7px; font-size: 11px; font-weight: 700;"
-            )
+            port_badge.setProperty("bannerTone", "success")
             brand_title_row.addWidget(port_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         brand_title_row.addStretch(1)
         brand_text_col.addLayout(brand_title_row)
@@ -451,160 +542,177 @@ class MainWindow(QMainWindow):
         brand_box.addLayout(brand_text_col)
         nav_bar.addLayout(brand_box)
 
-        nav_bar.addStretch(1)
+        self.nav_action_bar = _ResponsiveActionBar(header_card)
 
-        # Group 1: Network Views, Tools & Data (Topology · Tools · History · Export)
         self.topo_btn = QPushButton("Topology")
-        self.topo_btn.setToolTip("Open interactive visual LAN topology map (Gateway -> Switches/APs & Shadow Routers -> Clients)")
+        self.topo_btn.setAccessibleName("Open Network Topology Map")
+        self.topo_btn.setToolTip("Open interactive visual LAN topology map (Ctrl+T)")
         self.topo_btn.clicked.connect(self._on_open_topology)
-        _style_top_btn(self.topo_btn, min_w=94)
-        nav_bar.addWidget(self.topo_btn)
+        _style_top_btn(self.topo_btn)
+        self.nav_action_bar.add_button(self.topo_btn, "Topology")
 
         self.tools_btn = QToolButton()
         self.tools_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.tools_btn.setText("Tools ▾")
+        self.tools_btn.setAccessibleName("Open Network Tools Menu")
         self.tools_btn.setToolTip("IPAM Grid, Switch Front-Panel, Wi-Fi Analyzer & Heatmap, Enterprise Monitor, Toolbox & Spy Check")
         self.tools_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        _style_top_btn(self.tools_btn, min_w=94)
+        _style_top_btn(self.tools_btn)
         tools_menu = QMenu(self.tools_btn)
-        tools_menu.addAction("Visual /24 IPAM Utilization Grid...", self._on_open_ipam)
+        sec_map = tools_menu.addAction("Mapping & Inventory")
+        sec_map.setEnabled(False)
+        tools_menu.addAction("Visual /24 IPAM Utilization Grid...\tCtrl+I", self._on_open_ipam)
+        tools_menu.addAction("Interactive Network Topology Map...\tCtrl+T", self._on_open_topology)
         tools_menu.addAction("Visual Switch Front-Panel (SNMPv2c/v3 & PoE)...", lambda: self._on_open_switch_panel(""))
-        tools_menu.addAction("Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer...", self._on_open_wifi_analyzer)
-        tools_menu.addAction("2D Wi-Fi Floorplan Signal Heatmap Painter...", self._on_open_wifi_heatmap)
-        tools_menu.addAction("Enterprise Monitor (Proxmox / MQTT / KEV / Quarantine / Syslog / NetFlow)...", self._on_open_enterprise_monitor)
+        tools_menu.addSeparator()
+        sec_mon = tools_menu.addAction("Monitoring & History")
+        sec_mon.setEnabled(False)
         tools_menu.addAction("Network Event Timeline & Uptime History...", self._on_open_timeline)
         self.passive_sensor_action = tools_menu.addAction("Start Real-Time Passive Traffic Sensor (Zero-Packet)")
         self.passive_sensor_action.triggered.connect(self._on_toggle_passive_sensor)
         tools_menu.addSeparator()
+        sec_diag = tools_menu.addAction("Diagnostics & Wireless")
+        sec_diag.setEnabled(False)
         tools_menu.addAction("Sysadmin Diagnostic Toolbox (DNS / Trace / WHOIS / Subnet / Jitter / Speed)...", self._on_open_toolbox)
-        tools_menu.addAction("Travel / Hidden Camera & BLE Tracker Check...", self._on_open_spy_check)
-        tools_menu.addAction("Interactive Network Topology Map...", self._on_open_topology)
+        tools_menu.addAction("Wi-Fi 2.4 / 5 / 6 GHz Channel & Evil-Twin Analyzer...", self._on_open_wifi_analyzer)
+        tools_menu.addAction("2D Wi-Fi Floorplan Signal Heatmap Painter...", self._on_open_wifi_heatmap)
         tools_menu.addSeparator()
+        sec_sec = tools_menu.addAction("Security & Enterprise")
+        sec_sec.setEnabled(False)
+        tools_menu.addAction("Travel / Hidden Camera & BLE Tracker Check...", self._on_open_spy_check)
+        tools_menu.addAction("Enterprise Monitor (Proxmox / MQTT / KEV / Quarantine / Syslog / NetFlow)...", self._on_open_enterprise_monitor)
         tools_menu.addAction("Import Target IPs from File (.txt / .csv)...", self._on_import_ip_list)
-        tools_menu.addAction("User Manual & Setup Guides...", self._on_open_manual)
         self.tools_btn.setMenu(tools_menu)
-        nav_bar.addWidget(self.tools_btn)
+        self.nav_action_bar.add_button(self.tools_btn, "Tools")
 
         self.history_btn = QPushButton("History")
+        self.history_btn.setAccessibleName("Open Scan History and Baselines")
         self.history_btn.setToolTip("Browse saved scan snapshots and compare network changes over time")
         self.history_btn.clicked.connect(self._on_open_history)
-        _style_top_btn(self.history_btn, min_w=94)
-        nav_bar.addWidget(self.history_btn)
+        _style_top_btn(self.history_btn)
+        self.nav_action_bar.add_button(self.history_btn, "History")
 
         self.export_btn = QToolButton()
         self.export_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.export_btn.setText("Export ▾")
-        self.export_btn.setToolTip("Export scan results as Executive HTML/PDF, Markdown, CSV, or JSON")
+        self.export_btn.setAccessibleName("Export Scan Results Menu")
+        self.export_btn.setToolTip("Export scan results as Executive HTML/PDF, Markdown, CSV, or JSON (Ctrl+Shift+E)")
         self.export_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        _style_top_btn(self.export_btn, min_w=94)
-        exp_menu = QMenu(self.export_btn)
-        exp_menu.addAction("Export Executive HTML / PDF Audit Report (.html)", lambda: self._on_export("html"))
-        exp_menu.addSeparator()
-        exp_menu.addAction("Export Markdown Report (.md)", lambda: self._on_export("md"))
-        exp_menu.addAction("Export CSV Spreadsheet (.csv)", lambda: self._on_export("csv"))
-        exp_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
-        self.export_btn.setMenu(exp_menu)
-        nav_bar.addWidget(self.export_btn)
+        _style_top_btn(self.export_btn)
+        self._export_menu = QMenu(self.export_btn)
+        self._export_menu.addAction("Export Executive HTML / PDF Audit Report (.html)", lambda: self._on_export("html"))
+        self._export_menu.addSeparator()
+        self._export_menu.addAction("Export Markdown Report (.md)", lambda: self._on_export("md"))
+        self._export_menu.addAction("Export CSV Spreadsheet (.csv)", lambda: self._on_export("csv"))
+        self._export_menu.addAction("Export Full JSON (.json)", lambda: self._on_export("json"))
+        self.export_btn.setMenu(self._export_menu)
+        self.nav_action_bar.add_button(self.export_btn, "Export")
 
-        nav_bar.addSpacing(2)
-        nav_bar.addWidget(_make_vdiv())
-        nav_bar.addSpacing(2)
-
-        # Group 2: Appearance (Colors · Theme)
         self.colors_btn = QPushButton("Colors")
+        self.colors_btn.setAccessibleName("Customize Category and Risk Colors")
         self.colors_btn.setToolTip("Customize colors for device categories, discovery protocols, risk levels, and diff badges")
         self.colors_btn.clicked.connect(self._on_open_colors)
-        _style_top_btn(self.colors_btn, min_w=94)
-        nav_bar.addWidget(self.colors_btn)
+        _style_top_btn(self.colors_btn)
+        self.nav_action_bar.add_button(self.colors_btn, "Colors")
 
-        self.theme_btn = QPushButton("")
-        self.theme_btn.setFixedSize(CTRL_H, CTRL_H)
+        self.theme_btn = QPushButton("Theme")
         self.theme_btn.setIconSize(QSize(16, 16))
+        self.theme_btn.setAccessibleName("Switch Color Theme")
         self.theme_btn.setToolTip("Switch LANsCAN Theme: Dark (Signature) / Light / System")
         self.theme_btn.clicked.connect(self._on_cycle_theme)
-        nav_bar.addWidget(self.theme_btn)
+        self.nav_action_bar.add_button(self.theme_btn, "Switch Theme")
 
-        nav_bar.addSpacing(2)
-        nav_bar.addWidget(_make_vdiv())
-        nav_bar.addSpacing(2)
+        self.help_btn = QToolButton()
+        self.help_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.help_btn.setText("Help ▾")
+        self.help_btn.setAccessibleName("Help, Manual, Updates, About, and Support Menu")
+        self.help_btn.setToolTip("User Manual (F1), Check for Updates, About LANsCAN, and Support")
+        self.help_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        _style_top_btn(self.help_btn)
+        help_menu = QMenu(self.help_btn)
+        help_key = QKeySequence(QKeySequence.StandardKey.HelpContents).toString(QKeySequence.SequenceFormat.NativeText)
+        help_menu.addAction(f"User Manual & Setup Guides...\t{help_key}" if help_key else "User Manual & Setup Guides...", self._on_open_manual)
+        self.update_action = help_menu.addAction("Check for Updates...", lambda: self._start_update_check(manual=True))
+        help_menu.addSeparator()
+        help_menu.addAction(f"About {__app_name__} v{__version__}...", self._on_about)
+        help_menu.addAction(get_action_icon("heart", "#ec4899", 14), "Support LANsCAN (GitHub Sponsors)...", self._on_support)
+        self.help_btn.setMenu(help_menu)
+        self.nav_action_bar.add_button(self.help_btn, "Help")
 
-        # Group 3: Help, Updates & App Info (Manual · Updates · About · Support)
-        self.manual_btn = QPushButton("Manual")
-        self.manual_btn.setToolTip("Open offline LANsCAN User Manual & Setup Guides")
-        self.manual_btn.clicked.connect(self._on_open_manual)
-        _style_top_btn(self.manual_btn, min_w=94)
-        nav_bar.addWidget(self.manual_btn)
-
-        self.update_btn = QPushButton("Updates")
-        self.update_btn.setToolTip("Check GitHub Releases for a newer version of LANsCAN")
-        self.update_btn.clicked.connect(lambda: self._start_update_check(manual=True))
-        _style_top_btn(self.update_btn, min_w=94)
-        nav_bar.addWidget(self.update_btn)
-
-        self.about_btn = QPushButton("About")
-        self.about_btn.setToolTip(f"About {__app_name__} v{__version__}, License & Legal Notices")
-        self.about_btn.clicked.connect(self._on_about)
-        _style_top_btn(self.about_btn, min_w=94)
-        nav_bar.addWidget(self.about_btn)
-
-        self.support_btn = QPushButton("Support")
-        self.support_btn.setObjectName("supportBtn")
-        self.support_btn.setIcon(get_action_icon("heart", "#ec4899", 14))
-        self.support_btn.setToolTip("Support LANsCAN development via GitHub Sponsors (100% optional — all features are always free)")
-        self.support_btn.clicked.connect(self._on_support)
-        _style_top_btn(self.support_btn, min_w=94)
-        nav_bar.addWidget(self.support_btn)
-
+        nav_bar.addWidget(self.nav_action_bar, 1)
         header_lay.addLayout(nav_bar)
 
         row_div = QFrame()
         row_div.setObjectName("topRowDivider")
         header_lay.addWidget(row_div)
 
-        # ---- Header Row 2: Scan Controls (Interface · Target · Profiles · Mode · Root · Scan · Watch) ----
-        scan_bar = QHBoxLayout()
-        scan_bar.setContentsMargins(0, 0, 0, 0)
-        scan_bar.setSpacing(6)
+        # ---- Header Row 2: Adaptive Scan Controls (splits cleanly into 2 sub-rows on narrow/large-font screens) ----
+        self._scan_grid = QGridLayout()
+        self._scan_grid.setContentsMargins(0, 0, 0, 0)
+        self._scan_grid.setHorizontalSpacing(8)
+        self._scan_grid.setVerticalSpacing(6)
+
+        self._scan_scope_group = QWidget()
+        self._scan_scope_group.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._scan_scope_group.setMinimumWidth(280)
+        scope_lay = QHBoxLayout(self._scan_scope_group)
+        scope_lay.setContentsMargins(0, 0, 0, 0)
+        scope_lay.setSpacing(6)
 
         lbl_iface = QLabel("Interface")
         lbl_iface.setObjectName("topFieldLabel")
-        scan_bar.addWidget(lbl_iface)
+        scope_lay.addWidget(lbl_iface)
 
         self.iface_combo = QComboBox()
-        self.iface_combo.setMinimumWidth(190)
-        self.iface_combo.setFixedHeight(CTRL_H)
+        self.iface_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.iface_combo.setMinimumContentsLength(12)
+        self.iface_combo.setMinimumWidth(110)
+        self.iface_combo.setAccessibleName("Network Interface")
+        lbl_iface.setBuddy(self.iface_combo)
         self.iface_combo.currentIndexChanged.connect(self._on_iface_changed)
-        scan_bar.addWidget(self.iface_combo)
+        scope_lay.addWidget(self.iface_combo)
 
         lbl_target = QLabel("Target")
         lbl_target.setObjectName("topFieldLabel")
-        scan_bar.addWidget(lbl_target)
+        scope_lay.addWidget(lbl_target)
 
         self.target_edit = QLineEdit()
-        self.target_edit.setPlaceholderText("192.168.1.1-192.168.1.254 or 192.168.1.0/24 (supports up to /16)")
-        self.target_edit.setMinimumWidth(220)
-        self.target_edit.setFixedHeight(CTRL_H)
+        self.target_edit.setPlaceholderText("192.168.1.1-192.168.1.254 or 192.168.1.0/24")
+        self.target_edit.setMinimumWidth(130)
+        self.target_edit.setAccessibleName("Scan Target IP Range or CIDR")
+        lbl_target.setBuddy(self.target_edit)
         self.target_edit.returnPressed.connect(self._on_scan_clicked)
         self.target_edit.textChanged.connect(self._update_large_subnet_banner)
-        scan_bar.addWidget(self.target_edit, 1)
+        scope_lay.addWidget(self.target_edit, 1)
 
         self.profiles_btn = QToolButton()
         self.profiles_btn.setText("Profiles ▾")
+        self.profiles_btn.setAccessibleName("Saved Subnet Profiles")
         self.profiles_btn.setToolTip("Save or switch between Subnet / VLAN scan profiles")
         self.profiles_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        _style_top_btn(self.profiles_btn, min_w=86)
+        _style_top_btn(self.profiles_btn)
         self._profiles_menu = QMenu(self.profiles_btn)
         self.profiles_btn.setMenu(self._profiles_menu)
         self._rebuild_profiles_menu()
-        scan_bar.addWidget(self.profiles_btn)
+        scope_lay.addWidget(self.profiles_btn)
+
+        self._scan_action_group = QWidget()
+        self._scan_action_group.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._scan_action_group.setMinimumWidth(280)
+        act_lay = QHBoxLayout(self._scan_action_group)
+        act_lay.setContentsMargins(0, 0, 0, 0)
+        act_lay.setSpacing(6)
 
         lbl_mode = QLabel("Mode")
         lbl_mode.setObjectName("topFieldLabel")
-        scan_bar.addWidget(lbl_mode)
+        act_lay.addWidget(lbl_mode)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.setFixedHeight(CTRL_H)
-        self.mode_combo.setMinimumWidth(220)
+        self.mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mode_combo.setMinimumContentsLength(14)
+        self.mode_combo.setMinimumWidth(130)
+        self.mode_combo.setAccessibleName("Scan Mode")
+        lbl_mode.setBuddy(self.mode_combo)
         self.mode_combo.addItem("Full Smart Scan", "full")
         self.mode_combo.addItem("Quick Discovery (Fast)", "quick")
         self.mode_combo.addItem("OT-Safe (Low-Impact / Fragile PLCs & IoT)", "ot_safe")
@@ -616,53 +724,47 @@ class MainWindow(QMainWindow):
         if mi >= 0:
             self.mode_combo.setCurrentIndex(mi)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        scan_bar.addWidget(self.mode_combo)
+        act_lay.addWidget(self.mode_combo, 1)
 
         self.priv_chk = QCheckBox("Root (pkexec)")
-        self.priv_chk.setFixedHeight(CTRL_H)
-        self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP")
+        self.priv_chk.setToolTip("Use pkexec elevation once for Layer-2 ARP, TCP SYN, OS fingerprinting, UDP, Rogue DHCP & LLDP/CDP (disabled in OT-Safe mode)")
         self.priv_chk.setChecked(saved_mode == "aggressive")
         self.priv_chk.setEnabled(saved_mode != "ot_safe")
         if sys.platform == "win32":
             self.priv_chk.setVisible(False)
-        scan_bar.addWidget(self.priv_chk)
-
-        scan_bar.addSpacing(2)
+        act_lay.addWidget(self.priv_chk)
 
         self.scan_btn = QPushButton("Scan Network")
+        self.scan_btn.setProperty("btnVariant", "primary")
+        self.scan_btn.setAccessibleName("Start or Stop Network Scan")
         self.scan_btn.setIcon(get_action_icon("radar", "#ffffff", 15))
-        _style_top_btn(self.scan_btn, min_w=132)
-        self.scan_btn.setStyleSheet(
-            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
-            "border: 1px solid #3b82f6; border-radius: 7px; padding: 0px 14px; }"
-            "QPushButton:hover { background-color: #1d4ed8; border-color: #38bdf8; }"
-        )
+        _style_top_btn(self.scan_btn)
         self.scan_btn.clicked.connect(self._on_scan_clicked)
-        scan_bar.addWidget(self.scan_btn)
+        act_lay.addWidget(self.scan_btn)
 
         self.watch_btn = QToolButton()
         self.watch_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.watch_btn.setText("Watch: Off ▾")
+        self.watch_btn.setAccessibleName("Watch Mode Schedule and Alerts")
         self.watch_btn.setToolTip("Auto-rescan on a schedule and send desktop notifications when new or changed devices appear")
         self.watch_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        _style_top_btn(self.watch_btn, min_w=114)
+        _style_top_btn(self.watch_btn)
         watch_menu = QMenu(self.watch_btn)
         for mins, lbl in ((0, "Off"), (2, "Every 2 min"), (5, "Every 5 min"), (15, "Every 15 min"), (30, "Every 30 min")):
             watch_menu.addAction(lbl, lambda _=False, m=mins: self._set_watch_interval(m))
         watch_menu.addSeparator()
         watch_menu.addAction("Configure Webhook Alerts (Discord / Slack / ntfy)...", self._on_configure_webhook)
         self.watch_btn.setMenu(watch_menu)
-        scan_bar.addWidget(self.watch_btn)
+        act_lay.addWidget(self.watch_btn)
 
-        header_lay.addLayout(scan_bar)
+        self._scan_stacked: bool | None = None
+        self._relayout_scan_bar()
+        header_lay.addLayout(self._scan_grid)
         root.addWidget(header_card)
 
         # ---- Update Available Notification Banner (hidden until a newer GitHub Release is found) ----
         self.update_banner = QFrame()
-        self.update_banner.setFrameShape(QFrame.Shape.StyledPanel)
-        self.update_banner.setStyleSheet(
-            "QFrame { border-left: 5px solid #2563eb; background-color: rgba(37, 99, 235, 28); border-radius: 6px; }"
-        )
+        self.update_banner.setProperty("bannerTone", "info")
         self.update_banner.setVisible(False)
         ub_lay = QHBoxLayout(self.update_banner)
         ub_lay.setContentsMargins(10, 5, 10, 5)
@@ -671,9 +773,7 @@ class MainWindow(QMainWindow):
         self.update_banner_lbl.setWordWrap(True)
         ub_lay.addWidget(self.update_banner_lbl, 1)
         ub_details_btn = QPushButton("View & Download")
-        ub_details_btn.setStyleSheet(
-            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; border-radius: 5px; padding: 3px 10px; }"
-        )
+        ub_details_btn.setProperty("btnVariant", "primary")
         ub_details_btn.clicked.connect(self._show_update_dialog)
         ub_dismiss_btn = QPushButton("Dismiss")
         ub_dismiss_btn.clicked.connect(lambda: self.update_banner.setVisible(False))
@@ -683,10 +783,7 @@ class MainWindow(QMainWindow):
 
         # ---- Large Subnet Helper Banner (shown automatically for >1,024 hosts, e.g. /16 255.255.0.0) ----
         self.large_subnet_banner = QFrame()
-        self.large_subnet_banner.setFrameShape(QFrame.Shape.StyledPanel)
-        self.large_subnet_banner.setStyleSheet(
-            "QFrame { border-left: 5px solid #f59e0b; background-color: rgba(245, 158, 11, 24); border-radius: 6px; }"
-        )
+        self.large_subnet_banner.setProperty("bannerTone", "warn")
         self.large_subnet_banner.setVisible(False)
         ls_lay = QHBoxLayout(self.large_subnet_banner)
         ls_lay.setContentsMargins(10, 5, 10, 5)
@@ -707,10 +804,12 @@ class MainWindow(QMainWindow):
         pf_lay.setSpacing(10)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
-        self.progress_bar.setFixedWidth(220)
-        self.progress_bar.setFixedHeight(16)
+        self.progress_bar.setMinimumWidth(180)
+        self.progress_bar.setMaximumWidth(260)
         self.progress_label = QLabel("")
+        self.progress_label.setWordWrap(True)
         self.host_task_cancel_btn = QPushButton("Stop Task")
+        self.host_task_cancel_btn.setProperty("btnVariant", "danger")
         self.host_task_cancel_btn.setVisible(False)
         self.host_task_cancel_btn.clicked.connect(self._cancel_host_task)
         pf_lay.addWidget(self.progress_bar)
@@ -727,21 +826,31 @@ class MainWindow(QMainWindow):
         ht_lay.setContentsMargins(4, 6, 4, 4)
         ht_lay.setSpacing(7)
 
-        # Category Filter Chips (smart wrapping flow layout for 16 built-in + custom categories)
+        # Category Filter Chips (smart wrapping flow layout for 19 built-in + custom categories)
         self.chips_container = QWidget()
         self.chips_flow = FlowLayout(self.chips_container, margin=0, spacing=5)
         ht_lay.addWidget(self.chips_container)
         self._rebuild_category_chips()
 
-        # Search + Smart Quick Toggles
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(10)
+        # Search + Wrapping Quick Toggles + Reset Filters
+        search_bar = QHBoxLayout()
+        search_bar.setSpacing(8)
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Filter by IP, hostname, label, vendor, MAC, OS, port, service, security finding, or notes...")
+        self.search_edit.setPlaceholderText("Filter by IP, hostname, label, vendor, MAC, OS, port, service, security finding, or notes... (Ctrl+F)")
+        self.search_edit.setAccessibleName("Filter Hosts")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._on_filter_changed)
-        filter_row.addWidget(self.search_edit, 1)
+        search_bar.addWidget(self.search_edit, 1)
 
+        self.reset_filters_btn = QPushButton("Reset Filters")
+        self.reset_filters_btn.setProperty("btnVariant", "subtle")
+        self.reset_filters_btn.setVisible(False)
+        self.reset_filters_btn.clicked.connect(self._on_reset_filters)
+        search_bar.addWidget(self.reset_filters_btn)
+        ht_lay.addLayout(search_bar)
+
+        toggles_wrap = QWidget()
+        toggles_flow = FlowLayout(toggles_wrap, margin=0, spacing=8)
         self.chk_web = QCheckBox("Web UI")
         self.chk_web.toggled.connect(self._on_filter_changed)
         self.chk_ssh = QCheckBox("SSH")
@@ -757,12 +866,12 @@ class MainWindow(QMainWindow):
         self.chk_offline.toggled.connect(self._on_offline_toggled)
 
         for chk in (self.chk_web, self.chk_ssh, self.chk_risks, self.chk_dns_warn, self.chk_changes, self.chk_offline):
-            filter_row.addWidget(chk)
-        ht_lay.addLayout(filter_row)
+            toggles_flow.addWidget(chk)
+        ht_lay.addWidget(toggles_wrap)
 
         # Network Memory & Change Monitor Banner
         self.change_banner = QFrame()
-        self.change_banner.setFrameShape(QFrame.Shape.StyledPanel)
+        self.change_banner.setProperty("bannerTone", "info")
         self.change_banner.setVisible(False)
         cb_lay = QHBoxLayout(self.change_banner)
         cb_lay.setContentsMargins(10, 5, 10, 5)
@@ -779,6 +888,22 @@ class MainWindow(QMainWindow):
         cb_lay.addWidget(self.btn_filter_changes)
         cb_lay.addWidget(self.btn_accept_baseline)
         ht_lay.addWidget(self.change_banner)
+
+        # Empty-scan / zero-filter-match guidance banner
+        self.table_empty_banner = QFrame()
+        self.table_empty_banner.setProperty("bannerTone", "info")
+        self.table_empty_banner.setVisible(False)
+        eb_lay = QHBoxLayout(self.table_empty_banner)
+        eb_lay.setContentsMargins(10, 6, 10, 6)
+        eb_lay.setSpacing(8)
+        self.table_empty_lbl = QLabel("")
+        self.table_empty_lbl.setWordWrap(True)
+        eb_lay.addWidget(self.table_empty_lbl, 1)
+        self.table_empty_reset_btn = QPushButton("Reset Filters")
+        self.table_empty_reset_btn.setVisible(False)
+        self.table_empty_reset_btn.clicked.connect(self._on_reset_filters)
+        eb_lay.addWidget(self.table_empty_reset_btn)
+        ht_lay.addWidget(self.table_empty_banner)
 
         # Main Splitter
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -797,11 +922,14 @@ class MainWindow(QMainWindow):
 
         self.table = QTableView()
         self.table.setModel(self.proxy_model)
-        # Compact, high-readability table typography with ZERO horizontal scrollbar
-        tbl_font = QFont(self.table.font())
-        tbl_font.setPointSize(max(8, tbl_font.pointSize() - 1))
+        self.table.setAccessibleName("Discovered Network Hosts Table")
+        self.table.setAccessibleDescription("List of discovered LAN hosts with IP, name, category, latency, open ports, security risk, and baseline status.")
+        # Scalable desktop typography honoring OS DPI and font preferences
+        tbl_font = QFont(self.font())
+        if tbl_font.pointSize() > 0:
+            tbl_font.setPointSize(max(9, tbl_font.pointSize()))
         self.table.setFont(tbl_font)
-        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.setSortingEnabled(True)
@@ -811,7 +939,8 @@ class MainWindow(QMainWindow):
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(27)
+        row_h = max(30, QFontMetrics(tbl_font).height() + 12)
+        self.table.verticalHeader().setDefaultSectionSize(row_h)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         self.table.doubleClicked.connect(self._on_table_double_click)
@@ -842,40 +971,35 @@ class MainWindow(QMainWindow):
         hdr.setStretchLastSection(False)
         hdr.setSectionsMovable(False)
 
-        # Compute exact DPI/font-aware fixed widths for fixed columns:
-        # 0: IP (888.888.888.888), 2: Category (largest pill), 3: RTT (888.88ms),
-        # 5: Risk (CRITICAL, 2nd to last), 6: Status (CHANGED/OFFLINE, always last)
-        mono_bold = QFont("Monospace", tbl_font.pointSize())
+        # Compute DPI/font-aware column widths for fixed columns
+        mono_bold = QFont("Monospace")
+        if tbl_font.pointSize() > 0:
+            mono_bold.setPointSize(tbl_font.pointSize())
         mono_bold.setStyleHint(QFont.StyleHint.TypeWriter)
         mono_bold.setBold(True)
-        cat_font = QFont(tbl_font)
-        cat_font.setPointSize(max(7, tbl_font.pointSize() - 1))
-        cat_font.setBold(True)
         badge_font = QFont(tbl_font)
-        badge_font.setPointSize(max(7, tbl_font.pointSize() - 1))
+        if badge_font.pointSize() > 0:
+            badge_font.setPointSize(max(9, badge_font.pointSize() - 1))
         badge_font.setBold(True)
 
         hdr_fm = QFontMetrics(hdr.font())
-        ip_w = max(QFontMetrics(mono_bold).horizontalAdvance("888.888.888.888") + 24, hdr_fm.horizontalAdvance("IP Address") + 24)
+        ip_w = max(QFontMetrics(mono_bold).horizontalAdvance("888.888.888.888") + 30, hdr_fm.horizontalAdvance("IP Address") + 26)
         cat_w = max(
-            QFontMetrics(cat_font).horizontalAdvance(lbl) + 48
+            QFontMetrics(badge_font).horizontalAdvance(lbl) + 46
             for lbl in ("Network", "Servers & VMs", "Storage & NAS", "Smart Home", "IoT & Printers", "Workstations")
         )
-        rtt_w = max(QFontMetrics(tbl_font).horizontalAdvance("888.88ms") + 16, hdr_fm.horizontalAdvance("RTT") + 20)
-        risk_w = max(QFontMetrics(badge_font).horizontalAdvance("CRITICAL") + 22, hdr_fm.horizontalAdvance("Risk") + 20)
+        rtt_w = max(QFontMetrics(tbl_font).horizontalAdvance("888.88ms") + 18, hdr_fm.horizontalAdvance("RTT") + 22)
+        risk_w = max(QFontMetrics(badge_font).horizontalAdvance("✓ CLEAN") + 24, QFontMetrics(badge_font).horizontalAdvance("✖ CRIT") + 24, hdr_fm.horizontalAdvance("Risk") + 22)
         status_w = max(
-            QFontMetrics(badge_font).horizontalAdvance("CHANGED") + 22,
-            QFontMetrics(badge_font).horizontalAdvance("OFFLINE") + 22,
-            hdr_fm.horizontalAdvance("Status") + 20,
+            QFontMetrics(badge_font).horizontalAdvance("○ OFFLINE") + 24,
+            QFontMetrics(badge_font).horizontalAdvance("● Online") + 24,
+            hdr_fm.horizontalAdvance("Status") + 22,
         )
 
         for col, width in ((0, ip_w), (2, cat_w), (3, rtt_w), (5, risk_w), (6, status_w)):
-            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(col, width)
 
-        # Responsive expand-to-fit columns that never overflow viewport width:
-        # 1: Name / Label (smart width up to 34% of remaining space)
-        # 4: Ports & Services (Stretch fills all remaining space seamlessly)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self._fixed_cols_sum = ip_w + cat_w + rtt_w + risk_w + status_w
@@ -888,7 +1012,7 @@ class MainWindow(QMainWindow):
             get_all_categories_fn=self.storage.get_all_categories,
             get_category_label_fn=self.storage.get_category_label,
         )
-        self.detail_panel.setMinimumWidth(340)
+        self.detail_panel.setMinimumWidth(300)
         self.detail_panel.open_url_requested.connect(self._open_url)
         self.detail_panel.ssh_requested.connect(self._launch_ssh)
         self.detail_panel.ssh_inspect_requested.connect(self._on_ssh_inspect_host)
@@ -913,7 +1037,7 @@ class MainWindow(QMainWindow):
         self.detail_panel.finding_suppressed_changed.connect(self._on_finding_suppressed_changed)
         splitter.addWidget(self.detail_panel)
 
-        splitter.setSizes([1080, 380])
+        splitter.setSizes([960, 420])
         splitter.splitterMoved.connect(lambda *_: self._fit_ports_column())
         ht_lay.addWidget(splitter, 1)
 
@@ -1066,6 +1190,67 @@ class MainWindow(QMainWindow):
         if r24:
             self.target_edit.setText(r24)
 
+    def _install_shortcuts(self) -> None:
+        """Install conflict-free, platform-native desktop shortcuts (never starting/stopping scans accidentally)."""
+        self._shortcuts: list[QShortcut] = []
+
+        def _bind(seq, slot) -> None:
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(slot)
+            self._shortcuts.append(sc)
+
+        _bind(QKeySequence.StandardKey.Find, self._focus_search_filter)
+        _bind("Ctrl+L", self._focus_target_input)
+        _bind("Ctrl+1", lambda: self.main_tabs.setCurrentIndex(0))
+        _bind("Ctrl+2", lambda: self.main_tabs.setCurrentIndex(1))
+        _bind("Ctrl+T", self._on_open_topology)
+        _bind("Ctrl+I", self._on_open_ipam)
+        _bind("Ctrl+Shift+E", self._open_export_menu)
+        _bind(QKeySequence.StandardKey.HelpContents, self._on_open_manual)
+
+    def _focus_search_filter(self) -> None:
+        self.main_tabs.setCurrentIndex(0)
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
+
+    def _focus_target_input(self) -> None:
+        self.target_edit.setFocus()
+        self.target_edit.selectAll()
+
+    def _open_export_menu(self) -> None:
+        if self.export_btn.isVisible():
+            self.export_btn.showMenu()
+        elif self.nav_action_bar.more_btn.isVisible():
+            self._export_menu.exec(self.nav_action_bar.more_btn.mapToGlobal(self.nav_action_bar.more_btn.rect().bottomLeft()))
+        else:
+            self._export_menu.exec(self.mapToGlobal(self.rect().topRight()))
+
+    def _relayout_scan_bar(self) -> None:
+        """Place Scan Scope & Scan Action groups side-by-side when wide, or stacked on narrow/large-font windows."""
+        need = self._scan_scope_group.sizeHint().width() + self._scan_action_group.sizeHint().width() + 40
+        avail = max(self.width(), 0)
+        stack = avail > 0 and avail < max(1080, need)
+        if stack == self._scan_stacked:
+            return
+        self._scan_stacked = stack
+        self._scan_grid.removeWidget(self._scan_scope_group)
+        self._scan_grid.removeWidget(self._scan_action_group)
+        if stack:
+            self._scan_grid.addWidget(self._scan_scope_group, 0, 0)
+            self._scan_grid.addWidget(self._scan_action_group, 1, 0)
+            self._scan_grid.setColumnStretch(0, 1)
+            self._scan_grid.setColumnStretch(1, 0)
+        else:
+            self._scan_grid.addWidget(self._scan_scope_group, 0, 0)
+            self._scan_grid.addWidget(self._scan_action_group, 0, 1)
+            self._scan_grid.setColumnStretch(0, 3)
+            self._scan_grid.setColumnStretch(1, 2)
+
+    def _on_system_color_scheme_changed(self) -> None:
+        if str(self.storage.settings.get("ui_theme") or "dark").strip().lower() == "system":
+            self._apply_ui_theme()
+
     def _refresh_all_views(self) -> None:
         self._refresh_category_chips()
         self._fit_ports_column()
@@ -1075,14 +1260,14 @@ class MainWindow(QMainWindow):
         self.main_tabs.setTabText(0, f"Hosts ({online_cnt})")
         self.main_tabs.setTabText(1, f"Health && Security ({risk_cnt} alerts)" if risk_cnt else "Health && Security")
         self._update_change_banner()
+        self._update_empty_state_banner()
 
     def _fit_ports_column(self) -> None:
-        """Fit Name/Label to its content while guaranteeing zero horizontal overflow."""
+        """Fit Name/Label to its content while leaving comfortable room for Ports & Services."""
         vw = self.table.viewport().width()
         if vw <= 0:
             return
         remaining = max(240, vw - self._fixed_cols_sum)
-        # Let Name/Label expand to fit up to 42% of remaining width (min 140px), leaving 58%+ for Ports & Services (Stretch)
         content_name_w = self.table.sizeHintForColumn(1) + 18
         max_name_w = max(160, int(remaining * 0.42))
         name_w = max(140, min(content_name_w, max_name_w))
@@ -1090,6 +1275,10 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if hasattr(self, "nav_action_bar"):
+            self.nav_action_bar.update_overflow()
+        if hasattr(self, "_scan_grid"):
+            self._relayout_scan_bar()
         self._fit_ports_column()
 
     # ------------------------------------------------------------------
@@ -1144,11 +1333,9 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(2)
         self.progress_label.setText("Starting network scan...")
         self.scan_btn.setText("Stop Scan")
-        self.scan_btn.setStyleSheet(
-            "QPushButton { background-color: #dc2626; color: #ffffff; font-weight: 700; "
-            "border: 1px solid #ef4444; border-radius: 7px; padding: 0px 14px; }"
-            "QPushButton:hover { background-color: #b91c1c; border-color: #f87171; }"
-        )
+        self.scan_btn.setProperty("btnVariant", "danger")
+        self.scan_btn.style().unpolish(self.scan_btn)
+        self.scan_btn.style().polish(self.scan_btn)
 
         self._scan_worker = FullScanWorker(cfg, self)
         self._scan_worker.progress.connect(self._on_scan_progress)
@@ -1167,11 +1354,9 @@ class MainWindow(QMainWindow):
     def _reset_scan_button(self) -> None:
         self._set_scan_inputs_enabled(True)
         self.scan_btn.setText("Scan Network")
-        self.scan_btn.setStyleSheet(
-            "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
-            "border: 1px solid #3b82f6; border-radius: 7px; padding: 0px 14px; }"
-            "QPushButton:hover { background-color: #1d4ed8; border-color: #38bdf8; }"
-        )
+        self.scan_btn.setProperty("btnVariant", "primary")
+        self.scan_btn.style().unpolish(self.scan_btn)
+        self.scan_btn.style().polish(self.scan_btn)
 
     def _on_scan_progress(self, pct: int, msg: str) -> None:
         self.progress_bar.setValue(pct)
@@ -1351,23 +1536,24 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _apply_ui_theme(self) -> None:
         mode = str(self.storage.settings.get("ui_theme") or "dark").strip().lower()
+        resolved = set_active_theme_mode(mode)
+        tokens = get_theme_tokens(resolved)
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(get_theme_stylesheet(mode))
-        ico_col = "#2563eb" if mode == "light" else "#38bdf8"
+        ico_col = tokens.accent
+        is_light = resolved == "light"
         if hasattr(self, "brand_emblem"):
-            self.brand_emblem.setPixmap(get_brand_logo_pixmap(44, light=(mode == "light")))
+            self.brand_emblem.setPixmap(get_brand_logo_pixmap(40, light=is_light))
         if hasattr(self, "brand_title"):
-            self.brand_title.setText(f"LAN<span style='color:{ico_col};'>sCAN</span>")
+            self.brand_title.setText(f"LAN<span style='color:{tokens.accent};'>sCAN</span>")
         for attr, icon_name in (
             ("topo_btn", "topology"),
             ("tools_btn", "tools"),
             ("history_btn", "history"),
             ("export_btn", "export"),
             ("colors_btn", "palette"),
-            ("manual_btn", "manual"),
-            ("update_btn", "update"),
-            ("about_btn", "shield"),
+            ("help_btn", "manual"),
             ("watch_btn", "watch"),
         ):
             btn = getattr(self, attr, None)
@@ -1375,14 +1561,40 @@ class MainWindow(QMainWindow):
                 btn.setIcon(get_action_icon(icon_name, ico_col, 15))
         if hasattr(self, "theme_btn"):
             if mode == "dark":
-                self.theme_btn.setIcon(get_action_icon("theme_dark", "#38bdf8", 16))
+                self.theme_btn.setIcon(get_action_icon("theme_dark", tokens.accent, 16))
+                self.theme_btn.setText("Dark")
                 self.theme_btn.setToolTip("Theme: Dark (Signature) — click for Light")
             elif mode == "light":
-                self.theme_btn.setIcon(get_action_icon("theme_light", "#2563eb", 16))
+                self.theme_btn.setIcon(get_action_icon("theme_light", tokens.accent, 16))
+                self.theme_btn.setText("Light")
                 self.theme_btn.setToolTip("Theme: Light — click for System")
             else:
-                self.theme_btn.setIcon(get_action_icon("palette", ico_col, 16))
-                self.theme_btn.setToolTip("Theme: System — click for Dark (Signature)")
+                self.theme_btn.setIcon(get_action_icon("palette", tokens.accent, 16))
+                self.theme_btn.setText(f"System ({resolved.title()})")
+                self.theme_btn.setToolTip(f"Theme: System (currently {resolved.title()}) — click for Dark")
+        if hasattr(self, "main_tabs"):
+            self.main_tabs.setTabIcon(0, get_action_icon("lan", tokens.accent, 15))
+            self.main_tabs.setTabIcon(1, get_action_icon("security", tokens.accent, 15))
+        if hasattr(self, "_cat_buttons"):
+            if "all" in self._cat_buttons:
+                self._cat_buttons["all"].setIcon(get_action_icon("lan", tokens.accent, 13))
+            self._style_category_chips()
+        if hasattr(self, "watch_btn") and self._watch_interval_min > 0:
+            self.watch_btn.setStyleSheet(
+                f"QToolButton {{ background-color: {tokens.ok_bg}; color: {tokens.ok_fg}; "
+                f"border: 1px solid {tokens.ok_border}; font-weight: 700; border-radius: 7px; padding: 5px 11px; }}"
+                f"QToolButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
+            )
+        if hasattr(self, "change_banner"):
+            self._update_change_banner()
+        if hasattr(self, "table"):
+            self.table.viewport().update()
+        if hasattr(self, "detail_panel") and self.detail_panel._host is not None:
+            self.detail_panel.set_host(self.detail_panel._host)
+        if hasattr(self, "health_dashboard"):
+            self.health_dashboard.update_data(self.hosts, dns_domain=self._current_dns_domain())
+        if hasattr(self, "nav_action_bar"):
+            self.nav_action_bar.update_overflow()
 
     def _on_cycle_theme(self) -> None:
         cur = str(self.storage.settings.get("ui_theme") or "dark").strip().lower()
@@ -1426,8 +1638,9 @@ class MainWindow(QMainWindow):
             if hasattr(self, "proxy_model"):
                 self.proxy_model.category_filter = "all"
 
+        tokens = get_theme_tokens()
         all_btn = QPushButton(f"All ({len(online)})")
-        all_btn.setIcon(get_action_icon("lan", "#38bdf8", 13))
+        all_btn.setIcon(get_action_icon("lan", tokens.accent, 13))
         all_btn.setCheckable(True)
         all_btn.setChecked(active == "all")
         all_btn.clicked.connect(lambda: self._select_category("all"))
@@ -1455,7 +1668,9 @@ class MainWindow(QMainWindow):
         if hidden_empty > 0 or self._show_all_categories:
             more_btn = QPushButton("Hide Empty" if self._show_all_categories else f"+{hidden_empty} More")
             more_btn.setStyleSheet(
-                "QPushButton { border-radius: 12px; padding: 3px 9px; border: 1px dashed rgba(130,130,130,140); opacity: 0.85; }"
+                f"QPushButton {{ background-color: {tokens.surface_elevated}; color: {tokens.text_secondary}; "
+                f"border-radius: 12px; padding: 4px 10px; border: 1px dashed {tokens.border_strong}; }}"
+                f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
             )
             more_btn.clicked.connect(self._toggle_show_all_categories)
             self.chips_flow.addWidget(more_btn)
@@ -1463,7 +1678,9 @@ class MainWindow(QMainWindow):
         manage_btn = QPushButton("+ Categories")
         manage_btn.setToolTip("Create or customize device categories and colors")
         manage_btn.setStyleSheet(
-            "QPushButton { border-radius: 12px; padding: 3px 9px; border: 1px solid rgba(99,102,241,170); font-weight: 600; }"
+            f"QPushButton {{ background-color: {tokens.accent_bg}; color: {tokens.accent}; "
+            f"border-radius: 12px; padding: 4px 10px; border: 1px solid {tokens.accent_border}; font-weight: 600; }}"
+            f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
         )
         manage_btn.clicked.connect(lambda: self._on_open_colors(start_tab=1))
         self.chips_flow.addWidget(manage_btn)
@@ -1476,37 +1693,46 @@ class MainWindow(QMainWindow):
 
     def _style_category_chips(self) -> None:
         colors = self.storage.get_colors()["categories"]
+        tokens = get_theme_tokens()
         active = self.proxy_model.category_filter if hasattr(self, "proxy_model") else "all"
 
         all_btn = self._cat_buttons.get("all")
         if all_btn:
             if active == "all":
                 all_btn.setStyleSheet(
-                    "QPushButton { background-color: #3b82f6; color: #ffffff; font-weight: 700; "
-                    "border-radius: 12px; padding: 3px 11px; border: 1px solid #3b82f6; }"
+                    f"QPushButton {{ background-color: {tokens.primary}; color: {tokens.on_primary}; font-weight: 700; "
+                    f"border-radius: 12px; padding: 4px 11px; border: 1px solid {tokens.primary}; }}"
+                    f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
                 )
             else:
                 all_btn.setStyleSheet(
-                    "QPushButton { border-radius: 12px; padding: 3px 11px; border: 1px solid rgba(130,130,130,120); }"
+                    f"QPushButton {{ background-color: {tokens.surface_elevated}; color: {tokens.text_primary}; "
+                    f"border-radius: 12px; padding: 4px 11px; border: 1px solid {tokens.border}; }}"
+                    f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
                 )
 
         for key, btn in self._cat_buttons.items():
             if key == "all":
                 continue
             hex_c = colors.get(key, "#6b7280")
-            c = QColor(hex_c)
             if active == key:
                 fg = contrast_text(hex_c)
                 btn.setStyleSheet(
                     f"QPushButton {{ background-color: {hex_c}; color: {fg}; font-weight: 700; "
-                    f"border-radius: 12px; padding: 3px 11px; border: 1px solid {hex_c}; }}"
+                    f"border-radius: 12px; padding: 4px 11px; border: 1px solid {hex_c}; }}"
+                    f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
                 )
             else:
+                fill = blend_colors(hex_c, tokens.surface, 0.20 if tokens.mode == "dark" else 0.14)
+                fg = contrast_text(fill.name())
+                border = ensure_text_contrast(hex_c, tokens.surface, min_ratio=3.0)
+                hover_fill = blend_colors(hex_c, tokens.surface, 0.34 if tokens.mode == "dark" else 0.24)
+                hover_fg = contrast_text(hover_fill.name())
                 btn.setStyleSheet(
-                    f"QPushButton {{ background-color: rgba({c.red()},{c.green()},{c.blue()},38); "
-                    f"border: 1px solid rgba({c.red()},{c.green()},{c.blue()},165); "
-                    f"border-radius: 12px; padding: 3px 11px; font-weight: 600; }}"
-                    f"QPushButton:hover {{ background-color: rgba({c.red()},{c.green()},{c.blue()},78); }}"
+                    f"QPushButton {{ background-color: {fill.name()}; color: {fg}; "
+                    f"border: 1px solid {border}; border-radius: 12px; padding: 4px 11px; font-weight: 600; }}"
+                    f"QPushButton:hover {{ background-color: {hover_fill.name()}; color: {hover_fg}; }}"
+                    f"QPushButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
                 )
 
     def _on_banner_filter_changes(self, checked: bool) -> None:
@@ -1545,20 +1771,20 @@ class MainWindow(QMainWindow):
         if total_changes > 0:
             parts = []
             if new_c:
-                parts.append(f"<b>{new_c} NEW</b>")
+                parts.append(f"<b>+{new_c} NEW</b>")
             if chg_c:
-                parts.append(f"<b>{chg_c} CHANGED</b>")
+                parts.append(f"<b>Δ {chg_c} CHANGED</b>")
             if off_c:
-                parts.append(f"<b>{off_c} OFFLINE</b>")
+                parts.append(f"<b>○ {off_c} OFFLINE</b>")
             net_lbl = meta.get("name") if meta else self.target_edit.text().strip()
             since = str(meta.get("last_updated", "")).replace("T", " ") if meta else "baseline"
-            accent = "#f59e0b" if (chg_c or off_c) else "#22c55e"
-            self.change_banner.setStyleSheet(
-                f"QFrame {{ border-left: 5px solid {accent}; background-color: rgba(245, 158, 11, 26); border-radius: 6px; }}"
-            )
+            tone = "warn" if (chg_c or off_c) else "success"
+            self.change_banner.setProperty("bannerTone", tone)
+            self.change_banner.style().unpolish(self.change_banner)
+            self.change_banner.style().polish(self.change_banner)
             self.change_banner_label.setText(
                 f"<b>Network Changes Detected ({net_lbl}):</b>  {' · '.join(parts)}  "
-                f"<span style='opacity:0.75'>(compared to {since})</span>"
+                f"(compared to {since})"
             )
             self.btn_filter_changes.setVisible(True)
             self.btn_filter_changes.blockSignals(True)
@@ -1569,18 +1795,63 @@ class MainWindow(QMainWindow):
         elif meta and self.hosts:
             net_lbl = meta.get("name") or meta.get("target_range", "")
             since = str(meta.get("last_updated", "")).replace("T", " ")
-            self.change_banner.setStyleSheet(
-                "QFrame { border-left: 5px solid #22c55e; background-color: rgba(34, 197, 94, 20); border-radius: 6px; }"
-            )
+            self.change_banner.setProperty("bannerTone", "success")
+            self.change_banner.style().unpolish(self.change_banner)
+            self.change_banner.style().polish(self.change_banner)
             self.change_banner_label.setText(
                 f"<b>Remembered Network ({net_lbl}):</b> No sudden changes detected · "
-                f"<span style='opacity:0.75'>baseline saved {since} ({remembered_cnt} network(s) remembered)</span>"
+                f"baseline saved {since} ({remembered_cnt} network(s) remembered)"
             )
             self.btn_filter_changes.setVisible(False)
             self.btn_accept_baseline.setVisible(False)
             self.change_banner.setVisible(True)
         else:
             self.change_banner.setVisible(False)
+
+    def _has_active_filters(self) -> bool:
+        return bool(
+            self.search_edit.text().strip()
+            or self.proxy_model.category_filter != "all"
+            or self.chk_web.isChecked()
+            or self.chk_ssh.isChecked()
+            or self.chk_risks.isChecked()
+            or self.chk_dns_warn.isChecked()
+            or self.chk_changes.isChecked()
+        )
+
+    def _on_reset_filters(self) -> None:
+        self.search_edit.clear()
+        for chk in (self.chk_web, self.chk_ssh, self.chk_risks, self.chk_dns_warn, self.chk_changes):
+            chk.blockSignals(True)
+            chk.setChecked(False)
+            chk.blockSignals(False)
+        self.proxy_model.category_filter = "all"
+        for k, btn in self._cat_buttons.items():
+            btn.setChecked(k == "all")
+        self._style_category_chips()
+        self._on_filter_changed()
+
+    def _update_empty_state_banner(self) -> None:
+        if not hasattr(self, "table_empty_banner"):
+            return
+        has_filters = self._has_active_filters()
+        if hasattr(self, "reset_filters_btn"):
+            self.reset_filters_btn.setVisible(has_filters)
+        shown = self.proxy_model.rowCount()
+        if not self.hosts:
+            self.table_empty_lbl.setText(
+                "<b>No hosts scanned yet.</b> Verify your Interface, Target range, and Scan Mode above, then click <b>Scan Network</b>."
+            )
+            self.table_empty_reset_btn.setVisible(False)
+            self.table_empty_banner.setVisible(True)
+        elif shown == 0 and has_filters:
+            self.table_empty_lbl.setText(
+                f"<b>No hosts match your current filters</b> ({len(self.hosts)} host(s) hidden). Adjust search terms or reset filters."
+            )
+            self.table_empty_reset_btn.setVisible(True)
+            self.table_empty_banner.setVisible(True)
+        else:
+            self.table_empty_banner.setVisible(False)
 
     def _on_filter_changed(self) -> None:
         self.proxy_model.search_text = self.search_edit.text().strip()
@@ -1594,6 +1865,7 @@ class MainWindow(QMainWindow):
             self.btn_filter_changes.setChecked(self.chk_changes.isChecked())
             self.btn_filter_changes.blockSignals(False)
         self.proxy_model.invalidateFilter()
+        self._update_empty_state_banner()
         self._update_status_summary()
 
     def _on_offline_toggled(self, checked: bool) -> None:
@@ -1635,8 +1907,8 @@ class MainWindow(QMainWindow):
         if self._update_worker and self._update_worker.isRunning():
             return
         if manual:
-            self.update_btn.setEnabled(False)
-            self.update_btn.setText("Checking...")
+            self.update_action.setEnabled(False)
+            self.update_action.setText("Checking for Updates...")
             self.status_bar.showMessage("Checking GitHub Releases for updates...", 4000)
         self._update_worker = UpdateCheckWorker(__version__, manual=manual, parent=self)
         self._update_worker.update_checked.connect(self._on_update_checked)
@@ -1645,8 +1917,8 @@ class MainWindow(QMainWindow):
 
     def _on_update_checked(self, info: dict, manual: bool) -> None:
         self._update_retry_used = False
-        self.update_btn.setEnabled(True)
-        self.update_btn.setText("Updates")
+        self.update_action.setEnabled(True)
+        self.update_action.setText("Check for Updates...")
         latest = info.get("latest_version", "")
         has_update = bool(info.get("has_update"))
         if has_update:
@@ -1658,8 +1930,8 @@ class MainWindow(QMainWindow):
                     f"<b>Update available: {__app_name__} v{latest}</b> — You are running v{__version__}.{asset_part}"
                 )
                 self.update_banner.setVisible(True)
-                self.update_btn.setText(f"Update v{latest}!")
-                self.update_btn.setStyleSheet("QPushButton { color: #2563eb; font-weight: 700; }")
+                self.update_action.setText(f"Update Available: v{latest}...")
+                self.help_btn.setText("Help • Update ▾")
                 self.status_bar.showMessage(f"Update available: {__app_name__} v{latest}", 8000)
             if manual:
                 self._show_update_dialog()
@@ -1671,8 +1943,8 @@ class MainWindow(QMainWindow):
             )
 
     def _on_update_check_failed(self, err: str, manual: bool) -> None:
-        self.update_btn.setEnabled(True)
-        self.update_btn.setText("Updates")
+        self.update_action.setEnabled(True)
+        self.update_action.setText("Check for Updates...")
         if manual:
             QMessageBox.warning(
                 self,
@@ -1680,7 +1952,6 @@ class MainWindow(QMainWindow):
                 f"Could not reach GitHub Releases:\n{err}\n\nYou can check manually at:\n{__repo_url__}/releases",
             )
         elif not self._update_retry_used:
-            # Retry once after 15s in case Wi-Fi was still connecting at startup
             self._update_retry_used = True
             self._startup_update_timer.start(15000)
 
@@ -1719,8 +1990,9 @@ class MainWindow(QMainWindow):
             self.storage.settings["skipped_update_version"] = latest
             self.storage.save_settings()
             self.update_banner.setVisible(False)
-            self.update_btn.setText("Updates")
-            self.update_btn.setStyleSheet("")
+            self.update_action.setText("Check for Updates...")
+            self.help_btn.setText("Help ▾")
+            self.nav_action_bar.update_overflow()
 
     def _on_about(self) -> None:
         QMessageBox.about(
@@ -2052,11 +2324,13 @@ class MainWindow(QMainWindow):
         self.storage.settings["watch_interval_min"] = self._watch_interval_min
         self.storage.save_settings()
         if self._watch_interval_min > 0:
+            tokens = get_theme_tokens()
             self._watch_timer.start(self._watch_interval_min * 60 * 1000)
             self.watch_btn.setText(f"● Watch: {self._watch_interval_min}m ▾")
             self.watch_btn.setStyleSheet(
-                "QToolButton { background-color: rgba(34, 197, 94, 42); border: 1px solid #22c55e; "
-                "font-weight: 700; border-radius: 7px; padding: 0px 10px; }"
+                f"QToolButton {{ background-color: {tokens.ok_bg}; color: {tokens.ok_fg}; "
+                f"border: 1px solid {tokens.ok_border}; font-weight: 700; border-radius: 7px; padding: 5px 11px; }}"
+                f"QToolButton:focus {{ border: 2px solid {tokens.focus_ring}; }}"
             )
             if self._tray_icon:
                 self._tray_icon.show()
@@ -2242,7 +2516,7 @@ class MainWindow(QMainWindow):
         dlg = EnterpriseMonitorDialog(
             hosts=self.hosts,
             storage=self.storage,
-            on_hosts_enriched=lambda: self.model.layoutChanged.emit(),
+            on_hosts_enriched=lambda: self.table_model.layoutChanged.emit(),
             parent=self,
         )
         dlg.exec()

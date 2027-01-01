@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from ..models import HostRecord
 from ..security import RISK_LEVEL_GUIDE, analyze_network_health
 from .color_utils import contrast_text
+from .theme import get_theme_tokens
 
 
 class HealthDashboardWidget(QWidget):
@@ -68,13 +69,14 @@ class HealthDashboardWidget(QWidget):
         f_lay.setSpacing(6)
 
         legend_lbl = QLabel(
-            "<small><b>Risk Guide:</b> "
-            "<b>CRITICAL/HIGH</b> = exposed admin/unauth access or broken CA encryption · "
+            "<b>Risk Guide &amp; Scope:</b> "
+            "<b>CRITICAL / HIGH</b> = exposed admin/unauth access or broken CA encryption · "
             "<b>MEDIUM</b> = legacy protocols or expiring certs worth reviewing · "
-            "<b>LOW</b> = common/expected LAN services (e.g., AV receiver control, local RDP) — safe on private LAN, never expose to internet.</small>"
+            "<b>LOW</b> = common LAN services (safe on private LAN, never expose to internet). "
+            "<i>Checks cover only ports/protocols observed in your last scan mode — zero findings does not guarantee a host is compromise-free.</i>"
         )
         legend_lbl.setWordWrap(True)
-        legend_lbl.setStyleSheet("opacity: 0.85;")
+        legend_lbl.setObjectName("infoBanner")
         f_lay.addWidget(legend_lbl)
 
         f_split = QSplitter(Qt.Orientation.Vertical)
@@ -286,7 +288,10 @@ class HealthDashboardWidget(QWidget):
         else:
             self.jump_finding_btn.setEnabled(False)
             self.finding_explain_box.setHtml(
-                "<p style='opacity:0.8'>No security findings detected across the active hosts on your network.</p>"
+                "<p><b>No security findings detected in the current scan scope.</b></p>"
+                "<p>This result reflects only the hosts, ports, and unauthenticated checks included in your last scan mode "
+                "(e.g., Quick and OT-Safe scan fewer ports than Full Smart or Security Audit). "
+                "Zero findings does not guarantee a device or network is free of vulnerabilities or compromise.</p>"
             )
 
         # 2) Populate TLS Certs
@@ -307,15 +312,16 @@ class HealthDashboardWidget(QWidget):
                 txt = f"EXPIRED ({abs(dl)}d ago) — {c['not_after']}" if dl < 0 else f"{dl}d left — {c['not_after']}"
             else:
                 txt = c["not_after"] or "—"
+            tokens = get_theme_tokens()
             exp_it = QTableWidgetItem(txt)
             if isinstance(dl, int) and dl < 0:
-                exp_it.setForeground(QColor("#ef4444"))
+                exp_it.setForeground(QColor(tokens.danger_fg))
             elif isinstance(dl, int) and dl <= 30:
-                exp_it.setForeground(QColor("#f59e0b"))
+                exp_it.setForeground(QColor(tokens.warn_fg))
             self.certs_table.setItem(r, 7, exp_it)
         self.tabs.setTabText(1, f"TLS Certificates ({len(certs)})")
 
-        # Populate UPnP WAN Port Forwards tab
+        # Populate UPnP WAN Port Forwards tab (tab index 4; tab 3 is DNS Health & Fixes)
         fwds = health.get("upnp_forwards", [])
         self.upnp_table.setRowCount(len(fwds))
         for r, fw in enumerate(fwds):
@@ -332,7 +338,7 @@ class HealthDashboardWidget(QWidget):
             self.upnp_table.setItem(r, 3, nm_it)
             self.upnp_table.setItem(r, 4, int_it)
             self.upnp_table.setItem(r, 5, desc_it)
-        self.tabs.setTabText(3, f"UPnP WAN Forwards ({len(fwds)})")
+        self.tabs.setTabText(4, f"UPnP WAN Forwards ({len(fwds)})")
 
         # 3) Populate Firewall & OS Posture
         online = [h for h in hosts if h.diff_status != "offline"]
@@ -351,11 +357,16 @@ class HealthDashboardWidget(QWidget):
             p_counts = f"{ps.get('open', len(h.services))} / {ps.get('filtered', 0)} / {ps.get('closed', 0)}"
             self.fw_table.setItem(r, 5, QTableWidgetItem(p_counts))
 
-            rk_it = QTableWidgetItem(h.risk_level.upper())
+            tokens = get_theme_tokens()
+            rk_it = QTableWidgetItem("✓ CLEAN" if h.risk_level == "clean" else h.risk_level.upper())
             rk_it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            rk_hex = risk_colors.get(h.risk_level, "#6b7280")
-            rk_it.setBackground(QColor(rk_hex))
-            rk_it.setForeground(QColor(contrast_text(rk_hex)))
+            if h.risk_level == "clean":
+                rk_it.setBackground(QColor(tokens.ok_bg))
+                rk_it.setForeground(QColor(tokens.ok_fg))
+            else:
+                rk_hex = risk_colors.get(h.risk_level, "#6b7280")
+                rk_it.setBackground(QColor(rk_hex))
+                rk_it.setForeground(QColor(contrast_text(rk_hex)))
             self.fw_table.setItem(r, 6, rk_it)
 
         # 4) Populate DNS Summary & Duplicate MACs

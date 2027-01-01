@@ -14,7 +14,8 @@ import datetime
 import time
 from typing import Any, Callable
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,12 +25,15 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -50,6 +54,18 @@ from ..ssh_inspector import inspect_host_deep_inventory_ssh, inspect_host_deep_i
 from ..service_monitor import CriticalServiceMonitor
 from ..storage import StorageManager
 from ..trap_syslog import SyslogAndTrapReceiver
+from .theme import get_theme_tokens
+
+
+def _tone_col(kind: str) -> str:
+    t = get_theme_tokens()
+    if kind == "ok":
+        return t.ok_fg
+    if kind == "warn":
+        return t.warn_fg
+    if kind == "danger":
+        return t.danger_fg
+    return t.info_fg
 
 
 class _LdapWorker(QThread):
@@ -61,6 +77,129 @@ class _LdapWorker(QThread):
 
     def run(self) -> None:
         self.done.emit(query_ad_computers(**self._kwargs))
+
+
+class _SidebarTabs(QWidget):
+    """Grouped left-sidebar + stacked content navigation (replaces overflowing 12-tab horizontal bar)."""
+
+    _GROUPS: dict[str, str] = {
+        "mDNS / Bonjour Explorer": "Discovery & Telemetry",
+        "Syslog & SNMP Traps": "Discovery & Telemetry",
+        "NetFlow / sFlow Talkers": "Discovery & Telemetry",
+        "Service Uptime (30s)": "Discovery & Telemetry",
+        "AD / LDAP Enrichment": "Integrations & Inventory",
+        "NetBox & Rack/QR DCIM": "Integrations & Inventory",
+        "Hypervisor & Storage": "Integrations & Inventory",
+        "Home Assistant MQTT": "Integrations & Inventory",
+        "Maintenance & Quiet Hours": "Security & Operations",
+        "Threat Intel & Quarantine": "Security & Operations",
+        "Deep Asset & PCAP": "Security & Operations",
+        "Field Pro & Plugins": "Security & Operations",
+    }
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._pages: list[tuple[str, str, QWidget]] = []  # (group, title, widget)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        lay.addWidget(self.splitter, 1)
+
+        nav_wrap = QWidget()
+        nav_lay = QVBoxLayout(nav_wrap)
+        nav_lay.setContentsMargins(0, 0, 4, 0)
+        nav_lay.setSpacing(6)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Filter enterprise tools...")
+        self.search_edit.setAccessibleName("Filter enterprise monitor tools")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._rebuild_nav)
+        nav_lay.addWidget(self.search_edit)
+
+        self.nav_list = QListWidget()
+        self.nav_list.setAccessibleName("Enterprise Monitor Tool Sections")
+        self.nav_list.currentItemChanged.connect(self._on_nav_changed)
+        nav_lay.addWidget(self.nav_list, 1)
+        nav_wrap.setMinimumWidth(220)
+        nav_wrap.setMaximumWidth(310)
+
+        self.stack = QStackedWidget()
+        self.splitter.addWidget(nav_wrap)
+        self.splitter.addWidget(self.stack)
+        self.splitter.setSizes([250, 810])
+
+    def addTab(self, widget: QWidget, label: str) -> int:
+        idx = self.stack.addWidget(widget)
+        grp = self._GROUPS.get(label, "Tools")
+        self._pages.append((grp, label, widget))
+        self._rebuild_nav(select_page=0 if idx == 0 else self.stack.currentIndex())
+        return idx
+
+    def count(self) -> int:
+        return self.stack.count()
+
+    def currentIndex(self) -> int:
+        return self.stack.currentIndex()
+
+    def setCurrentIndex(self, index: int) -> None:
+        if 0 <= index < self.stack.count():
+            self.stack.setCurrentIndex(index)
+            for row in range(self.nav_list.count()):
+                it = self.nav_list.item(row)
+                if it and it.data(Qt.ItemDataRole.UserRole) == index:
+                    self.nav_list.setCurrentRow(row)
+                    break
+
+    def _rebuild_nav(self, _text: str = "", select_page: int | None = None) -> None:
+        q = self.search_edit.text().strip().lower()
+        target_idx = self.stack.currentIndex() if select_page is None else select_page
+        self.nav_list.blockSignals(True)
+        self.nav_list.clear()
+
+        group_order = ("Discovery & Telemetry", "Integrations & Inventory", "Security & Operations", "Tools")
+        by_group: dict[str, list[tuple[int, str]]] = {g: [] for g in group_order}
+        for page_idx, (grp, label, _w) in enumerate(self._pages):
+            if q and q not in label.lower() and q not in grp.lower():
+                continue
+            by_group.setdefault(grp, []).append((page_idx, label))
+
+        selected_row = -1
+        first_selectable_row = -1
+        first_selectable_page = -1
+        for grp in group_order:
+            entries = by_group.get(grp) or []
+            if not entries:
+                continue
+            hdr = QListWidgetItem(grp.upper())
+            hdr.setFlags(Qt.ItemFlag.NoItemFlags)
+            hf = QFont(self.font())
+            hf.setBold(True)
+            hdr.setFont(hf)
+            hdr.setData(Qt.ItemDataRole.UserRole, -1)
+            self.nav_list.addItem(hdr)
+            for page_idx, label in entries:
+                it = QListWidgetItem(f"  {label}")
+                it.setData(Qt.ItemDataRole.UserRole, page_idx)
+                self.nav_list.addItem(it)
+                row_idx = self.nav_list.count() - 1
+                if first_selectable_row < 0:
+                    first_selectable_row = row_idx
+                    first_selectable_page = page_idx
+                if page_idx == target_idx:
+                    selected_row = row_idx
+        if selected_row >= 0:
+            self.nav_list.setCurrentRow(selected_row)
+        elif first_selectable_row >= 0:
+            self.nav_list.setCurrentRow(first_selectable_row)
+            self.stack.setCurrentIndex(first_selectable_page)
+        self.nav_list.blockSignals(False)
+
+    def _on_nav_changed(self, current: QListWidgetItem | None, _prev) -> None:
+        if not current:
+            return
+        idx = current.data(Qt.ItemDataRole.UserRole)
+        if isinstance(idx, int) and 0 <= idx < self.stack.count():
+            self.stack.setCurrentIndex(idx)
 
 
 class EnterpriseMonitorDialog(QDialog):
@@ -75,7 +214,7 @@ class EnterpriseMonitorDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("LANsCAN — Enterprise Monitor & Service Explorer")
-        self.resize(1040, 680)
+        self.resize(1100, 700)
         self._hosts = hosts
         self._storage = storage
         self._on_enriched = on_hosts_enriched
@@ -85,7 +224,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._svc_mon = CriticalServiceMonitor(services=self._storage.get_watched_services(), interval_sec=30)
 
         layout = QVBoxLayout(self)
-        self.tabs = QTabWidget()
+        self.tabs = _SidebarTabs(self)
         layout.addWidget(self.tabs, 1)
 
         self._build_mdns_tab()
@@ -130,7 +269,10 @@ class EnterpriseMonitorDialog(QDialog):
 
         self.mdns_table = QTableWidget(0, 5)
         self.mdns_table.setHorizontalHeaderLabels(["Service Type", "Instance Name", "Host / IP", "Port", "TXT Metadata"])
-        self.mdns_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        md_hdr = self.mdns_table.horizontalHeader()
+        for col in range(4):
+            md_hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        md_hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.mdns_table.verticalHeader().setVisible(False)
         self.mdns_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         lay.addWidget(self.mdns_table, 1)
@@ -207,7 +349,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._trap_rx = rx
         self.trap_btn.setText("Stop Receiver")
         self.trap_status_lbl.setText(
-            f"<span style='color:#4ade80;'><b>Listening:</b> Syslog UDP/{rx.syslog_port} · SNMP Traps UDP/{rx.trap_port}</span>"
+            f"<span style='color:{_tone_col('ok')};'><b>Listening:</b> Syslog UDP/{rx.syslog_port} · SNMP Traps UDP/{rx.trap_port}</span>"
         )
 
     # ---------------- Tab 3: NetFlow v5 / sFlow v5 Top-Talkers ----------------
@@ -255,7 +397,7 @@ class EnterpriseMonitorDialog(QDialog):
         self._flow_rx = fc
         self.flow_btn.setText("Stop Flow Collector")
         self.flow_status_lbl.setText(
-            f"<span style='color:#4ade80;'><b>Listening:</b> NetFlow v5 UDP/{fc.netflow_port} · sFlow v5 UDP/{fc.sflow_port}</span>"
+            f"<span style='color:{_tone_col('ok')};'><b>Listening:</b> NetFlow v5 UDP/{fc.netflow_port} · sFlow v5 UDP/{fc.sflow_port}</span>"
         )
 
     def _refresh_live_collectors(self) -> None:
@@ -270,7 +412,7 @@ class EnterpriseMonitorDialog(QDialog):
                 self.trap_table.setItem(i, 3, QTableWidgetItem(str(a.get("severity", "")).upper()))
                 self.trap_table.setItem(i, 4, QTableWidgetItem(str(a.get("message", ""))))
             if st["bind_errors"]:
-                self.trap_status_lbl.setText(f"<span style='color:#f59e0b;'>Bind warning: {', '.join(st['bind_errors'])}</span>")
+                self.trap_status_lbl.setText(f"<span style='color:{_tone_col('warn')};'>Bind warning: {', '.join(st['bind_errors'])}</span>")
 
         if self._flow_rx and self._flow_rx.running:
             st = self._flow_rx.status_dict()
@@ -283,7 +425,7 @@ class EnterpriseMonitorDialog(QDialog):
                 self.flow_table.setItem(i, 3, QTableWidgetItem(f"{r['total_mb']:.2f} MB"))
                 self.flow_table.setItem(i, 4, QTableWidgetItem(f"{r['packets']:,}"))
             self.flow_status_lbl.setText(
-                f"<span style='color:#4ade80;'><b>Active:</b> {st['packets_received']} flow packet(s) · {st['flows_recorded']} flows decoded</span>"
+                f"<span style='color:{_tone_col('ok')};'><b>Active:</b> {st['packets_received']} flow packet(s) · {st['flows_recorded']} flows decoded</span>"
             )
 
     # ---------------- Tab 4: Active Directory / LDAP Enrichment ----------------
@@ -348,11 +490,11 @@ class EnterpriseMonitorDialog(QDialog):
         self.ldap_btn.setEnabled(True)
         self.ldap_btn.setText("Query & Enrich Hosts")
         if res.get("error"):
-            self.ldap_status.setText(f"<span style='color:#ef4444;'>LDAP error: {res['error']}</span>")
+            self.ldap_status.setText(f"<span style='color:{_tone_col('danger')};'>LDAP error: {res['error']}</span>")
             return
         comps = res.get("computers") or []
         matched = enrich_hosts_with_ad(self._hosts, comps)
-        self.ldap_status.setText(f"<span style='color:#4ade80;'><b>Found {len(comps)} AD computer(s) · Enriched {matched} discovered host(s)!</b></span>")
+        self.ldap_status.setText(f"<span style='color:{_tone_col('ok')};'><b>Found {len(comps)} AD computer(s) · Enriched {matched} discovered host(s)!</b></span>")
         self.ldap_table.setRowCount(len(comps))
         for i, c in enumerate(comps):
             self.ldap_table.setItem(i, 0, QTableWidgetItem(str(c.get("cn", ""))))
@@ -605,14 +747,14 @@ class EnterpriseMonitorDialog(QDialog):
             "serial": self.dcim_serial.text(),
             "warranty_until": self.dcim_warranty.text(),
         })
-        self.dcim_status.setText(f"<span style='color:#4ade80;'>Saved physical asset metadata for {self.dcim_host.currentText()}.</span>")
+        self.dcim_status.setText(f"<span style='color:{_tone_col('ok')};'>Saved physical asset metadata for {self.dcim_host.currentText()}.</span>")
 
     def _export_netbox_csv(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export NetBox IPAM CSV", "lanscan-netbox.csv", "CSV (*.csv)")
         if not path:
             return
         cnt = export_netbox_csv(self._hosts, path, asset_meta=self._storage.get_asset_metadata_map())
-        self.dcim_status.setText(f"<span style='color:#4ade80;'>Exported {cnt} host(s) in NetBox CSV format to {path}</span>")
+        self.dcim_status.setText(f"<span style='color:{_tone_col('ok')};'>Exported {cnt} host(s) in NetBox CSV format to {path}</span>")
 
     def _export_qr_labels(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save Printable Rack & QR Asset Labels", "lanscan-rack-qr-labels.html", "HTML (*.html)")
@@ -621,14 +763,14 @@ class EnterpriseMonitorDialog(QDialog):
         html_txt = build_printable_asset_sheet_html(self._hosts, asset_meta=self._storage.get_asset_metadata_map())
         with open(path, "w", encoding="utf-8") as f:
             f.write(html_txt)
-        self.dcim_status.setText(f"<span style='color:#4ade80;'>Saved printable QR Asset Label Sheet to {path} (open in browser & press Ctrl+P).</span>")
+        self.dcim_status.setText(f"<span style='color:{_tone_col('ok')};'>Saved printable QR Asset Label Sheet to {path} (open in browser & press Ctrl+P).</span>")
 
     def _sync_netbox(self) -> None:
         res = sync_hosts_to_netbox(self._hosts, self.nb_url.text().strip(), self.nb_tok.text().strip())
         if res.get("error") and res.get("synced", 0) == 0:
-            self.dcim_status.setText(f"<span style='color:#ef4444;'>NetBox sync failed: {res['error']}</span>")
+            self.dcim_status.setText(f"<span style='color:{_tone_col('danger')};'>NetBox sync failed: {res['error']}</span>")
         else:
-            self.dcim_status.setText(f"<span style='color:#4ade80;'>NetBox Sync: {res['synced']} synced · {res['failed']} failed {res.get('error', '')}</span>")
+            self.dcim_status.setText(f"<span style='color:{_tone_col('ok')};'>NetBox Sync: {res['synced']} synced · {res['failed']} failed {res.get('error', '')}</span>")
 
     # ---------------- Tab 8: Hypervisor & Storage Health (Proxmox VE) ----------------
     def _build_hypervisor_tab(self) -> None:
@@ -679,7 +821,7 @@ class EnterpriseMonitorDialog(QDialog):
         prov = str(self.hv_provider.currentData() or "proxmox")
         snap = fetch_truenas_snapshot(url, tok) if prov == "truenas" else query_proxmox_cluster(url, tok)
         if snap.get("error"):
-            self.hv_status_lbl.setText(f"<span style='color:#ef4444;'>{prov.title()} error: {snap['error']}</span>")
+            self.hv_status_lbl.setText(f"<span style='color:{_tone_col('danger')};'>{prov.title()} error: {snap['error']}</span>")
             return
         self._storage.save_hypervisor_config({"proxmox_url": url})
         res = apply_hypervisor_to_hosts(self._hosts, snap)
@@ -707,12 +849,12 @@ class EnterpriseMonitorDialog(QDialog):
         alerts = snap.get("alerts") or []
         if alerts:
             self.hv_status_lbl.setText(
-                f"<span style='color:#f97316;'><b>Matched {res['matched']} guest(s) · {len(alerts)} Storage/RAM Alert(s):</b> "
+                f"<span style='color:{_tone_col('warn')};'><b>Matched {res['matched']} guest(s) · {len(alerts)} Storage/RAM Alert(s):</b> "
                 + "; ".join(a["detail"] for a in alerts[:3]) + "</span>"
             )
         else:
             self.hv_status_lbl.setText(
-                f"<span style='color:#4ade80;'>Proxmox healthy — matched {res['matched']} VM/LXC guest(s), {len(storages)} storage pool(s), 0 alerts.</span>"
+                f"<span style='color:{_tone_col('ok')};'>Proxmox healthy — matched {res['matched']} VM/LXC guest(s), {len(storages)} storage pool(s), 0 alerts.</span>"
             )
         if self._on_enriched:
             self._on_enriched()
@@ -785,11 +927,11 @@ class EnterpriseMonitorDialog(QDialog):
         )
         if res.get("ok"):
             self.mqtt_status_lbl.setText(
-                f"<span style='color:#4ade80;'>Published {res['published_messages']} MQTT messages for "
+                f"<span style='color:{_tone_col('ok')};'>Published {res['published_messages']} MQTT messages for "
                 f"{res['tracked_hosts']} device(s) + 5 Hub sensors to {res['broker']}!</span>"
             )
         else:
-            self.mqtt_status_lbl.setText(f"<span style='color:#ef4444;'>MQTT publish failed: {res.get('error')}</span>")
+            self.mqtt_status_lbl.setText(f"<span style='color:{_tone_col('danger')};'>MQTT publish failed: {res.get('error')}</span>")
 
     # ---------------- Tab 10: Threat Intel (CISA KEV) & Authorized Quarantine ----------------
     def _build_threat_quarantine_tab(self) -> None:
@@ -848,7 +990,7 @@ class EnterpriseMonitorDialog(QDialog):
         self.q_confirm.setPlaceholderText("MANDATORY: Re-type exact Target IP/MAC to confirm")
         q3.addWidget(self.q_confirm, 2)
         btn_iso = QPushButton("Quarantine / Isolate Host")
-        btn_iso.setStyleSheet("background:#b91c1c;color:#fff;font-weight:bold;padding:5px 10px;")
+        btn_iso.setProperty("btnVariant", "danger")
         btn_iso.clicked.connect(lambda: self._run_quarantine(True))
         btn_rel = QPushButton("Release / Unblock Host")
         btn_rel.clicked.connect(lambda: self._run_quarantine(False))
@@ -868,10 +1010,10 @@ class EnterpriseMonitorDialog(QDialog):
         res = update_offline_cve_pack()
         if res.get("ok"):
             self.kev_status_lbl.setText(
-                f"<span style='color:#4ade80;'>Updated CISA KEV offline pack ({res['kev_count']} CVEs, v{res.get('catalog_version', '')}, sha256:{res.get('sha256', '')}).</span>"
+                f"<span style='color:{_tone_col('ok')};'>Updated CISA KEV offline pack ({res['kev_count']} CVEs, v{res.get('catalog_version', '')}, sha256:{res.get('sha256', '')}).</span>"
             )
         else:
-            self.kev_status_lbl.setText(f"<span style='color:#ef4444;'>KEV update failed: {res.get('error')}</span>")
+            self.kev_status_lbl.setText(f"<span style='color:{_tone_col('danger')};'>KEV update failed: {res.get('error')}</span>")
 
     def _run_quarantine(self, isolate: bool) -> None:
         prov = str(self.q_prov.currentData() or "snmp")
@@ -898,10 +1040,10 @@ class EnterpriseMonitorDialog(QDialog):
                 name=tgt,
                 detail=str(res.get("detail") or ev_type),
             )
-            self.q_status_lbl.setText(f"<span style='color:#4ade80;'><b>{ev_type}:</b> {res.get('detail')}</span>")
+            self.q_status_lbl.setText(f"<span style='color:{_tone_col('ok')};'><b>{ev_type}:</b> {res.get('detail')}</span>")
             self.q_confirm.clear()
         else:
-            self.q_status_lbl.setText(f"<span style='color:#ef4444;'>Action blocked/failed: {res.get('error')}</span>")
+            self.q_status_lbl.setText(f"<span style='color:{_tone_col('danger')};'>Action blocked/failed: {res.get('error')}</span>")
 
     # ---------------- Tab 11: Deep Asset/Disk Inventory & Passive SPAN/PCAP ----------------
     def _build_deep_inventory_pcap_tab(self) -> None:
@@ -951,7 +1093,7 @@ class EnterpriseMonitorDialog(QDialog):
         user = self.inv_user.text().strip()
         res = inspect_host_deep_inventory_ssh(ip, username=user) if kind == "linux" else inspect_host_deep_inventory_windows(ip, username=user)
         if res.get("error"):
-            self.inv_result_lbl.setText(f"<span style='color:#ef4444;'>Inventory error: {res['error']}</span>")
+            self.inv_result_lbl.setText(f"<span style='color:{_tone_col('danger')};'>Inventory error: {res['error']}</span>")
             return
         # Auto-populate Mini-DCIM serial if discovered
         if res.get("serial_number"):
@@ -967,11 +1109,11 @@ class EnterpriseMonitorDialog(QDialog):
             pending_update_count=int(res.get("pending_update_count", 0)),
         )
         alerts = res.get("disk_alerts") or []
-        alert_html = ("<br><span style='color:#f97316;'><b>Disk Alerts:</b> " + " | ".join(alerts[:4]) + "</span>") if alerts else ""
+        alert_html = (f"<br><span style='color:{_tone_col('warn')};'><b>Disk Alerts:</b> " + " | ".join(alerts[:4]) + "</span>") if alerts else ""
         pkg_cves = eol_res.get("package_cves") or []
-        cve_html = ("<br><span style='color:#ef4444;'><b>Package CVEs:</b> " + ", ".join(c["cve"] for c in pkg_cves[:4]) + "</span>") if pkg_cves else ""
+        cve_html = (f"<br><span style='color:{_tone_col('danger')};'><b>Package CVEs:</b> " + ", ".join(c["cve"] for c in pkg_cves[:4]) + "</span>") if pkg_cves else ""
         self.inv_result_lbl.setText(
-            f"<span style='color:#4ade80;'><b>{ip}</b></span> — "
+            f"<span style='color:{_tone_col('ok')};'><b>{ip}</b></span> — "
             f"HW: <b>{res.get('hardware_model') or '—'}</b> (SN: <code>{res.get('serial_number') or '—'}</code>) · "
             f"Packages: <b>{res.get('package_count', 0)}</b> · Pending Updates: <b>{res.get('pending_update_count', 0)}</b> · "
             f"Lifecycle Grade: <b>{eol_res['grade']}</b> · "
