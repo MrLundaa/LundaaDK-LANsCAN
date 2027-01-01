@@ -5,6 +5,7 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+    types: [ opened, synchronize, reopened, edited ]
 
 jobs:
   verify-linux:
@@ -107,6 +108,6 @@ jobs:
 
           print("Google Play compliance guardrails PASSED!")
           EOF
-      - name: Run Android unit tests, Play release lint & compile FOSS & Play flavors
+      - name: Run Android unit tests, Play & FOSS release lint & compile flavors
         working-directory: android
-        run: ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPlayRelease assembleFossDebug assemblePlayDebug --no-daemon
+        run: ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPlayRelease :app:lintFossRelease assembleFossDebug assemblePlayDebug --no-daemon
