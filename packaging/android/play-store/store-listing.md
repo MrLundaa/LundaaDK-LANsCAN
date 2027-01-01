@@ -37,7 +37,7 @@ DEFENSIVE SECURITY, OFFLINE CVE/EOL & PRIVACY AUDIT
 • 100% Offline CVE, CISA KEV & End-of-Life (EOL) OS/software lifecycle checks with plain-English explanations and remediation tips.
 • Unauthenticated Service Exposure Checks (Redis, Docker API, VNC, MQTT, Elasticsearch, MongoDB, Telnet, FTP, unencrypted HTTP logins).
 • Travel / Rental Covert IP Camera Audit (Spy Check) with physical privacy checklist.
-• Continuous Wi-Fi Watchdog alerts for newly joined devices (with optional Discord/Slack/ntfy/Gotify webhooks).
+• Periodic background Wi-Fi Watchdog alerts for newly joined devices (with optional Discord, Slack, ntfy, or generic JSON webhooks).
 
 VISUAL SYSADMIN TOOLS & 24/7 HUB COMPANION
 • Interactive Editable Network Topology Map (assign switches/APs, Wired vs. Wi-Fi links, and port labels).
@@ -108,7 +108,7 @@ Testing instructions:
 3. Tap "Scan" to discover devices on the local Wi-Fi subnet, or open the Health, Tools (IPAM, Switch Front-Panel, Wi-Fi Heatmap, Net Tools, Spy Check), and Settings tabs.
 
 Security / TLS note:
-LANsCAN audits TLS certificates on local private RFC1918 LAN devices (e.g. routers, printers, NAS boxes, smart-home hubs) that use factory self-signed certificates. Custom certificate inspection in LanTlsHelper.kt is strictly limited to verified private LAN IP literals (10/8, 172.16/12, 192.168/16, link-local, ULA); all public internet connections strictly delegate to Android's default system TrustManager and HostnameVerifier.
+LANsCAN audits TLS certificates on local private RFC1918 LAN devices (e.g. routers, printers, NAS boxes, smart-home hubs) that use factory self-signed certificates. Custom certificate inspection in LanTlsHelper.kt is strictly limited to numeric private/local IP literals (IPv4 10/8, 172.16/12, 192.168/16, link-local 169.254/16, loopback 127/8, CGNAT/Tailscale 100.64/10; IPv6 link-local fe80::/10, ULA fc00::/7, deprecated site-local fec0::/10, loopback ::1); every other host, including all hostnames, strictly delegates to Android's default system TrustManager and HostnameVerifier.
 ```
 
 ---
