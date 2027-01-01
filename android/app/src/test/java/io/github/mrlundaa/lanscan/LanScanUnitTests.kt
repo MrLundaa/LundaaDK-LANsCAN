@@ -1289,7 +1289,7 @@ class LanScanUnitTests {
             "SSH-2.0-OpenSSH_9.2p1 -2+deb12u2" to (null to RiskLevel.MEDIUM),
             "SSH-2.0-OpenSSH_8.9p1 -3ubuntu0.10" to (null to null),
             "SSH-2.0-OpenSSH_8.9p1 -3ubuntu0.6" to (null to RiskLevel.MEDIUM),
-            "SSH-2.0-OpenSSH_9.6p1 FreeBSD-20240701" to (null to RiskLevel.HIGH)
+            "SSH-2.0-OpenSSH_9.6p1 vendor-build-1" to (null to RiskLevel.HIGH)
         )
         for ((banner, expected) in cases) {
             val (eolProduct, regreSSHion) = expected
