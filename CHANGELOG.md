@@ -7,6 +7,24 @@ This project follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`):
 - **MINOR** (`0.X.0`): New features, discovery protocols, or backwards-compatible UI/engine upgrades.
 - **PATCH** (`0.0.X`): Bug fixes, printer/device safety improvements, and small polish updates.
 
+## [2.0.13] - 2027-01-01
+
+### Cross-Platform Packaging, CI/Release Pipeline, Signing Verification & Documentation
+- **Windows Packaging (`packaging/windows/`, `.github/workflows/release.yml`):**
+  - Bundled `LICENSE`, `PRIVACY.md`, `THIRD_PARTY_LICENSES.md`, `SECURITY.md`, and `README.md` into `LANsCAN-Portable-<ver>-win64.zip` for full GPLv3 compliance and made missing PyInstaller output fail loudly.
+  - Embedded PE `VSVersionInfo` metadata (`FileVersion`, `ProductVersion`, `CompanyName`, `ProductName`, `FileDescription`, `LegalCopyright`, `OriginalFilename`) into `LANsCAN.exe` via PyInstaller `--version-file` and added `VersionInfo*` directives to `installer.iss` for `LANsCAN-Setup-<ver>-x64.exe`.
+- **macOS Packaging (`scripts/build_macos_assets.py`, `.github/workflows/release.yml`):**
+  - Generated a multi-resolution `.icns` app icon from `assets/netscan.svg`, passed `--icon` and `--osx-bundle-identifier io.github.mrlundaa.lanscan` to PyInstaller, bundled `LICENSE` and `THIRD_PARTY_LICENSES.md` inside `LANsCAN.app`, patched `CFBundleShortVersionString` / `CFBundleVersion` in `Info.plist`, and re-signed + strictly verified the bundle with `codesign --force --deep --sign -` and `codesign --verify --deep --strict --verbose=2` before creating the DMG.
+- **Python Wheel, Sdist & Flatpak (`pyproject.toml`, `MANIFEST.in`, `netscan/ui/manual_dialog.py`, `packaging/flatpak/`):**
+  - Raised `setuptools` build requirement to `>=77.0.3` for PEP 639 SPDX `license` / `license-files`, bundled `USER_MANUAL.md`, `PRIVACY.md`, `LICENSE`, `THIRD_PARTY_LICENSES.md`, and `SECURITY.md` into the wheel (`share/doc/lanscan` + `.dist-info/licenses/`), added `MANIFEST.in` so the sdist includes docs, changelog, and `packaging/lanscan.desktop`, and added wheel/Flatpak lookup paths in `manual_dialog.py`.
+  - Fixed Flatpak `<launchable type="desktop-id">` in `io.github.mrlundaa.LANsCAN.metainfo.xml` to match `io.github.mrlundaa.LANsCAN.desktop` and installed docs into `/app/lib/lanscan/docs/` and `/app/share/doc/lanscan/`.
+- **CI, Release Notes & Android Signing Verification (`.github/workflows/`, `scripts/`, `tests/test_packaging_scripts.py`):**
+  - Upgraded all GitHub Actions in `ci.yml` and `release.yml` to Node.js 24-native majors (`actions/checkout@v7`, `actions/setup-python@v7`, `actions/setup-java@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `gradle/actions/setup-gradle@v6`, `softprops/action-gh-release@v3`).
+  - Added `scripts/verify_android_signing.py` (verifying APK with `apksigner` and Play AAB with `jarsigner -verify` + `keytool -printcert`, asserting non-debug and pinned signer SHA-256 fingerprint), `scripts/check_version_consistency.py` (verifying `README.md`, Flatpak metainfo + `<launchable>`, Android `versionCode`, `CHANGELOG.md`, and tag match), and `scripts/extract_release_notes.py` (publishing GitHub Release notes directly from `CHANGELOG.md`).
+- **Documentation & Android Hub Setup Guide (`docs/USER_MANUAL.md`, `README.md`, `packaging/android/play-store/store-listing.md`, `SettingsScreen.kt`):**
+  - Updated `USER_MANUAL.md` for v2.0.12 accessibility, Timeline Undo/caps, Topology accessible side panel, IPAM non-color markers & adaptive Android grid, Health/Spy-Check scope caveats, and Enterprise Monitor grouped searchable sidebar; removed hardcoded `(v2.0.0)`.
+  - Switched Docker Hub setup instructions in `USER_MANUAL.md` and Android `SettingsScreen.kt` to local `git clone` + `docker build -t lanscan .`, clarified that Flatpak and AppImage are local-build targets, and updated the Play Store listing wording and release-notes template.
+
 ## [2.0.12] - 2027-01-01
 
 ### Accessibility & Contrast Overhaul, Safe Timeline Undo, Hub/Local Result Separation & Data-Preservation Hardening
