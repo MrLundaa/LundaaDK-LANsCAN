@@ -10,7 +10,7 @@ Unauthorized scanning, port probing, or vulnerability auditing of third-party ne
 
 - **Printer Safety:** Raw printer spooler ports (`515`, `9100–9107`) are strictly excluded from every active scan mode (Quick, Full Smart, OT-Safe, Aggressive, Audit, and Deep `1–65535`) on both Desktop and Android so network printers never print raw protocol bytes.
 - **Transport & Secret Hygiene:** Remote Hub and webhook URLs require **HTTPS** (cleartext `HTTP` is restricted to private LAN/VPN/local addresses). Android encrypts stored Hub tokens and webhook URLs locally with `AndroidKeyStore` AES-GCM and excludes app preferences from cloud Auto Backup; Desktop restricts `settings.json` to owner-only permissions (`0600`) on POSIX systems.
-- **LAN-Scoped TLS Inspection:** Custom TLS certificate inspection for factory self-signed LAN devices (`LanTlsHelper.kt` on Android) is strictly limited to verified private RFC 1918 / link-local / ULA IP literals; all public internet connections delegate to the OS system trust store and hostname verifier.
+- **LAN-Scoped TLS Inspection:** Custom TLS certificate inspection for factory self-signed LAN devices (`LanTlsHelper.kt` on Android) is strictly limited to numeric IP literals in private/local ranges (IPv4 RFC 1918 `10/8`, `172.16/12`, `192.168/16`; link-local `169.254/16`; loopback `127/8`; RFC 6598 CGNAT/Tailscale `100.64/10`; IPv6 link-local `fe80::/10`, ULA `fc00::/7`, deprecated site-local `fec0::/10`, loopback `::1`); all other hosts, including every hostname, delegate to the OS system trust store and hostname verifier.
 - **Zero Code-Execution Plugins:** User discovery plugins (`~/.config/netscan/plugins/*.json`) are strictly declarative JSON match/apply rules.
 
 ## Verifying Official Release Packages
