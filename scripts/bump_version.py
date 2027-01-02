@@ -129,7 +129,6 @@ def main() -> int:
         ("android/app/build.gradle.kts", r"versionCode\s*=\s*\d+", f"versionCode = {ver_code}", 1),
         ("README.md", r"(\*\*Current Version:\*\*\s*`)[^`]+(`)", rf"\g<1>{nxt}\g<2>", 1),
         ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-android\.apk)", rf"\g<1>{nxt}\g<2>", 0),
-        ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-android-play\.aab)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(LANsCAN-Setup-)\d+\.\d+\.\d+(-x64\.exe)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(LANsCAN-Portable-)\d+\.\d+\.\d+(-win64\.zip)", rf"\g<1>{nxt}\g<2>", 0),
         ("README.md", r"(LANsCAN-)\d+\.\d+\.\d+(-macos\.dmg)", rf"\g<1>{nxt}\g<2>", 0),

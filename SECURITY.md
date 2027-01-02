@@ -15,7 +15,7 @@ Unauthorized scanning, port probing, or vulnerability auditing of third-party ne
 
 ## Verifying Official Release Packages
 
-Every official GitHub Release ships a `SHA256SUMS.txt` file covering all 10 platform packages. Verify downloads before installing:
+Every official GitHub Release ships a `SHA256SUMS.txt` file covering all 9 platform packages. Verify downloads before installing:
 
 ```bash
 sha256sum -c SHA256SUMS.txt

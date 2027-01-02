@@ -249,11 +249,19 @@ jobs:
             --expected-sha256 5c33427858fb5c95b15f9925b29fb2ec7b5514232afc3a3a3d500eb3b7716f39 \
             "../dist/LANsCAN-${VER}-android.apk" \
             "../dist/LANsCAN-${VER}-android-play.aab"
+          (cd ../dist && sha256sum "LANsCAN-${VER}-android-play.aab" > "LANsCAN-${VER}-android-play.aab.sha256")
+          cat "../dist/LANsCAN-${VER}-android-play.aab.sha256"
           ls -lh ../dist/LANsCAN-*android*
       - uses: actions/upload-artifact@v7
         with:
           name: release-android
-          path: dist/LANsCAN-*android*
+          path: dist/LANsCAN-*-android.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: play-store-aab
+          path: |
+            dist/LANsCAN-*-android-play.aab
+            dist/LANsCAN-*-android-play.aab.sha256
 
   publish-release:
     needs: [ verify-release-gates, build-deb-and-wheel, build-rpm, build-arch, build-windows, build-macos, build-android ]

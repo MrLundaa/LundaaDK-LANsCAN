@@ -12,7 +12,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 README_ASSET_PATTERNS: list[tuple[str, str]] = [
     ("Android APK", r"LANsCAN-(\d+\.\d+\.\d+)-android\.apk"),
-    ("Android Play AAB", r"LANsCAN-(\d+\.\d+\.\d+)-android-play\.aab"),
     ("Windows Setup", r"LANsCAN-Setup-(\d+\.\d+\.\d+)-x64\.exe"),
     ("Windows Portable", r"LANsCAN-Portable-(\d+\.\d+\.\d+)-win64\.zip"),
     ("macOS DMG", r"LANsCAN-(\d+\.\d+\.\d+)-macos\.dmg"),
