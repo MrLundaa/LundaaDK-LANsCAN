@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LANsCAN — Open-Source LAN Scanner, IPAM, SNMP Switch Viewer &amp; Topology Map</title>
+  <meta name="description" content="LANsCAN is a 100% local, zero-cloud, open-source (GPLv3) network scanner, visual /24 IPAM grid, SNMPv3 switch front-panel viewer, editable topology map, offline CVE/CISA KEV/EOL security auditor, and 24/7 self-hosted hub for Linux, Windows 11, macOS, and Android." />
+  <meta name="keywords" content="LAN scanner, network scanner, open source Fing alternative, Angry IP Scanner alternative, IPAM, SNMP switch viewer, network topology map, offline CVE scanner, homelab, sysadmin, self-hosted, Linux, Windows, macOS, Android" />
+  <meta name="theme-color" content="#0b1120" />
+  <link rel="canonical" href="https://mrlundaa.github.io/LundaaDK-LANsCAN/" />
+  <link rel="icon" type="image/png" href="assets/icon-512.png" />
+
+  <!-- OpenGraph / Social Cards -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="LANsCAN" />
+  <meta property="og:url" content="https://mrlundaa.github.io/LundaaDK-LANsCAN/" />
+  <meta property="og:title" content="LANsCAN — 100% Local, Zero-Cloud Network Scanner, IPAM &amp; Security Suite" />
+  <meta property="og:description" content="Cross-platform LAN discovery (25+ layers), editable topology map, SNMPv3 switch panel, /24 IPAM, offline CVE/EOL auditor, and 24/7 self-hosted hub for Linux, Windows, macOS &amp; Android. Free &amp; GPLv3." />
+  <meta property="og:image" content="https://mrlundaa.github.io/LundaaDK-LANsCAN/assets/social-preview-1280x640.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="LANsCAN — Open-Source Network Scanner, IPAM, SNMP &amp; Topology Suite" />
+  <meta name="twitter:description" content="100% local, zero-cloud, GPLv3 alternative to Fing &amp; Angry IP Scanner for Linux, Windows 11, macOS, Android, CLI &amp; Docker." />
+  <meta name="twitter:image" content="https://mrlundaa.github.io/LundaaDK-LANsCAN/assets/social-preview-1280x640.png" />
+
+  <!-- Structured Data (JSON-LD) for Google Search -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "LANsCAN",
+    "alternateName": "LundaaDK LANsCAN",
+    "description": "100% local, zero-cloud, open-source multi-layer LAN network scanner, visual /24 IPAM grid, SNMPv2c/v3 switch front-panel viewer, interactive editable topology map, offline CVE/CISA KEV/EOL auditor, and 24/7 self-hosted web hub.",
+    "applicationCategory": "NetworkingApplication",
+    "operatingSystem": "Linux, Windows 10, Windows 11, macOS, Android 8.0+",
+    "softwareVersion": "{{VERSION}}",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.en.html",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "MrLundaa (LundaaDK)",
+      "url": "https://github.com/MrLundaa"
+    },
+    "url": "https://mrlundaa.github.io/LundaaDK-LANsCAN/",
+    "codeRepository": "https://github.com/MrLundaa/LundaaDK-LANsCAN",
+    "downloadUrl": "https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/tag/v{{VERSION}}",
+    "screenshot": [
+      "https://mrlundaa.github.io/LundaaDK-LANsCAN/assets/desktop-hosts-dark.png",
+      "https://mrlundaa.github.io/LundaaDK-LANsCAN/assets/desktop-topology-dark.png",
+      "https://mrlundaa.github.io/LundaaDK-LANsCAN/assets/desktop-ipam-dark.png"
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-elev: #111a2e;
+      --bg-card: #152038;
+      --border: #243352;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-strong: #2563eb;
+      --accent-hover: #1d4ed8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --radius: 14px;
+      --maxw: 1180px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, sans-serif;
+      background: radial-gradient(circle at 20% 0%, rgba(37, 99, 235, 0.16), transparent 45%),
+                  radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.12), transparent 40%),
+                  var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .container { max-width: var(--maxw); margin: 0 auto; padding: 0 22px; }
+
+    /* Nav */
+    header {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(11, 17, 32, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; height: 64px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 800; font-size: 1.15rem; color: var(--text);
+    }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    .ver-pill {
+      font-size: 0.74rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 0.92rem; }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 11px 20px; border-radius: 10px; font-weight: 700; font-size: 0.95rem;
+      border: 1px solid transparent; cursor: pointer; transition: 0.15s ease;
+    }
+    .btn-primary {
+      background: var(--accent-strong); color: #fff;
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+    }
+    .btn-primary:hover { background: var(--accent-hover); text-decoration: none; transform: translateY(-1px); }
+    .btn-secondary {
+      background: var(--bg-card); color: var(--text); border-color: var(--border);
+    }
+    .btn-secondary:hover { border-color: var(--accent); text-decoration: none; }
+    .btn-sm { padding: 7px 13px; font-size: 0.86rem; border-radius: 8px; }
+
+    /* Hero */
+    .hero { padding: 56px 0 36px; text-align: center; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 14px; border-radius: 999px; font-size: 0.84rem; font-weight: 600;
+      background: rgba(34, 197, 94, 0.12); color: #86efac;
+      border: 1px solid rgba(34, 197, 94, 0.3); margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0 auto 16px; max-width: 900px;
+      font-size: clamp(2.1rem, 4.6vw, 3.45rem);
+      line-height: 1.12; letter-spacing: -0.025em; font-weight: 850;
+    }
+    .gradient {
+      background: linear-gradient(95deg, #f8fafc 20%, #38bdf8 65%, #60a5fa 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .hero-sub {
+      margin: 0 auto 26px; max-width: 760px; font-size: 1.12rem; color: var(--muted);
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 24px; }
+    .trust-strip {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 22px;
+      font-size: 0.88rem; color: var(--muted); margin-bottom: 34px;
+    }
+    .trust-strip span::before { content: "✓ "; color: var(--ok); font-weight: 800; }
+
+    /* Interactive Screenshot Showcase */
+    .showcase-tabs {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 16px;
+    }
+    .tab-btn {
+      background: var(--bg-elev); color: var(--muted); border: 1px solid var(--border);
+      padding: 8px 15px; border-radius: 999px; font-size: 0.88rem; font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active, .tab-btn:hover {
+      background: rgba(56, 189, 248, 0.14); color: var(--text); border-color: var(--accent);
+    }
+    .stage {
+      background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px;
+      padding: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+    }
+    .stage-panel { display: none; }
+    .stage-panel.active { display: block; }
+    .stage-panel img {
+      width: 100%; height: auto; border-radius: 10px; display: block; cursor: zoom-in;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .stage-caption {
+      margin: 12px 6px 2px; font-size: 0.9rem; color: var(--muted);
+    }
+    .phone-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px;
+    }
+    .tablet-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+    }
+
+    /* Sections */
+    section { padding: 56px 0; }
+    .sec-head { text-align: center; max-width: 760px; margin: 0 auto 34px; }
+    .sec-head h2 { margin: 0 0 10px; font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -0.02em; }
+    .sec-head p { margin: 0; color: var(--muted); font-size: 1.02rem; }
+
+    /* Feature Grid */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 22px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .card h3 { margin: 0; font-size: 1.08rem; color: var(--text); }
+    .card p { margin: 0; font-size: 0.93rem; color: var(--muted); }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
+    .tag {
+      font-size: 0.76rem; font-weight: 600; padding: 3px 9px; border-radius: 6px;
+      background: rgba(56, 189, 248, 0.1); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.22);
+    }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius);
+      background: var(--bg-elev);
+    }
+    table { width: 100%; border-collapse: collapse; min-width: 760px; font-size: 0.92rem; }
+    th, td { padding: 13px 14px; border-bottom: 1px solid var(--border); text-align: center; }
+    th:first-child, td:first-child { text-align: left; font-weight: 600; }
+    thead th { background: var(--bg-card); color: var(--text); font-weight: 700; }
+    tbody tr:last-child td { border-bottom: none; }
+    .col-hl { background: rgba(37, 99, 235, 0.14); color: #fff; font-weight: 700; }
+
+    /* Download Grid */
+    .dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+    .dl-card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .dl-card h3 { margin: 0; font-size: 1.04rem; }
+    .dl-card p { margin: 0; font-size: 0.88rem; color: var(--muted); }
+    .dl-links { display: flex; flex-direction: column; gap: 8px; margin-top: auto; padding-top: 8px; }
+    .dl-links a {
+      display: block; text-align: center; padding: 9px 12px; border-radius: 8px;
+      background: rgba(37, 99, 235, 0.18); border: 1px solid rgba(56, 189, 248, 0.32);
+      color: var(--text); font-weight: 600; font-size: 0.86rem; word-break: break-all;
+    }
+    .dl-links a:hover { background: var(--accent-strong); border-color: var(--accent-strong); text-decoration: none; }
+
+    /* Code blocks */
+    .code-box {
+      position: relative; background: #070c17; border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px 20px; overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86rem; color: #e2e8f0;
+    }
+    .code-box pre { margin: 0; }
+    .copy-btn {
+      position: absolute; top: 12px; right: 12px;
+      background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 10px; font-size: 0.78rem; font-weight: 600; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); }
+
+    /* Notice Banner */
+    .notice {
+      background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: var(--radius); padding: 16px 20px; font-size: 0.92rem; color: #fde68a;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border); padding: 34px 0 44px; margin-top: 28px;
+      color: var(--muted); font-size: 0.9rem;
+    }
+    .foot-row {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;
+    }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center;
+      background: rgba(2, 6, 23, 0.92); padding: 24px; cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; box-shadow: 0 24px 80px rgba(0,0,0,0.7); }
+
+    @media (max-width: 920px) {
+      .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .phone-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 600px) {
+      .grid-3, .tablet-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <img src="assets/icon-512.png" alt="LANsCAN icon" />
+        <span>LANsCAN</span>
+        <span class="ver-pill">v{{VERSION}}</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#compare">Compare</a>
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="#hub-cli">24/7 Hub &amp; CLI</a>
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/docs/USER_MANUAL.md">User Manual</a>
+      </nav>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <a class="btn btn-secondary btn-sm" href="https://github.com/MrLundaa/LundaaDK-LANsCAN">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="#download">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">100% Free &amp; Open Source (GPLv3) · Zero Cloud · Zero Telemetry</div>
+        <h1>The Local-First <span class="gradient">Network Scanner, IPAM, Topology &amp; Security</span> Suite</h1>
+        <p class="hero-sub">
+          Discover, map, and audit every device on your LAN across <strong>Linux, Windows 11, macOS, Android, Headless CLI &amp; 24/7 Docker Web Hub</strong> — with 25+ discovery layers, SNMPv3 switch panels, offline CVE/CISA KEV/EOL checks, and strict printer safety.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#download">Download v{{VERSION}}</a>
+          <a class="btn btn-secondary" href="https://github.com/MrLundaa/LundaaDK-LANsCAN">★ Star on GitHub</a>
+          <a class="btn btn-secondary" href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/docs/USER_MANUAL.md">Read User Manual</a>
+        </div>
+        <div class="trust-strip">
+          <span>38,900+ Offline OUI Vendors</span>
+          <span>No Account or Subscription</span>
+          <span>Printer Spoolers (515 / 9100–9107) Strictly Excluded</span>
+          <span>Zero Android Location Permissions</span>
+        </div>
+
+        <div id="screenshots">
+          <div class="showcase-tabs" role="tablist" aria-label="Product screenshots">
+            <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hosts">Desktop Discovery</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="topology">Editable Topology</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="ipam">Visual /24 IPAM</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="android-phone">Android Phone</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="android-tablet">Android Tablet</button>
+          </div>
+          <div class="stage">
+            <div class="stage-panel active" data-panel="hosts">
+              <img src="assets/desktop-hosts-dark.png" alt="LANsCAN Desktop dark mode main table with 19 categories, baseline diff banner, and Host Inspector" />
+              <p class="stage-caption"><b>Desktop Discovery &amp; Host Inspector:</b> 19 built-in categories + custom categories, isolated per-network baseline diffing (NEW / CHANGED / OFFLINE), and 1-click Web/SSH/SMB/SFTP launchers. <em>(Fictional demo network data.)</em></p>
+            </div>
+            <div class="stage-panel" data-panel="topology">
+              <img src="assets/desktop-topology-dark.png" alt="LANsCAN Interactive Editable Network Topology Map with SNMP switch links and keyboard side panel" />
+              <p class="stage-caption"><b>Interactive Editable Topology Map:</b> Auto-link switches via SNMP, map UniFi/MikroTik Wi-Fi clients to APs, nest Proxmox VMs/LXCs, and export to Draw.io (<code>.drawio</code>), Mermaid (<code>.mmd</code>), Visio (<code>.vsdx</code>), or PNG.</p>
+            </div>
+            <div class="stage-panel" data-panel="ipam">
+              <img src="assets/desktop-ipam-dark.png" alt="LANsCAN Visual /24 IPAM Utilization Grid with color and symbol state markers and DHCP Pool Sync" />
+              <p class="stage-caption"><b>Visual <code>/24</code> IPAM Utilization Grid:</b> Color + non-color state symbols, live DHCP Pool Sync (AdGuard Home, Pi-hole v6, OPNsense, UniFi), per-IP MAC lease history, 24h IP conflict alerts, and candidate IP helper.</p>
+            </div>
+            <div class="stage-panel" data-panel="android-phone">
+              <div class="phone-grid">
+                <img src="assets/phone-08-hosts-dark.png" alt="LANsCAN Android phone dark mode hosts discovery and diff banner" />
+                <img src="assets/phone-03-health.png" alt="LANsCAN Android phone Security Health dashboard and offline CVE/EOL checks" />
+                <img src="assets/phone-05-ipam.png" alt="LANsCAN Android phone adaptive /24 IPAM utilization grid" />
+                <img src="assets/phone-07-topology-dark.png" alt="LANsCAN Android phone editable dark mode topology map" />
+              </div>
+              <p class="stage-caption"><b>Native Android Material 3 App:</b> Zero location permissions, zero cloud, dark/light/system themes, Wi-Fi Watchdog webhooks, and live companion sync to your self-hosted 24/7 LANsCAN Hub.</p>
+            </div>
+            <div class="stage-panel" data-panel="android-tablet">
+              <div class="tablet-grid">
+                <img src="assets/tablet-01-hosts.png" alt="LANsCAN Android 10-inch tablet split-view hosts and details" />
+                <img src="assets/tablet-07-topology-dark.png" alt="LANsCAN Android 10-inch tablet dark editable topology map" />
+              </div>
+              <p class="stage-caption"><b>Adaptive Tablet Split-View:</b> Side-by-side host table and inspector, full editable topology, Switch Front-Panel, IPAM, and Executive HTML/Markdown Share exports.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare">
+      <div class="container">
+        <div class="sec-head">
+          <h2>How LANsCAN Compares</h2>
+          <p>Why sysadmins and homelab engineers replace fragmented ping sweepers and cloud-locked scanners with one local open-source suite.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-hl">LANsCAN</th>
+                <th>Angry IP Scanner</th>
+                <th>Advanced IP Scanner</th>
+                <th>Fing</th>
+                <th>Zenmap / Nmap</th>
+                <th>NetAlertX</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Linux, Windows &amp; macOS Desktop GUI</td><td class="col-hl">✅</td><td>✅</td><td>Windows only</td><td>✅ (freemium)</td><td>✅</td><td>Web UI only</td></tr>
+              <tr><td>Native Android App (Zero Location Perm)</td><td class="col-hl">✅</td><td>❌</td><td>❌</td><td>✅ (cloud/loc)</td><td>❌</td><td>❌</td></tr>
+              <tr><td>100% Local / Zero Cloud Account</td><td class="col-hl">✅</td><td>✅</td><td>✅</td><td>❌</td><td>✅</td><td>✅</td></tr>
+              <tr><td>25+ Protocol Discovery (mDNS, SSDP, SNMP, UBNT, MNDP, ONVIF, IPP)</td><td class="col-hl">✅</td><td>Basic</td><td>Basic</td><td>✅</td><td>Scripts</td><td>✅</td></tr>
+              <tr><td>SNMPv2c &amp; SNMPv3 (<code>authPriv</code>) Switch Front-Panel + PoE</td><td class="col-hl">✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td><td>Basic</td></tr>
+              <tr><td>Editable Topology + Draw.io / Mermaid / Visio Export</td><td class="col-hl">✅</td><td>❌</td><td>❌</td><td>Basic</td><td>Static</td><td>✅ (web)</td></tr>
+              <tr><td>Visual <code>/24</code> IPAM Grid + Lease History &amp; IP Conflicts</td><td class="col-hl">✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td><td>✅</td></tr>
+              <tr><td>Offline CVE, CISA KEV &amp; OS/App EOL Auditing</td><td class="col-hl">✅</td><td>❌</td><td>❌</td><td>Paid</td><td>Via NSE</td><td>❌</td></tr>
+              <tr><td>Explicit <code>OT-Safe</code> Mode &amp; Printer Spooler Exclusion</td><td class="col-hl">✅</td><td>❌</td><td>❌</td><td>❌</td><td>Manual</td><td>❌</td></tr>
+              <tr><td>24/7 Self-Hosted Web Hub (RBAC + PWA) + CLI + Local MCP</td><td class="col-hl">✅</td><td>CLI only</td><td>❌</td><td>Paid Box</td><td>CLI only</td><td>Web Hub</td></tr>
+              <tr><td>Free &amp; Open Source (No Paywalls / No Ads)</td><td class="col-hl">✅ GPLv3</td><td>✅ GPLv2</td><td>❌ Freeware</td><td>❌ Proprietary</td><td>✅ NPSL</td><td>✅ GPLv3</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="sec-head">
+          <h2>Built for Real Networks &amp; Real Sysadmins</h2>
+          <p>Clean-room Python and Kotlin standard-library engines — no required third-party scanners, no SaaS accounts, and WCAG AA accessible themes.</p>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <h3>Multi-Layer LAN Discovery</h3>
+            <p>Combines ICMP RTT/TTL, TCP/UDP probes, ARP, IPv6 neighbor discovery + Rogue-RA alerts, multi-resolver PTR, mDNS/Bonjour, SSDP, Ubiquiti, MikroTik MNDP, Netgear NSDP, ONVIF, NetBIOS, safe IPP, and 38,900+ offline OUI vendors.</p>
+            <div class="tag-row"><span class="tag">25+ Layers</span><span class="tag">19+ Categories</span><span class="tag">Game &amp; Mail</span></div>
+          </article>
+          <article class="card">
+            <h3>Topology, SNMPv3 &amp; <code>/24</code> IPAM</h3>
+            <p>Live rack Switch Front-Panel (pure-stdlib SNMPv3 SHA-256 + AES-128-CFB, PoE Watts, LLDP/VLAN), editable drag-and-drop Topology with Draw.io/Mermaid/Visio export, and visual <code>/24</code> IPAM with DHCP Pool Sync and IP-conflict history.</p>
+            <div class="tag-row"><span class="tag">SNMPv3 authPriv</span><span class="tag">Draw.io / Visio</span><span class="tag">IPAM</span></div>
+          </article>
+          <article class="card">
+            <h3>Offline CVE, CISA KEV &amp; EOL Audit</h3>
+            <p>Plain-English security findings, A+ to F Security Grade, X.509 TLS expiry tracking, backport-aware <code>CVE-2024-6387</code> checks, OS/software EOL lifecycle rules, opt-in CISA KEV pack updater, and Travel Spy-Cam / BLE tracker audit.</p>
+            <div class="tag-row"><span class="tag">100% Offline</span><span class="tag">CISA KEV</span><span class="tag">Spy Check</span></div>
+          </article>
+          <article class="card">
+            <h3>Baselines, Watchdog &amp; Webhooks</h3>
+            <p>Isolated per-network baselines with mode-aware NEW/CHANGED/OFFLINE diffs, Event Timeline with Undo Clear &amp; per-host Uptime %, quiet hours, and no-redirect webhooks for Discord, Slack, Teams, Telegram, Pushover, ntfy &amp; Gotify.</p>
+            <div class="tag-row"><span class="tag">Intruder Diffs</span><span class="tag">8 Webhooks</span><span class="tag">Timeline</span></div>
+          </article>
+          <article class="card">
+            <h3>24/7 Web Hub, CLI &amp; Local MCP</h3>
+            <p>Deploy on Raspberry Pi, Proxmox LXC, or Docker with Multi-User RBAC, Browser IPAM, installable iOS/Mobile PWA, Prometheus <code>/metrics</code> + Grafana dashboard, live Android companion sync, headless CLI exit codes, and local AI MCP server.</p>
+            <div class="tag-row"><span class="tag">Docker Hub</span><span class="tag">RBAC + PWA</span><span class="tag">MCP Server</span></div>
+          </article>
+          <article class="card">
+            <h3>OT-Safe, Portable USB &amp; Enterprise</h3>
+            <p>Read-only <code>OT-Safe</code> industrial mode (Modbus TCP, OPC UA, BACnet/IP, EtherNet/IP), Zero-Install Portable USB mode, SPAN/PCAP JA4 &amp; p0f passive decoder, Proxmox/TrueNAS/K8s/Tailscale/MQTT connectors, and zero-code-execution JSON plugins.</p>
+            <div class="tag-row"><span class="tag">OT-Safe</span><span class="tag">Portable USB</span><span class="tag">JA4 / p0f</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="download">
+      <div class="container">
+        <div class="sec-head">
+          <h2>Download LANsCAN v{{VERSION}}</h2>
+          <p>Every GitHub Release ships all 10 pre-built platform packages with <code>SHA256SUMS.txt</code> verification.</p>
+        </div>
+        <div class="dl-grid">
+          <div class="dl-card">
+            <h3>Android (8.0+ Phone &amp; Tablet)</h3>
+            <p>Material 3, adaptive tablet split-view, zero location permissions, signed release build.</p>
+            <div class="dl-links">
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/LANsCAN-{{VERSION}}-android.apk">LANsCAN-{{VERSION}}-android.apk (FOSS)</a>
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/LANsCAN-{{VERSION}}-android-play.aab">LANsCAN-{{VERSION}}-android-play.aab (Play)</a>
+            </div>
+          </div>
+          <div class="dl-card">
+            <h3>Windows 10 / 11 (x64)</h3>
+            <p>Standalone installer or Zero-Install Portable USB ZIP storing all data in <code>./lanscan_data/</code>.</p>
+            <div class="dl-links">
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/LANsCAN-Setup-{{VERSION}}-x64.exe">LANsCAN-Setup-{{VERSION}}-x64.exe</a>
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/LANsCAN-Portable-{{VERSION}}-win64.zip">LANsCAN-Portable-{{VERSION}}-win64.zip</a>
+            </div>
+          </div>
+          <div class="dl-card">
+            <h3>macOS (Apple Silicon &amp; Intel)</h3>
+            <p>Drag <code>LANsCAN.app</code> to Applications. Standalone Python discovery engine built in.</p>
+            <div class="dl-links">
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/LANsCAN-{{VERSION}}-macos.dmg">LANsCAN-{{VERSION}}-macos.dmg</a>
+            </div>
+          </div>
+          <div class="dl-card">
+            <h3>Linux &amp; Python Wheel</h3>
+            <p>Native packages for Arch, Debian/Ubuntu, Fedora/openSUSE, and universal <code>pipx</code> wheel.</p>
+            <div class="dl-links">
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/lanscan-{{VERSION}}-1-any.pkg.tar.zst">Arch (.pkg.tar.zst)</a>
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/lanscan_{{VERSION}}_all.deb">Debian / Ubuntu (.deb)</a>
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/download/v{{VERSION}}/lanscan-{{VERSION}}-py3-none-any.whl">Python Wheel (.whl)</a>
+              <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/tag/v{{VERSION}}">RPM, Sdist &amp; SHA256SUMS.txt →</a>
+            </div>
+          </div>
+        </div>
+        <div class="notice" style="margin-top:20px;">
+          <strong>Authorized Use &amp; Checksum Verification:</strong> Only scan networks you own or have explicit written authorization to test. Always verify downloads with <code>sha256sum -c SHA256SUMS.txt</code> from the <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/releases/tag/v{{VERSION}}">official GitHub Release</a>.
+        </div>
+      </div>
+    </section>
+
+    <section id="hub-cli">
+      <div class="container">
+        <div class="sec-head">
+          <h2>24/7 Self-Hosted Web Hub &amp; Headless CLI</h2>
+          <p>Run continuously on a Raspberry Pi, Proxmox LXC, NAS, or Docker host and sync directly from Android over LAN, WireGuard, or Tailscale.</p>
+        </div>
+        <div class="code-box">
+          <button class="copy-btn" type="button" data-copy>Copy</button>
+          <pre><code># 1) Start the 24/7 Self-Hosted Web Hub (sync directly from LANsCAN Android)
+lanscan --web --host 0.0.0.0 --port 8765 --interval 300 --token MY_STRONG_SECRET
+
+# 2) Or build &amp; run via Docker Compose (--network host for native ARP/mDNS discovery)
+git clone https://github.com/MrLundaa/LundaaDK-LANsCAN.git &amp;&amp; cd LundaaDK-LANsCAN
+docker compose up -d --build
+
+# 3) Headless CLI automation (exit 0=clean, 1=error, 2=changes/intruders, 3=risk threshold)
+lanscan --scan auto --diff --fail-on-changes --format json --out scan.json
+lanscan --scan 10.50.0.0/24 --mode ot_safe --fail-on-risk high
+lanscan --export-diagram topology.drawio
+lanscan --mcp</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-row">
+      <div>Copyright © 2026–2027 <strong>MrLundaa (LundaaDK)</strong> · Licensed under <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/LICENSE">GNU GPL-3.0-or-later</a></div>
+      <div class="foot-links">
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN">GitHub</a>
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/discussions">Discussions</a>
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/docs/USER_MANUAL.md">User Manual</a>
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/PRIVACY.md">Privacy</a>
+        <a href="https://github.com/MrLundaa/LundaaDK-LANsCAN/blob/main/CODE_SIGNING_POLICY.md">Code Signing</a>
+        <a href="https://github.com/sponsors/MrLundaa">Sponsor ♥</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged screenshot">
+    <img id="lightbox-img" src="" alt="" />
+  </div>
+
+  <script>
+    // Tab switcher for Desktop/Android screenshots
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-tab');
+        document.querySelectorAll('.tab-btn').forEach(b => {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', String(active));
+        });
+        document.querySelectorAll('.stage-panel').forEach(p => {
+          p.classList.toggle('active', p.getAttribute('data-panel') === key);
+        });
+      });
+    });
+
+    // Click-to-zoom lightbox
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lightbox-img');
+    document.querySelectorAll('.stage-panel img').forEach(img => {
+      img.addEventListener('click', () => {
+        lbImg.src = img.src;
+        lbImg.alt = img.alt;
+        lb.classList.add('open');
+      });
+    });
+    lb.addEventListener('click', () => lb.classList.remove('open'));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') lb.classList.remove('open'); });
+
+    // Copy button for CLI commands
+    document.querySelectorAll('[data-copy]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const code = btn.parentElement.querySelector('code').innerText;
+        try {
+          await navigator.clipboard.writeText(code);
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+        } catch (_) {}
+      });
+    });
+  </script>
+</body>
+</html>
