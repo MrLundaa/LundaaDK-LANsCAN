@@ -1,31 +1,18 @@
-<div align="center">
+# <img src="packaging/android/play-store/icon-512.png" alt="LANsCAN" width="38" align="absmiddle" /> LANsCAN
 
-<img src="packaging/android/play-store/icon-512.png" alt="LANsCAN logo" width="96" height="96" />
-
-# LANsCAN
-
-**The 100% Local, Zero-Cloud, Open-Source Network Scanner, IPAM, SNMP Switch Viewer, Editable Topology & Security Suite**  
-*Built for sysadmins, homelabbers, and field engineers across **Linux, Windows 11, macOS, Android, Headless CLI & 24/7 Docker Web Hub**.*
+**100% local, zero-cloud, open-source network scanner, IPAM, SNMP switch viewer, editable topology map, offline CVE/EOL auditor, and 24/7 self-hosted hub** for **Linux, Windows 11, macOS, and Android**.
 
 [![CI](https://github.com/MrLundaa/LundaaDK-LANsCAN/actions/workflows/ci.yml/badge.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/MrLundaa/LundaaDK-LANsCAN?color=2563eb)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-green.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%2011%20%7C%20macOS%20%7C%20Android-0ea5e9.svg)](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases)
-[![GUI](https://img.shields.io/badge/GUI-Qt6%20%7C%20Material%203-41cd52.svg)](docs/USER_MANUAL.md)
 [![Discussions](https://img.shields.io/github/discussions/MrLundaa/LundaaDK-LANsCAN?color=8b5cf6)](https://github.com/MrLundaa/LundaaDK-LANsCAN/discussions)
-[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5%20GitHub%20Sponsors-ea4aaa.svg)](https://github.com/sponsors/MrLundaa)
 
-[Screenshots](#-screenshots) · [Comparison](#-comparison) · [Features](#-core-capabilities) · [Install](#-installation) · [24/7 Hub & CLI](#-247-self-hosted-web-hub--headless-cli) · [User Manual](docs/USER_MANUAL.md) · [Changelog](CHANGELOG.md)
+![LANsCAN Desktop dark mode showing multi-layer host discovery, 19 device categories, baseline change alerts, and host inspector](docs/screenshots/desktop-hosts-dark.png)
 
-<br />
+**Current Version:** `2.0.16` · **Website:** [mrlundaa.github.io/LundaaDK-LANsCAN](https://mrlundaa.github.io/LundaaDK-LANsCAN/) · **Docs:** [User Manual](docs/USER_MANUAL.md) · [Changelog](CHANGELOG.md) · **Testing:** [Early Tester Feedback](https://github.com/MrLundaa/LundaaDK-LANsCAN/discussions/13)
 
-<img src="docs/screenshots/desktop-hosts-dark.png" alt="LANsCAN Desktop dark mode showing multi-layer host discovery, 19 device categories, baseline change alerts, and host inspector" width="100%" />
-
-</div>
-
-> **Developer:** [MrLundaa (LundaaDK)](https://github.com/MrLundaa) · **Current Version:** `2.0.16` · **License:** GNU GPL v3.0 or later ([LICENSE](LICENSE) · [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))  
-> **Documentation:** [Complete User Manual](docs/USER_MANUAL.md) · [Google Play & Signing Guide](docs/GOOGLE_PLAY_GUIDE.md) · [Privacy Policy](PRIVACY.md) · [Security Policy](SECURITY.md)  
-> **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md).
+> **Authorized Use Only:** Only scan networks and hosts you own or have explicit written authorization to test. See [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md).
 
 ---
 
@@ -41,7 +28,7 @@ Traditional IP scanners rely mostly on ICMP ping and a single reverse-DNS query 
 
 ---
 
-## 📸 Screenshots
+## Screenshots
 
 *All screenshots below use a 100% fictional home-lab demo network — zero real LAN data is ever included in repository or store assets.*
 
@@ -100,7 +87,7 @@ Traditional IP scanners rely mostly on ICMP ping and a single reverse-DNS query 
 
 ---
 
-## ⚖️ Comparison
+## Comparison
 
 A factual overview of how **LANsCAN** compares to popular LAN discovery and monitoring tools:
 
@@ -120,7 +107,7 @@ A factual overview of how **LANsCAN** compares to popular LAN discovery and moni
 
 ---
 
-## 🚀 Core Capabilities
+## Core Capabilities
 
 ### 1. Multi-Layer Discovery & Smart Classification
 - **25+ Discovery Layers:** Parallel ICMP ping (RTT ms & TTL), TCP connect probes, UDP ARP nudges, kernel ARP, IPv6 neighbor discovery (`ff02::1`/`ff02::2` + Rogue-RA alerts), multi-resolver reverse DNS (flags PTR mismatches), mDNS/Bonjour (30+ service types + TXT parsing), SSDP/UPnP, Ubiquiti (`UDP 10001`), MikroTik MNDP (`UDP 5678`), Netgear NSDP, WS-Discovery/ONVIF, NetBIOS, pure-stdlib SNMPv2c/SNMPv3, safe IPP (`:631`), HTTP/HTTPS title + favicon hashing, TLS certificate inspection, and 38,900+ offline IEEE OUI vendors.
@@ -161,7 +148,7 @@ A factual overview of how **LANsCAN** compares to popular LAN discovery and moni
 
 ---
 
-## 📦 Installation
+## Installation
 
 Download pre-built packages + `SHA256SUMS.txt` from [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) *(all 10 platform assets are built cleanly in GitHub Actions and checksummed)*:
 
@@ -227,7 +214,7 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.gi
 
 ---
 
-## 🖥️ 24/7 Self-Hosted Web Hub & Headless CLI
+## 24/7 Self-Hosted Web Hub & Headless CLI
 
 Run LANsCAN headless on any Raspberry Pi, Proxmox LXC, NAS, or Docker host with **Multi-User RBAC**, **Browser `/24` IPAM**, **installable iOS/Mobile PWA**, **Prometheus `/metrics`**, **Android Live Companion Sync**, and a **local AI MCP stdio server** (`--mcp`):
 
@@ -259,7 +246,7 @@ cd android && ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPla
 
 ---
 
-## 🤝 Community, Support & Governance
+## Community, Support & Governance
 
 **LANsCAN** will always remain **100% free, open-source, ad-free, and unlimited**.
 - ★ **Star this repository** to help other sysadmins and homelabbers discover it.
@@ -269,6 +256,7 @@ cd android && ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPla
 | Document | Purpose |
 | :--- | :--- |
 | [docs/USER_MANUAL.md](docs/USER_MANUAL.md) | Complete feature, setup, Hub sync, SNMP, CLI & troubleshooting manual |
+| [docs/GOOGLE_PLAY_GUIDE.md](docs/GOOGLE_PLAY_GUIDE.md) | Google Play release, screenshot pipeline & signing guide |
 | [CHANGELOG.md](CHANGELOG.md) | Full release history (Semantic Versioning `MAJOR.MINOR.PATCH`) |
 | [SECURITY.md](SECURITY.md) | Authorized use, printer safety, LAN-scoped TLS ranges, release verification & vulnerability reporting |
 | [PRIVACY.md](PRIVACY.md) | Zero-telemetry, zero-cloud privacy policy & permission breakdown |
@@ -278,6 +266,4 @@ cd android && ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPla
 
 ---
 
-<div align="center">
-Copyright © 2026–2027 <b>MrLundaa (LundaaDK)</b> · Licensed under <a href="LICENSE">GNU General Public License v3.0 or later</a>
-</div>
+Copyright © 2026–2027 **MrLundaa (LundaaDK)** · Licensed under the [GNU General Public License v3.0 or later](LICENSE).
