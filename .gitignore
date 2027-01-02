@@ -20,3 +20,8 @@ android/local.properties
 .idea/
 *.jks
 *.keystore
+.env
+.env.*
+*.pem
+*.p12
+*.key

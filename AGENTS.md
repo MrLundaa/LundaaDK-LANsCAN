@@ -28,7 +28,7 @@ This file records the working agreement between **MrLundaa** (repository owner),
 3. **Owner approval gates (Rule L2):** Never push, create/push a tag, publish/edit/delete a GitHub Release, change CI secrets or branch protection, alter permissions/data sent off-device, or change signing/store-listing text without **MrLundaa's explicit OK**.
 4. **Pull requests & SHAs:** Use pull requests (`gh pr create`) on feature branches (`fix/<area>-<topic>`, `feat/<area>-<topic>`, `docs/<topic>`, `release-prep-X.Y.Z`) so CI (`verify-linux`, `verify-windows`, `verify-android`) runs before merging to `main`. Parallel work uses separate git worktrees; the branch owner deletes its branch and worktree right after merge. Preserve reviewed commit SHAs (`--ff-only` or `--no-ff`, no rebase/squash after review sign-off).
 5. **Temporary downloads (Rule 9):** Read-only `gh` commands are allowed for audits. Download release/run assets only to a temporary directory **outside** the repository (`/tmp/...`) and delete it before closing the audit.
-6. **Device/emulator exclusivity:** Only Copilot runs `adb` / Android emulator sessions against MrLundaa's Pixel or AVDs.
+6. **Device/emulator exclusivity:** Only Copilot runs `adb` / Android emulator sessions against physical Android test devices or AVDs.
 
 ---
 
@@ -71,11 +71,11 @@ This file records the working agreement between **MrLundaa** (repository owner),
 ### Post-Build Audit (After `release.yml` Publishes `vX.Y.Z`)
 1. Verify all 8 `release.yml` jobs succeeded with no unexpected warnings.
 2. Verify the published GitHub Release notes match `scripts/extract_release_notes.py --version X.Y.Z` verbatim.
-3. Download all 11 published assets to a `/tmp/...` folder outside the repo and verify:
-   - `sha256sum -c SHA256SUMS.txt` (10/10 `OK`).
+3. Download all 10 published GitHub Release assets (9 packages + `SHA256SUMS.txt`) and the `play-store-aab` workflow artifact (`LANsCAN-<ver>-android-play.aab` + `.sha256`) from the `release.yml` run to a `/tmp/...` folder outside the repo and verify:
+   - `sha256sum -c SHA256SUMS.txt` (9/9 `OK`) and `sha256sum -c LANsCAN-<ver>-android-play.aab.sha256` (`OK`).
    - macOS DMG: `Info.plist` version/bundle ID, `LANsCAN.icns`, `_CodeSignature/CodeResources`, bundled docs, and `codesign --verify --deep --strict` in `build-macos` logs.
    - Windows Portable ZIP docs (`LICENSE`, `PRIVACY.md`, `THIRD_PARTY_LICENSES.md`, `SECURITY.md`, `README.md`, `lanscan_portable.marker`, `_internal/docs/USER_MANUAL.md`) and PE version info in `LANsCAN.exe` and `LANsCAN-Setup-<ver>-x64.exe`.
    - Python wheel (`share/doc/lanscan/` + `dist-info/licenses/`), sdist docs + `packaging/lanscan.desktop`, and Linux package metadata.
    - Android APK + Play AAB via `scripts/verify_android_signing.py --expected-sha256 5c33427858fb5c95b15f9925b29fb2ec7b5514232afc3a3a3d500eb3b7716f39`.
 4. Delete the `/tmp/...` audit folder and confirm it is gone.
-5. Hand off published APK/AAB SHA-256 checksums to Copilot for independent `aapt2`/flavor/signing verification and Pixel post-release smoke test (Rule F5: version check, cold launch, real LAN scan, Host Detail, Health, IPAM/Topology/Timeline, Hub state intact).
+5. Hand off published APK and `play-store-aab` SHA-256 checksums to Copilot for independent `aapt2`/flavor/signing verification and physical-device post-release smoke test (Rule F5: version check, cold launch, real LAN scan, Host Detail, Health, IPAM/Topology/Timeline, Hub state intact).

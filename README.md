@@ -150,11 +150,11 @@ A factual overview of how **LANsCAN** compares to popular LAN discovery and moni
 
 ## Installation
 
-Download pre-built packages + `SHA256SUMS.txt` from [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) *(all 10 platform assets are built cleanly in GitHub Actions and checksummed)*:
+Download pre-built packages + `SHA256SUMS.txt` from [**GitHub Releases**](https://github.com/MrLundaa/LundaaDK-LANsCAN/releases) *(all 9 platform assets are built cleanly in GitHub Actions and checksummed)*:
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **Android (8.0+ Phone & Tablet)** | `LANsCAN-2.0.16-android.apk` *(FOSS)* · `LANsCAN-2.0.16-android-play.aab` *(Play)* | Material 3, tablet split-view, zero location permissions, signed release cert ([CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)) |
+| **Android (8.0+ Phone & Tablet)** | `LANsCAN-2.0.16-android.apk` *(FOSS)* | Material 3, tablet split-view, zero location permissions, signed release cert ([CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)) |
 | **Windows 10 / 11 (x64)** | `LANsCAN-Setup-2.0.16-x64.exe` · `LANsCAN-Portable-2.0.16-win64.zip` | Standalone installer or zero-install USB Portable mode (`./lanscan_data/`) |
 | **macOS (Apple Silicon & Intel)** | `LANsCAN-2.0.16-macos.dmg` | Drag `LANsCAN.app` to Applications *(unsigned: right-click → **Open** or `xattr -cr /Applications/LANsCAN.app`)* |
 | **Arch / CachyOS / Manjaro** | `lanscan-2.0.16-1-any.pkg.tar.zst` | Install with `sudo pacman -U` |
@@ -256,7 +256,6 @@ cd android && ./gradlew testFossDebugUnitTest testPlayDebugUnitTest :app:lintPla
 | Document | Purpose |
 | :--- | :--- |
 | [docs/USER_MANUAL.md](docs/USER_MANUAL.md) | Complete feature, setup, Hub sync, SNMP, CLI & troubleshooting manual |
-| [docs/GOOGLE_PLAY_GUIDE.md](docs/GOOGLE_PLAY_GUIDE.md) | Google Play release, screenshot pipeline & signing guide |
 | [CHANGELOG.md](CHANGELOG.md) | Full release history (Semantic Versioning `MAJOR.MINOR.PATCH`) |
 | [SECURITY.md](SECURITY.md) | Authorized use, printer safety, LAN-scoped TLS ranges, release verification & vulnerability reporting |
 | [PRIVACY.md](PRIVACY.md) | Zero-telemetry, zero-cloud privacy policy & permission breakdown |

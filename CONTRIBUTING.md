@@ -38,7 +38,7 @@ cd LundaaDK-LANsCAN
 
 ## Versioning & Releases (Maintainers)
 
-LANsCAN uses Semantic Versioning (`MAJOR.MINOR.PATCH`). See [`docs/GOOGLE_PLAY_GUIDE.md`](docs/GOOGLE_PLAY_GUIDE.md) and [`AGENTS.md`](AGENTS.md) for the full pre-tag and post-build release checklist:
+LANsCAN uses Semantic Versioning (`MAJOR.MINOR.PATCH`). See [`AGENTS.md`](AGENTS.md) for the full pre-tag and post-build release checklist:
 ```bash
 python3 scripts/bump_version.py --patch   # bugfixes / small updates
 python3 scripts/bump_version.py --minor   # new features / probes
